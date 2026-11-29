@@ -67,6 +67,7 @@ cis flow serveStatic                      # how a function runs: branches, loops
 cis view                                  # the codebase as a picture: map and flows, one local HTML page
 cis hunt                                  # where bugs are most likely, with the facts behind each target
 cis docs                                  # docs that may be stale: older than the code they describe
+cis trend src                             # open gaps per folder over the last 8 weeks (needs --history)
 cis entries --app api                     # where execution starts: routes, screens, handlers, CLIs, jobs
 cis flow "POST /checkout" --app api       # end to end from an entry point, 3 calls deep (--depth N)
 cis card                                  # what this branch (and uncommitted work) does, vs the default branch
@@ -116,6 +117,21 @@ if/else-if chains, switch and match cases, loops, try/catch/finally, early retur
 on each path, for TypeScript, JavaScript and Python. A function that returns a function (middleware, hooks)
 shows the returned function's flow. Conditions are shown as written; plain-language labels come from the
 AI layer (#37). End-to-end flows across functions, from an entry point, are next (#31, #32).
+
+### Over time
+
+With a change map, `cis trend [path]` shows each folder's open gaps (public functions with no tests or no
+doc) week by week, from the facts the replay recorded at each commit, and `cis map` gains an eight-week
+sparkline per file and a list of folders whose gaps keep rising:
+
+```text
+  src/jsx/                 127 gaps ( +5)  ▁▁▁▁████   46 untested · 12 fixes
+  src/helper/               54 gaps ( -1)  ████▁▁▁▁   14 untested · 10 fixes
+```
+
+"Rising" means gaps went up in most recent weeks, not once: a folder that keeps getting worse matters more
+than one that has always sat below some line. `--every month`, `--since <date>` and `--json` (every period,
+every folder and file) are there for charts. Coverage isn't known for past commits, so it isn't a series.
 
 ### Docs that may be stale
 

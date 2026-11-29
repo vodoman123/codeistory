@@ -39,6 +39,8 @@ Commands:
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
+  trend [path] [--every week|month] [--since <date>]
+                                   open gaps over time per folder, from the change map
   mcp                              run as an MCP server (Claude Code plugin; see plugin/)
   infer pending --kind summary|branch|feature|module [--app A] [--limit N]
                                    AI work to do, as JSON (the plugin's pending_inferences)
@@ -80,6 +82,7 @@ export async function main(argv: string[]): Promise<number> {
       window: { type: "string" },
       app: { type: "string" },
       kind: { type: "string" },
+      every: { type: "string" },
       depth: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -122,9 +125,15 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "map": {
-      const rows = views.fileRows(connect(repo), rest[0] ?? "", values.app);
+      const db = connect(repo);
+      const rows = views.fileRows(db, rest[0] ?? "", values.app);
       if (values.json) printJson(limit ? rows.slice(0, limit) : rows);
-      else print(views.renderMap(rows, limit ?? 20));
+      else {
+        print(views.renderMap(rows, limit ?? 20));
+        const up = views.risingFolders(db, rest[0] ?? "");
+        if (up.length) print(`Rising open gaps (8 weeks): ${up.slice(0, 5).map((f) => `${f.folder}/ ${f.gaps[0]}→${f.gaps.at(-1)}`).join(", ")}${up.length > 5 ? ", …" : ""}`);
+        else if (!rows.some((r) => r.trend)) print("Trends: run `cis index --history` (or --since <date>) to see how each file is changing.");
+      }
       return 0;
     }
     case "show": {
@@ -251,6 +260,13 @@ export async function main(argv: string[]): Promise<number> {
       }
       fail("usage: cis infer pending --kind summary|branch [--app A] | cis infer record <file.json|->", 2);
     }
+    case "trend": {
+      const { trend, renderTrend } = await import("./trend.ts");
+      const t = trend(connect(repo), { every: values.every === "month" ? "month" : "week", since: values.since, prefix: rest[0] });
+      if (values.json) printJson(t);
+      else print(renderTrend(t, { prefix: rest[0], limit: limit ?? 25 }));
+      return 0;
+    }
     case "docs": {
       const { staleDocRows, renderStaleDocs } = await import("./docs.ts");
       const rows = staleDocRows(connect(repo), { prefix: rest[0] });
@@ -325,7 +341,11 @@ export async function main(argv: string[]): Promise<number> {
 
 export function run() {
   main(process.argv.slice(2)).then(
-    (code) => process.exit(code),
+    // Not process.exit(): when stdout is a pipe, writes are asynchronous and exiting would cut large --json
+    // output off at 64 KB. Setting the code lets Node exit once everything is flushed.
+    (code) => {
+      process.exitCode = code;
+    },
     (e) => fail(e instanceof UserError ? e.message : (e?.stack ?? String(e))),
   );
 }

@@ -2,6 +2,7 @@
 
 import type { DB } from "./store.ts";
 import { describeStale, staleDocRows } from "./docs.ts";
+import { rising, sparkline, trend } from "./trend.ts";
 import { current } from "./infer.ts";
 import { getMeta, UserError } from "./store.ts";
 
@@ -30,6 +31,8 @@ export interface FileRow {
   topAuthors: [string, number][];
   feature: string | null; // inferred (#37): the product feature this file belongs to
   staleDocs: number; // doc comments in this file, or Markdown about its functions, older than the code (#17)
+  trend: number[] | null; // open gaps over the last 8 weeks, from the change map (#26); null without one
+  rising: boolean;
 }
 
 /**
@@ -134,7 +137,28 @@ export function renderApps(apps: AppRow[]): string {
   return out.join("\n");
 }
 
+/** Open gaps per file and folder over the last `n` weeks, when there's a change map. */
+function recentTrend(db: DB, n = 8): Map<string, number[]> | null {
+  if (!db.prepare("SELECT 1 FROM meta WHERE key = 'replay_head'").get()) return null;
+  try {
+    const t = trend(db, { every: "week" });
+    return new Map(Object.entries(t.series).map(([k, pts]) => [k, pts.slice(-n).map((p) => p.gaps)]));
+  } catch {
+    return null; // too little history for a trend
+  }
+}
+
+export function risingFolders(db: DB, prefix = ""): { folder: string; gaps: number[] }[] {
+  const t = recentTrend(db);
+  if (!t) return [];
+  return [...t]
+    .filter(([k, v]) => k && !/\.[a-z]+$/i.test(k) && (!prefix || k.startsWith(prefix)) && rising(v))
+    .map(([folder, gaps]) => ({ folder, gaps }))
+    .sort((a, b) => b.gaps.at(-1)! - b.gaps[0] - (a.gaps.at(-1)! - a.gaps[0]));
+}
+
 export function fileRows(db: DB, prefix = "", app?: string): FileRow[] {
+  const recent = recentTrend(db);
   let files = db.prepare("SELECT * FROM files WHERE is_test = 0 AND path LIKE ? || '%'").all(prefix) as any[];
   if (app) {
     const { app: a, apps } = findApp(db, app);
@@ -169,6 +193,8 @@ export function fileRows(db: DB, prefix = "", app?: string): FileRow[] {
       topAuthors: JSON.parse(f.top_authors),
       feature: current(db, "feature", f.path)?.text ?? null,
       staleDocs: (db.prepare("SELECT COUNT(*) AS n FROM stale_docs WHERE fid LIKE ? || '::%'").get(f.path) as { n: number }).n,
+      trend: recent?.get(f.path) ?? (recent ? [] : null),
+      rising: rising(recent?.get(f.path) ?? []),
     };
   });
   return rows.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
@@ -181,13 +207,16 @@ export function renderMap(rows: FileRow[], limit: number): string {
   const width = Math.min(Math.max(...shown.map((r) => r.path.length)), 60);
   let head = `${"file".padEnd(width)}  ${"score".padStart(5)}  ${"fns".padStart(4)}  ${"untested".padStart(8)}  ${"no doc".padStart(6)}`;
   if (hasCov) head += `  ${"cov".padStart(4)}`;
+  const hasTrend = rows.some((r) => r.trend && r.trend.length);
   head += `  ${"commits".padStart(7)}  ${"fixes".padStart(5)}  last change`;
+  if (hasTrend) head += "  gaps, 8 weeks";
   const out = [head, "─".repeat(head.length)];
   for (const r of shown) {
     const path = r.path.length <= width ? r.path : "…" + r.path.slice(-(width - 1));
     let line = `${path.padEnd(width)}  ${String(r.score).padStart(5)}  ${String(r.functions).padStart(4)}  ${String(r.untested).padStart(8)}  ${String(r.undocumented).padStart(6)}`;
     if (hasCov) line += `  ${(r.coverage !== null ? `${r.coverage}%` : "—").padStart(4)}`;
     line += `  ${String(r.commits).padStart(7)}  ${String(r.fixCommits).padStart(5)}  ${r.lastCommit}`;
+    if (hasTrend) line += `   ${r.trend && r.trend.length ? sparkline(r.trend) : "".padEnd(8)}${r.rising ? "  rising" : ""}`;
     out.push(line);
   }
   if (rows.length > limit) out.push(`… ${rows.length - limit} more files (--limit to show more)`);
