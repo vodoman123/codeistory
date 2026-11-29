@@ -36,6 +36,7 @@ Commands:
   map [path] [--limit N] [--app A] files ranked worst first
   show <function|file> [--all]     everything known about one function
   status                           what the index holds
+  tui                              the same, by keyboard in the terminal: map, files, functions, flows, card
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
@@ -281,6 +282,11 @@ export async function main(argv: string[]): Promise<number> {
       const t = huntTargets(connect(repo), { app: values.app, limit: limit ?? 10 });
       if (values.json) printJson(t);
       else print(renderHunt(t));
+      return 0;
+    }
+    case "tui": {
+      const { runTui } = await import("./tui.ts");
+      await runTui(repo, connect(repo));
       return 0;
     }
     case "view": {

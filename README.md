@@ -84,6 +84,7 @@ cis show lib/billing.ts                   # every function in a file
 cis history parseInvoice                  # every change to one function, oldest first
 cis flow serveStatic                      # how a function runs: branches, loops, early exits, calls
 cis view                                  # the codebase as a picture: map and flows, one local HTML page
+cis tui                                   # the same, by keyboard in the terminal
 cis hunt                                  # where bugs are most likely, with the facts behind each target
 cis docs                                  # docs that may be stale: older than the code they describe
 cis trend src                             # open gaps per folder over the last 8 weeks (needs --history)
@@ -141,6 +142,12 @@ if/else-if chains, switch and match cases, loops, try/catch/finally, early retur
 on each path, for TypeScript, JavaScript and Python. A function that returns a function (middleware, hooks)
 shows the returned function's flow. Conditions are shown as written; plain-language labels come from the
 AI layer (#37). End-to-end flows across functions, from an entry point, are next (#31, #32).
+
+### In the terminal
+
+`cis tui` is the map, the card and the flows by keyboard: ↑↓ move, Enter opens, ← or Backspace goes back, `/`
+filters a list, `q` quits, and letters jump (`m` map, `c` card, `e` entry points, `a` apps; on a function, `f`
+its flow and `h` its history). Home also lists hunt targets and stale docs. No dependencies, works over SSH.
 
 ### Over time
 
