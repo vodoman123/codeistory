@@ -62,6 +62,27 @@ Only on what the map selects, never the whole repo:
 Lane weights will be fitted from data once the backtest and incident data exist. That is a small statistical
 model whose weights can be read, not a language model.
 
+## How we close the gaps
+
+Each gap in "What code can't do" has a plan, and each step is an issue. Where plain code can do part of the
+job, it goes first and decides what the model reads.
+
+| Gap | Plain code first | Then a model, on what code selected | Issues |
+|---|---|---|---|
+| Intent | collect every change to the function from the change map, with its commit, PR and ticket text | summarize what those sources say, citing them; guess from code alone only when there are none, marked *inferred* | #20, #19 |
+| Correctness against the ticket | list what changed (`cis card`, #2) and link the ticket (#19) | match criteria to changed functions both ways: *beyond the ticket*, *not addressed*; shown as reviewer questions | #21 |
+| Doc accuracy | flag docs whose linked functions changed after the doc, or that name removed functions | check the flagged pairs' specific claims against the code; report only with both lines quoted | #17, #18 |
+| Summaries | fill in facts (tests, owners, hotspots) from the map; regenerate only the changed path | write the explanation, bottom-up from functions to files to modules, lazily | #22 |
+
+Every model step goes through one shared component (#16) that enforces the rules below: context from the
+map, structured output whose cited lines are checked by code, results cached by content, output labelled
+*inferred*, a budget, and a user-chosen model that is off by default. No AI output reaches the card until it
+passes its bar on the backtest repos (#23).
+
+**Order:** doc staleness without AI (#17) first, since it's cheap and useful now; then intent from history
+(#20), which the change map already makes possible; then the ticket check once tickets are an input (#19,
+#21); then summaries alongside MCP (#22, #10).
+
 ## Rules for contributors
 
 1. **Facts come from code.** Anything on the card that is stated as fact must come from parsing, git or a

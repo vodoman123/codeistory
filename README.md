@@ -101,8 +101,12 @@ Work is tracked in [GitHub Issues](https://github.com/vodoman123/codeistory/issu
   later bug fixes (#4) on five open-source repos (#5).
 - **Known limits** of the current index: issues labelled
   [`limitation`](https://github.com/vodoman123/codeistory/labels/limitation).
+- **Doc staleness (#17):** flags docs whose functions changed after them, with no AI. Can ship before the backtest.
 - **After stage 2 passes its backtest:** issues labelled [`later`](https://github.com/vodoman123/codeistory/labels/later):
   GitHub Action, MCP server, why records, interactive terminal view, editor extensions, incident learning.
+- **AI steps:** issues labelled [`ai`](https://github.com/vodoman123/codeistory/labels/ai), all built on one
+  shared reader (#16) and evaluated before they reach the card (#23). How they fit together is in
+  [docs/DESIGN.md](docs/DESIGN.md#how-we-close-the-gaps).
 
 ## License
 
