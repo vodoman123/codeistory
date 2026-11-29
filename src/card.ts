@@ -56,6 +56,8 @@ export interface Card {
   closed: { id: string; name: string; what: string }[];
   /** Tickets this change references (#19): the branch's PR, the issues it closes, tracker keys. */
   tickets: { key: string; how: string; title: string | null; url: string | null }[];
+  /** Why this change was made (#11): from the issue, the agent's task, the PR or the commits. */
+  why: { source: string; text: string; ref?: string } | null;
   /** AI review findings (#38) on the changed functions, for their current code. Inferred: never moves the lane. */
   findings: (Finding & { name: string; path: string })[];
 }
@@ -156,6 +158,7 @@ export async function buildCard(repo: string, range: CardRange, opts: { lanes?: 
       const { ticketsOf } = await import("./tickets.ts");
       card.tickets = ticketsOf(db, gitlog.revParse(repo, range.head) ?? range.head);
     }
+    card.why = await cardWhy(repo, db, range, card.tickets);
     return card;
   } finally {
     db.close();
@@ -324,6 +327,7 @@ export function cardStep(state: CardState, range: CardRange, opts: { lanes?: num
     closed,
     findings: reviewFindings.sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0)),
     tickets: [],
+    why: null,
   };
 }
 
@@ -345,6 +349,24 @@ function callersOf(links: LinkIndex, targets: Set<string>): Map<string, number> 
     });
   }
   return new Map([...callers].map(([id, s]) => [id, s.size]));
+}
+
+/** The change's reason (#11): the issue it closes, else the agent's task, the PR, or its commits' messages. */
+async function cardWhy(repo: string, db: DB, range: CardRange, tickets: Card["tickets"]): Promise<Card["why"]> {
+  const issue = tickets.find((t) => (t.how === "closes" || t.how === "issue") && t.title);
+  if (issue) return { source: "ticket", text: issue.title!, ref: issue.key };
+  const { whyOf, isGeneric } = await import("./why.ts");
+  if (range.head !== null) {
+    const w = whyOf(repo, db, gitlog.revParse(repo, range.head) ?? range.head);
+    return { source: w.source, text: w.text, ref: w.ref };
+  }
+  const pr = tickets.find((t) => t.how === "pr" && t.title);
+  if (pr) return { source: "pr", text: pr.title!, ref: pr.key };
+  const key = tickets.find((t) => t.how === "key");
+  const subjects = gitlog.git(repo, ["log", "--format=%s", `${range.base}..HEAD`], false).split("\n").filter((s) => s && !isGeneric(s));
+  if (subjects.length) return { source: "commit", text: subjects.length > 1 ? `${subjects.at(-1)} (+${subjects.length - 1} more commits)` : subjects[0], ref: key?.key };
+  if (key) return { source: "ticket", text: "(ticket not fetched)", ref: key.key };
+  return null;
 }
 
 // ---------------------------------------------------------------- rendering
@@ -383,9 +405,8 @@ export function renderCard(card: Card, all = false): string {
     out.push("No function changes.");
     return out.join("\n");
   }
-  if (card.laneReasons.length) out.push(`Why   ${card.laneReasons.join(" · ")}`);
-  const ticket = card.tickets.find((t) => t.how === "closes") ?? card.tickets.find((t) => t.how !== "pr") ?? card.tickets[0];
-  if (ticket) out.push(`For   ${ticket.key}${ticket.title ? ` ${ticket.title}` : ""}${card.tickets.length > 1 ? ` (+${card.tickets.length - 1} more)` : ""}`);
+  if (card.why) out.push(`Why   ${card.why.ref ? `${card.why.ref} ` : ""}${card.why.text}  (${card.why.source})`);
+  if (card.laneReasons.length) out.push(`Lane  ${card.laneReasons.join(" · ")}`);
   const c = card.counts;
   const summary = [
     c.added && `${c.added} added`,
@@ -393,7 +414,7 @@ export function renderCard(card: Card, all = false): string {
     c.renamed && `${c.renamed} renamed`,
     c.removed && `${c.removed} removed`,
   ].filter(Boolean);
-  out.push(`${card.files} file${card.files === 1 ? "" : "s"} · ${card.items.length} function${card.items.length === 1 ? "" : "s"}${summary.length ? ": " + summary.join(", ") : ""}`);
+  out.push(`${card.files} file${card.files === 1 ? "" : "s"} · ${card.items.length} function${card.items.length === 1 ? "" : "s"}${summary.length ? ": " + summary.join(", ") : ""}${!all && card.items.length ? " · list them: --all" : ""}`);
 
   const cap = all ? Infinity : 3;
   const more = (n: number) => (n > cap ? [`  … ${n - cap} more (--all)`] : []);
@@ -432,9 +453,6 @@ export function renderCard(card: Card, all = false): string {
   if (all && card.items.length) {
     out.push("", "Changed");
     out.push(...columns(card.items.map((i) => ({ mark: MARK[i.kind], path: i.path, name: i.name + "()", text: describe(i) }))));
-  } else if (card.items.length) {
-    const n = card.items.length;
-    out.push("", `${n === 1 ? "The changed function" : `All ${n} changed functions`}: --all`);
   }
   return out.join("\n");
 }

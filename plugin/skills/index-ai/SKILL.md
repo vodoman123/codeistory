@@ -57,6 +57,13 @@ When summaries are done (or the budget allows), group the app so the map reads b
 Each pending response includes an `estimate` (targets and approximate tokens). Before a large first pass, tell
 the user the estimate and ask whether to continue.
 
+## Reasons for unexplained changes
+
+`pending_inferences` with `kind: "why"` lists commits whose message says too little ("update", "wip") and that
+no ticket or PR explains, with their diffs. For each, write one sentence on why the change was made, as a PR
+title would, and record it with `kind: "why"`, the commit sha as `target`, citing changed lines in the files
+the commit touched. These appear as the reason in `cis why` and history, marked inferred.
+
 ## Finish
 
 Say how many summaries and labels you stored, how many were rejected and why, and how many are still pending.

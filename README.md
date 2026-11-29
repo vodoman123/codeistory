@@ -270,8 +270,9 @@ branch left the default branch, so it's useful before you push.
 
 ```text
 feature + working tree vs main (3f2a1c9)   NORMAL LANE
-Why   3 untested functions · hotspot (1 past fix)
-2 files · 3 functions: 1 added, 2 changed
+Why   #42 Charge in cents, not dollars  (ticket)
+Lane  riskiest: refund() (1 past fix, no tests) · 3 risky functions
+2 files · 3 functions: 1 added, 2 changed · list them: --all
 
 Where to look
   1  src/pay.ts    pay()     no tests · lost tests
@@ -283,11 +284,11 @@ Fix before review
   ✗  retry() has no doc
   ✗  pay() has no tests
   … 1 more (--all)
-
-All 3 changed functions: --all
 ```
 
-It keeps to about ten lines with at most three items per list; `--all` shows everything and `--json` gives
+**Why** is the change's reason (#11): the issue it closes, an agent's task, a decision record, the PR, or its
+commits' messages; `cis why <function>` gives the reason trail of every change to a function, and `cis why
+<commit>` the reason for one. It keeps to about ten lines with at most three items per list; `--all` shows everything and `--json` gives
 the full card to agents and CI. "Past fixes" come from the change map when there is one. Changes are worked
 out by the same step the replay uses, so a rename on the card means the same as a rename in history.
 

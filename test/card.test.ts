@@ -81,7 +81,8 @@ test("a branch with uncommitted work: added, changed, lost tests, gaps opened", 
 
   const text = renderCard(c);
   assert.match(text, /^feature \+ working tree vs main \(\w+\)\s+NORMAL LANE/);
-  assert.match(text, /Why   3 untested functions · hotspot \(1 past fix\)/);
+  assert.match(text, /Lane  3 untested functions · hotspot \(1 past fix\)/);
+  assert.match(text, /Why   pay in cents  \(commit\)/, "the branch's reason, from its commit");
   assert.match(text, /1  src\/pay\.ts\s+pay\(\)\s+no tests · lost tests/);
   assert.match(text, /… 1 more \(--all\)/, "at most three items per list");
   assert.ok(text.split("\n").length <= 16, "about ten lines");

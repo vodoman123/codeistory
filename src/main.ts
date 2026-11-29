@@ -41,6 +41,7 @@ Commands:
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
   tickets sync                     link changes to their PRs, issues and tracker keys (GitHub via gh or GITHUB_TOKEN)
+  why <function|commit>            why a function's changes happened (a reason trail), or why one commit did
   trend [path] [--every week|month] [--since <date>]
                                    open gaps over time per folder, from the change map
   mcp                              run as an MCP server (Claude Code plugin; see plugin/)
@@ -243,7 +244,7 @@ export async function main(argv: string[]): Promise<number> {
       const db = connect(repo);
       if (rest[0] === "pending") {
         await initParsers();
-        const kind = (values.kind ?? "summary") as "summary" | "branch" | "feature" | "module";
+        const kind = (values.kind ?? "summary") as "summary" | "branch" | "feature" | "module" | "why";
         const decisions = (fid: string) => {
           const r = db.prepare("SELECT path, name, start, end FROM functions WHERE id = ?").get(fid) as any;
           const f = r ? flowOf(r.path, readFileSync(join(repo, r.path), "utf8"), r.name, r.start, r.end) : null;
@@ -265,6 +266,30 @@ export async function main(argv: string[]): Promise<number> {
         return stored === items.length ? 0 : 1;
       }
       fail("usage: cis infer pending --kind summary|branch [--app A] | cis infer record <file.json|->", 2);
+    }
+    case "why": {
+      const { whyOf, whyLine } = await import("./why.ts");
+      const q = rest[0];
+      if (!q) fail("why needs a function or a commit", 2);
+      const db = connect(repo);
+      const sha = /^[0-9a-f]{7,40}$/.test(q) ? gitlog.revParse(repo, q) : null;
+      if (sha) {
+        const w = whyOf(repo, db, sha);
+        if (values.json) printJson(w);
+        else print(`${sha.slice(0, 7)}  ${whyLine(w)}`);
+        return 0;
+      }
+      const m = views.findFunctions(db, q);
+      if (m.length !== 1) fail(m.length ? `${m.length} functions match '${q}'; use an id` : `no function or commit matches '${q}'`);
+      const ev = views.historyEvents(db, m[0].id);
+      if (!ev) fail("no change map yet: run `cis index --history`");
+      const trail = ev.filter((e) => !e.changes.includes("baseline")).map((e) => ({ date: e.date, sha: e.sha, changes: e.changes, why: whyOf(repo, db, e.sha40) }));
+      if (values.json) printJson({ id: m[0].id, trail });
+      else {
+        print(`${m[0].id}: why it changed`);
+        for (const t of trail) print(`  ${t.date}  ${t.sha.slice(0, 7)}  ${t.changes.join(", ").padEnd(16)}  ${whyLine(t.why)}`);
+      }
+      return 0;
     }
     case "tickets": {
       const { syncTickets } = await import("./tickets.ts");

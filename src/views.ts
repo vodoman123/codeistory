@@ -412,6 +412,7 @@ export function historyEvents(db: DB, fid: string) {
     tests: JSON.parse(r.tests) as string[],
     gaps: JSON.parse(r.gaps) as string[],
     ticket: ticketLine(db, r.sha),
+    sha40: r.sha as string,
   }));
 }
 

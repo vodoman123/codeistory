@@ -91,6 +91,23 @@ export async function serveMcp(repo: string): Promise<void> {
     }),
   );
   server.registerTool(
+    "why",
+    {
+      title: "Why code changed",
+      description: "The reason behind each change to a function (a reason trail, oldest first), or behind one commit: from the issue it closed, an agent's task, a decision record, the PR, or the commit message; 'inferred' when a model drafted it.",
+      inputSchema: { function: z.string().optional(), commit: z.string().optional() },
+    },
+    guard(async (a: { function?: string; commit?: string }) => {
+      const { whyOf } = await import("./why.ts");
+      const d = db();
+      if (a.commit) return json(whyOf(repo, d, a.commit));
+      const m = views.findFunctions(d, a.function ?? "");
+      if (m.length !== 1) return text(m.length ? `ambiguous: ${m.slice(0, 10).map((r) => r.id).join(", ")}` : "no such function");
+      const ev = views.historyEvents(d, m[0].id) ?? [];
+      return json(ev.filter((e) => !e.changes.includes("baseline")).map((e) => ({ date: e.date, sha: e.sha, changes: e.changes, why: whyOf(repo, d, e.sha40) })));
+    }),
+  );
+  server.registerTool(
     "card",
     {
       title: "What a change does",
@@ -145,9 +162,9 @@ export async function serveMcp(repo: string): Promise<void> {
       title: "AI work to do",
       description:
         "Targets that still need an inference for their current code: 'summary' (what a function does), 'branch' (plain-language labels for its decisions), 'feature' (which product feature a file belongs to), 'module' (what a folder is for). Each item has numbered code or context to cite, and the response has a cost estimate. Write results with record_inference.",
-      inputSchema: { kind: z.enum(["summary", "branch", "feature", "module"]), app: z.string().optional(), limit: z.number().int().optional() },
+      inputSchema: { kind: z.enum(["summary", "branch", "feature", "module", "why"]), app: z.string().optional(), limit: z.number().int().optional() },
     },
-    guard(async (a: { kind: "summary" | "branch" | "feature" | "module"; app?: string; limit?: number }) => {
+    guard(async (a: { kind: "summary" | "branch" | "feature" | "module" | "why"; app?: string; limit?: number }) => {
       await initParsers();
       const d = db();
       const decisions = (fid: string) => {
@@ -166,7 +183,7 @@ export async function serveMcp(repo: string): Promise<void> {
       description:
         "Store what you inferred, with line citations. codeistory checks each citation (the file and lines exist, inside the target, and any quote appears there) and rejects the record if one fails. Targets: a function id for 'summary' and 'finding'; '<function id>@<decision line>' for 'branch'; a file path for 'feature'; a folder path for 'module'.",
       inputSchema: {
-        kind: z.enum(["summary", "branch", "feature", "module", "finding"]),
+        kind: z.enum(["summary", "branch", "feature", "module", "why", "finding"]),
         target: z.string(),
         text: z.string(),
         citations: z.array(z.object({ path: z.string(), start: z.number().int(), end: z.number().int(), quote: z.string().optional() })).min(1),

@@ -16,8 +16,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DB } from "./store.ts";
 import { UserError } from "./store.ts";
+import * as gitlog from "./gitlog.ts";
 
-export type Kind = "summary" | "branch" | "finding" | "feature" | "module";
+export type Kind = "summary" | "branch" | "finding" | "feature" | "module" | "why";
 
 /** Instructions per kind, versioned: changing the words makes a new version, so old inferences don't pass as new. */
 export const PROMPTS: Record<Kind, { version: string; instructions: string }> = {
@@ -46,6 +47,12 @@ export const PROMPTS: Record<Kind, { version: string; instructions: string }> = 
     instructions:
       "Explain in two or three plain sentences what this folder is for and how its files fit together, for someone new " +
       "to the codebase. Build it from the file summaries and features given; cite a line in each file you mention.",
+  },
+  why: {
+    version: "why-1",
+    instructions:
+      "This change's message says too little (\"update\", \"wip\"). From its diff, say in one sentence why the change was " +
+      "made, as a teammate would put it in a PR title. Cite the changed lines your sentence rests on, in the files the commit touched.",
   },
   finding: {
     version: "finding-1",
@@ -78,7 +85,7 @@ const squash = (s: string) => s.replace(/\s+/g, "");
 interface Target {
   hash: string;
   name: string;
-  scope: "function" | "file" | "folder";
+  scope: "function" | "file" | "folder" | "commit";
   path?: string; // function and file targets
   start?: number;
   end?: number;
@@ -94,7 +101,13 @@ function folderFiles(db: DB, dir: string): { files: string[]; hash: string } {
   return { files: rows.map((r) => r.path), hash: createHash("sha1").update(rows.map((r) => `${r.path}:${r.blob}`).join("\n")).digest("hex").slice(0, 16) };
 }
 
-function targetOf(db: DB, kind: Kind, target: string): Target | null {
+function targetOf(db: DB, kind: Kind, target: string, repo?: string): Target | null {
+  if (kind === "why") {
+    const row = db.prepare("SELECT sha FROM commits WHERE sha = ? OR sha LIKE ? || '%'").get(target, target) as { sha: string } | undefined;
+    if (!row) return null;
+    const files = repo ? gitlog.git(repo, ["show", "--name-only", "--format=", row.sha], false).split("\n").filter(Boolean) : [];
+    return { hash: row.sha, name: row.sha.slice(0, 7), scope: "commit", files, path: row.sha };
+  }
   if (kind === "feature") {
     const row = db.prepare("SELECT c.blob FROM file_cache c JOIN files f USING (path) WHERE c.path = ? AND f.is_test = 0").get(target) as { blob: string } | undefined;
     return row ? { hash: row.blob.slice(0, 16), name: target, scope: "file", path: target } : null;
@@ -124,14 +137,15 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
   const kind = input.kind;
   if (!PROMPTS[kind]) return { ok: false, errors: [`unknown kind '${kind}'`] };
   const lineStr = kind === "branch" ? /@(\d+)$/.exec(input.target)?.[1] : undefined;
-  const t = targetOf(db, kind, input.target);
+  const t = targetOf(db, kind, input.target, repo);
   if (!t) return { ok: false, errors: [`no ${kind === "feature" ? "source file" : kind === "module" ? "folder with source files" : "function"} '${input.target}' in the index (re-run \`cis index\`?)`] };
   if (kind === "branch" && !lineStr) errors.push("a branch label's target is '<function id>@<line>'");
   if (!input.text.trim()) errors.push("text is empty");
   if (!input.citations?.length) errors.push("at least one citation is required");
   const cache = new Map<string, string[] | null>();
   for (const c of input.citations ?? []) {
-    if (!cache.has(c.path)) cache.set(c.path, readLines(repo, c.path));
+    // A commit's reason cites the files as that commit left them; everything else cites the working tree.
+    if (!cache.has(c.path)) cache.set(c.path, t.scope === "commit" ? (gitlog.showFile(repo, t.hash, c.path)?.split("\n") ?? null) : readLines(repo, c.path));
     const lines = cache.get(c.path);
     if (!lines) {
       errors.push(`citation ${c.path}:${c.start}: no such file`);
@@ -146,6 +160,7 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
     }
     if (t.scope === "file" && c.path !== t.path) errors.push(`citation ${c.path}: a feature's citations are in ${t.path}`);
     if (t.scope === "folder" && !t.files!.includes(c.path)) errors.push(`citation ${c.path}: not a source file under ${t.name}`);
+    if (t.scope === "commit" && !t.files!.includes(c.path)) errors.push(`citation ${c.path}: not a file commit ${t.name} changed`);
     if (c.quote && !squash(lines.slice(c.start - 1, c.end).join("\n")).includes(squash(c.quote))) {
       errors.push(`citation ${c.path}:${c.start}-${c.end}: the quoted text isn't in those lines`);
     }
@@ -221,6 +236,7 @@ export interface PendingItem {
 export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; limit?: number; decisions?: (fid: string) => { line: number; condition: string }[] } = {}): { instructions: string; promptVersion: string; items: PendingItem[]; remaining: number; estimate: { targets: number; tokensApprox: number } } {
   if (kind === "finding") throw new UserError("findings come from a review (`/codeistory:review`), not from pending work");
   if (kind === "feature" || kind === "module") return pendingFiles(db, repo, kind, opts);
+  if (kind === "why") return pendingWhy(db, repo, opts.limit ?? 20);
   const limit = opts.limit ?? 20;
   let rows = db
     .prepare(
@@ -283,6 +299,28 @@ function estimate(items: PendingItem[], remaining: number) {
   const per = items.length ? items.reduce((s, i) => s + i.code.length / 4 + JSON.stringify(i.context).length / 4 + 150, 0) / items.length : 0;
   const total = items.length + remaining;
   return { targets: total, tokensApprox: Math.round(per * total) };
+}
+
+/** Commits whose message says too little and that no ticket or PR explains (#11). */
+function pendingWhy(db: DB, repo: string, limit: number) {
+  // why.ts imports infer's tables only through the database, so a lazy require keeps the modules acyclic
+  const items: PendingItem[] = [];
+  const rows = db.prepare("SELECT sha, subject FROM commits WHERE idx > 0 ORDER BY idx DESC").all() as { sha: string; subject: string }[];
+  const generic = /^(wip|update[sd]?|fix(es)?|changes?|misc|cleanup|clean ?up|tweaks?|stuff|minor|refactor|merge commit from fork|merge branch .*|\.|-+|[a-z]+)\s*(\(#\d+\))?$/i;
+  let remaining = 0;
+  for (const r of rows) {
+    if (!(generic.test(r.subject.trim()) || r.subject.trim().length < 8)) continue;
+    if (db.prepare("SELECT 1 FROM inferences WHERE kind = 'why' AND target = ?").get(r.sha)) continue;
+    if (db.prepare("SELECT 1 FROM change_tickets WHERE sha = ?").get(r.sha)) continue;
+    if (items.length >= limit) {
+      remaining++;
+      continue;
+    }
+    const files = gitlog.git(repo, ["show", "--name-only", "--format=", r.sha], false).split("\n").filter(Boolean);
+    const diff = gitlog.git(repo, ["show", "--format=", "--unified=2", "--no-color", r.sha], false).slice(0, 8000);
+    items.push({ kind: "why", target: r.sha, path: r.sha, lines: [1, 1], code: diff, context: { subject: r.subject, files } });
+  }
+  return { instructions: PROMPTS.why.instructions, promptVersion: PROMPTS.why.version, items, remaining, estimate: estimate(items, remaining) };
 }
 
 function appDir(db: DB, app?: string): string | null {
