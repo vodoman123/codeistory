@@ -68,11 +68,23 @@ test("a branch with uncommitted work: added, changed, lost tests, gaps opened", 
     ["retry: no tests", "retry: no doc", "pay: no tests", "pay: lost tests: src/pay.test.ts"],
   );
 
+  // docs/LANES.md v0: hotspot 1 (refund: 1 past fix) + untested 2 (retry, pay and refund: public, no tests)
+  // = 3 points → normal
+  assert.deepEqual(c.lane.factors, { size: 0, hotspot: 1, untested: 2, reach: 0, spread: 0 });
+  assert.equal(c.lane.lane, "normal");
+  assert.deepEqual(c.whereToLook.map((w) => `${w.name}: ${w.reason}`), [
+    "pay: no tests · lost tests",
+    "refund: no tests · 1 past fix",
+    "retry: no tests · 3 lines",
+  ]);
+
   const text = renderCard(c);
-  assert.match(text, /feature \+ working tree vs main/);
-  assert.match(text, /\+ src\/retry\.ts\s+retry\(\)\s+new · no tests/);
+  assert.match(text, /^feature \+ working tree vs main \(\w+\)\s+NORMAL LANE/);
+  assert.match(text, /Why   3 untested functions · hotspot \(1 past fix\)/);
+  assert.match(text, /1  src\/pay\.ts\s+pay\(\)\s+no tests · lost tests/);
   assert.match(text, /… 1 more \(--all\)/, "at most three items per list");
-  assert.ok(text.split("\n").length <= 14, "about ten lines");
+  assert.ok(text.split("\n").length <= 16, "about ten lines");
+  assert.match(renderCard(c, true), /\+  src\/retry\.ts\s+retry\(\)\s+new · no tests/, "--all lists every change");
 
   // The change map follows main, not the checked-out branch.
   await build(r);
@@ -109,4 +121,28 @@ test("nothing changed", async () => {
   const c = await card(r);
   assert.equal(c.items.length, 0);
   assert.match(renderCard(c), /No function changes\./);
+});
+
+test("lane v0 bands follow docs/LANES.md", async () => {
+  const { laneOf } = await import("../src/lanes.ts");
+  const base = { codeChanged: true, sourceLines: 0, maxPastFixes: 0, untested: 0, maxCallers: 0, ownerGroups: 1 };
+  assert.equal(laneOf(base).lane, "quick");
+  assert.equal(laneOf({ ...base, sourceLines: 300 }).lane, "normal", "size 2");
+  assert.equal(laneOf({ ...base, sourceLines: 1000, maxPastFixes: 3 }).lane, "careful", "size 3 + hotspot 2");
+  assert.equal(laneOf({ ...base, sourceLines: 5000, ownerGroups: 9, codeChanged: false }).lane, "quick", "no code changed");
+  assert.deepEqual(
+    laneOf({ codeChanged: true, sourceLines: 49, maxPastFixes: 2, untested: 3, maxCallers: 20, ownerGroups: 2 }).factors,
+    { size: 0, hotspot: 1, untested: 2, reach: 2, spread: 1 },
+  );
+});
+
+test("hotspot and reach count only functions whose own code changed", async () => {
+  const r = makeRepo(); // refund() has a past fix
+  await build(r, { history: true });
+  // Only the tests change: refund gains a test, nothing else moves.
+  write(r, "src/refund.test.ts", "import { refund } from './pay';\nit('refunds', () => expect(refund(1)).toBe(-1));\n");
+  const c = await card(r);
+  assert.equal(c.lane.inputs.maxPastFixes, 0, "refund's code didn't change");
+  assert.equal(c.lane.lane, "quick");
+  assert.deepEqual(c.closed.map((x) => `${x.name} ${x.what}`), ["refund gained tests"]);
 });

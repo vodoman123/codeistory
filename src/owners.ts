@@ -33,18 +33,22 @@ export function patternToRegex(pattern: string): RegExp {
   return new RegExp((anchored ? "^" : "(^|.*/)") + out + "(/.*)?$");
 }
 
-export function load(repo: string): Rule[] {
+export function parseRules(text: string): Rule[] {
+  const rules: Rule[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.split("#")[0].trim();
+    if (!line) continue;
+    const [pattern, ...owners] = line.split(/\s+/);
+    rules.push([patternToRegex(pattern), owners]);
+  }
+  return rules;
+}
+
+/** CODEOWNERS from the working tree, or from a commit when `read` fetches files at that commit. */
+export function load(repo: string, read?: (path: string) => string | null): Rule[] {
   for (const loc of LOCATIONS) {
-    const path = join(repo, loc);
-    if (!existsSync(path)) continue;
-    const rules: Rule[] = [];
-    for (const raw of readFileSync(path, "utf8").split("\n")) {
-      const line = raw.split("#")[0].trim();
-      if (!line) continue;
-      const [pattern, ...owners] = line.split(/\s+/);
-      rules.push([patternToRegex(pattern), owners]);
-    }
-    return rules;
+    const text = read ? read(loc) : existsSync(join(repo, loc)) ? readFileSync(join(repo, loc), "utf8") : null;
+    if (text !== null) return parseRules(text);
   }
   return [];
 }

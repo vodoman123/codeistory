@@ -266,3 +266,30 @@ export function defaultBranch(repo: string): string | null {
   for (const b of ["main", "master"]) if (revParse(repo, b)) return b;
   return null;
 }
+
+/** Lines added + deleted per path, from `base` to `head` (or the working tree). Binary files count 0. */
+export function diffNumstat(repo: string, base: string, head: string | null): Map<string, number> {
+  const args = ["-c", "core.quotePath=false", "diff", "--numstat", "-M", base];
+  if (head) args.push(head);
+  const out = new Map<string, number>();
+  for (const line of git(repo, args).split("\n")) {
+    const [a, d, ...rest] = line.split("\t");
+    if (!rest.length) continue;
+    let path = rest.join("\t");
+    // renames print as "dir/{old => new}/f.ts" or "old => new"
+    const brace = /^(.*)\{(.*) => (.*)\}(.*)$/.exec(path);
+    if (brace) path = (brace[1] + brace[3] + brace[4]).replace("//", "/");
+    else if (path.includes(" => ")) path = path.split(" => ")[1];
+    out.set(path, (Number(a) || 0) + (Number(d) || 0));
+  }
+  return out;
+}
+
+/** A file's content at a commit, or null if it isn't there. */
+export function showFile(repo: string, rev: string, path: string): string | null {
+  try {
+    return execFileSync("git", ["-C", repo, "show", `${rev}:${path}`], { stdio: ["ignore", "pipe", "ignore"] }).toString("utf8");
+  } catch {
+    return null;
+  }
+}

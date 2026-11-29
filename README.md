@@ -44,24 +44,32 @@ gaps each change opened or closed. With no range it compares your branch and wor
 branch left the default branch, so it's useful before you push.
 
 ```text
-feature + working tree vs main (3f2a1c9)
+feature + working tree vs main (3f2a1c9)   NORMAL LANE
+Why   3 untested functions · hotspot (1 past fix)
 2 files · 3 functions: 1 added, 2 changed
 
-Changed
-  + src/retry.ts  retry()   new · no tests
-  ~ src/pay.ts    pay()     changed · lost tests
-  ~ src/pay.ts    refund()  changed · 1 test file · 1 past fix
+Where to look
+  1  src/pay.ts    pay()     no tests · lost tests
+  2  src/pay.ts    refund()  no tests · 1 past fix
+  3  src/retry.ts  retry()   no tests · 3 lines
 
 Fix before review
-  ✗ retry() has no tests
-  ✗ pay() lost tests: src/pay.test.ts
+  ✗  retry() has no tests
+  ✗  retry() has no doc
+  ✗  pay() has no tests
   … 1 more (--all)
+
+All 3 changed functions: --all
 ```
 
 It keeps to about ten lines with at most three items per list; `--all` shows everything and `--json` gives
 the full card to agents and CI. "Past fixes" come from the change map when there is one. Changes are worked
-out by the same step the replay uses, so a rename on the card means the same as a rename in history. Review
-lanes and "where to look" come next (#3).
+out by the same step the replay uses, so a rename on the card means the same as a rename in history.
+
+The **lane** (quick, normal, careful) and **where to look** follow a fixed formula, written down in
+[docs/LANES.md](docs/LANES.md) before the backtest runs: change size, past fixes in the changed functions,
+untested changes, callers, and how many owner groups the change touches. On hono's last 60 merges it gives
+28 quick, 31 normal and 1 careful.
 
 ### How it reads code
 

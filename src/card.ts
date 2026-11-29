@@ -6,14 +6,16 @@
  * functions added, changed, renamed and removed, with the gaps each change opened or closed.
  *
  * The card follows an information budget: about ten lines, at most three items per list, exceptions only.
- * Everything else is one flag (--all) or --json away. Review lanes and "where to look" come in #3.
+ * Everything else is one flag (--all) or --json away. The lane and "where to look" follow docs/LANES.md.
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import * as gitlog from "./gitlog.ts";
 import { LinkIndex } from "./links.ts";
-import { initParsers, isSourcePath } from "./parse.ts";
+import { laneOf, laneReasons, lookRisk, type LaneResult } from "./lanes.ts";
+import * as owners from "./owners.ts";
+import { initParsers, isSourcePath, isTestPath } from "./parse.ts";
 import { FactsCache, wantedChange } from "./replay.ts";
 import { applyStep, gapsOf, snapOf, sourceIds, type FileChange, type Snap, type StepEvent } from "./step.ts";
 import { connect, type DB } from "./store.ts";
@@ -29,6 +31,7 @@ export interface CardItem {
   renamedFrom?: string;
   lines: number;
   public: boolean; // exported and not nested: only public functions have gaps
+  callers: number; // functions in other files that call it, after the change
   tests: string[];
   lostTests: string[];
   gapsOpened: string[];
@@ -42,6 +45,9 @@ export interface Card {
   head: { ref: string; sha: string | null }; // sha null = working tree
   files: number; // source files changed
   counts: { added: number; changed: number; renamed: number; removed: number };
+  lane: LaneResult;
+  laneReasons: string[];
+  whereToLook: { id: string; name: string; path: string; reason: string; risk: number }[];
   items: CardItem[]; // functions whose code changed, most notable first
   fixBeforeReview: { id: string; name: string; problem: string }[];
   closed: { id: string; name: string; what: string }[];
@@ -168,6 +174,7 @@ export async function buildCard(repo: string, range: CardRange): Promise<Card> {
       renamedFrom: e.kind === "renamed" ? e.before.fid : undefined,
       lines: now.lines,
       public: now.exported && !now.nested,
+      callers: 0,
       tests: after?.tests ?? [],
       lostTests,
       gapsOpened: opened,
@@ -177,6 +184,59 @@ export async function buildCard(repo: string, range: CardRange): Promise<Card> {
     });
   }
   db.close();
+
+  // ---- lane inputs (docs/LANES.md): all from the base, the head and the change map up to the base
+  const live = items.filter((i) => i.kind !== "removed");
+  const callers = callersOf(links, new Set(live.map((i) => i.id)));
+  for (const i of live) i.callers = callers.get(i.id) ?? 0;
+  const numstat = gitlog.diffNumstat(repo, range.base, range.head);
+  let sourceLines = 0;
+  const changedSource = new Set<string>();
+  for (const [p, n] of numstat) {
+    if (!isSourcePath(p) || isTestPath(p)) continue;
+    sourceLines += n;
+    changedSource.add(p);
+  }
+  if (range.head === null) {
+    for (const p of gitlog.untrackedFiles(repo)) {
+      if (!isSourcePath(p) || isTestPath(p)) continue;
+      try {
+        sourceLines += readFileSync(join(repo, p), "utf8").split("\n").length;
+        changedSource.add(p);
+      } catch {}
+    }
+  }
+  const rules = range.head ? owners.load(repo, (p) => gitlog.showFile(repo, range.head!, p)) : owners.load(repo);
+  const groups = new Set(
+    [...changedSource].map((p) => (rules.length ? owners.ownersFor(rules, p).join(" ") || "(unowned)" : p.includes("/") ? p.split("/")[0] : ".")),
+  );
+  // "Changed" in docs/LANES.md means the function's own code changed; a function whose tests moved didn't.
+  // Untested is the exception: it also counts functions that lost tests, code changed or not.
+  const codeItems = items.filter((i) => i.kind !== "changed" || i.changes.some((c) => !c.startsWith("tests-")));
+  const lane = laneOf({
+    codeChanged: codeItems.length > 0,
+    sourceLines,
+    maxPastFixes: Math.max(0, ...codeItems.map((i) => i.pastFixes ?? 0)),
+    untested: live.filter((i) => (i.public && !i.tests.length) || i.lostTests.length).length,
+    maxCallers: Math.max(0, ...codeItems.filter((i) => i.kind !== "removed").map((i) => i.callers)),
+    ownerGroups: Math.max(1, groups.size),
+  });
+  const whereToLook = codeItems
+    .filter((i) => i.kind !== "removed")
+    .map((i) => {
+      const { risk, reason } = lookRisk({
+        pastFixes: i.pastFixes ?? 0,
+        untestedPublic: i.public && !i.tests.length,
+        lostTests: i.lostTests.length > 0,
+        callers: i.callers,
+        lines: i.lines,
+      });
+      return { id: i.id, name: i.name, path: i.path, reason, risk };
+    })
+    .filter((w) => w.risk > 0)
+    .sort((a, b) => b.risk - a.risk || a.id.localeCompare(b.id))
+    .slice(0, 3);
+
   items.sort((a, b) => notability(b) - notability(a) || b.lines - a.lines || a.id.localeCompare(b.id));
 
   const fixBeforeReview: Card["fixBeforeReview"] = [];
@@ -190,10 +250,33 @@ export async function buildCard(repo: string, range: CardRange): Promise<Card> {
     head: { ref: range.headRef, sha: range.head },
     files,
     counts: { added: count("added"), changed: count("changed"), renamed: count("renamed"), removed: count("removed") },
+    lane,
+    laneReasons: laneReasons(lane),
+    whereToLook,
     items,
     fixBeforeReview,
     closed,
   };
+}
+
+/** For each target id, how many functions in other files call it. */
+function callersOf(links: LinkIndex, targets: Set<string>): Map<string, number> {
+  const callers = new Map<string, Set<string>>();
+  for (const p of links.paths()) {
+    const ff = links.facts(p)!;
+    if (ff.isTest) continue;
+    const ids = links.idsOf(p);
+    ff.functions.forEach((fn, k) => {
+      for (const name of new Set(fn.calls)) {
+        for (const e of links.resolve(p, name)) {
+          if (!targets.has(e.id) || e.path === p) continue;
+          if (!callers.has(e.id)) callers.set(e.id, new Set());
+          callers.get(e.id)!.add(ids[k]);
+        }
+      }
+    });
+  }
+  return new Map([...callers].map(([id, s]) => [id, s.size]));
 }
 
 // ---------------------------------------------------------------- rendering
@@ -221,16 +304,18 @@ export function renderCard(card: Card, all = false): string {
   const short = (s: string | null) => (s ? s.slice(0, 7) : "");
   // Bare names unless two functions on the card share one; then say which file.
   const seen = new Map<string, Set<string>>();
-  for (const x of [...card.items, ...card.closed]) seen.set(x.name, (seen.get(x.name) ?? new Set()).add(x.id));
+  for (const x of [...card.items, ...card.closed, ...card.whereToLook]) seen.set(x.name, (seen.get(x.name) ?? new Set()).add(x.id));
   const label = (x: { id: string; name: string }) =>
     seen.get(x.name)!.size > 1 ? `${x.id.split("::")[0]}:${x.name}()` : `${x.name}()`;
-  const out = [
-    `${card.head.ref} vs ${card.base.ref} (${short(card.base.sha)})`,
-  ];
+
+  const title = `${card.head.ref} vs ${card.base.ref} (${short(card.base.sha)})`;
+  const lane = `${card.lane.lane.toUpperCase()} LANE`;
+  const out = [`${title}   ${lane}`];
   if (!card.items.length && !card.closed.length) {
     out.push("No function changes.");
     return out.join("\n");
   }
+  if (card.laneReasons.length) out.push(`Why   ${card.laneReasons.join(" · ")}`);
   const c = card.counts;
   const summary = [
     c.added && `${c.added} added`,
@@ -242,26 +327,35 @@ export function renderCard(card: Card, all = false): string {
 
   const cap = all ? Infinity : 3;
   const more = (n: number) => (n > cap ? [`  … ${n - cap} more (--all)`] : []);
-  if (card.items.length) {
-    const shown = card.items.slice(0, cap);
-    const pw = Math.min(Math.max(...shown.map((i) => i.path.length)), 40);
-    const nw = Math.min(Math.max(...shown.map((i) => i.name.length + 2)), 32);
-    out.push("", "Changed");
-    for (const i of shown) {
-      const path = i.path.length <= pw ? i.path : "…" + i.path.slice(-(pw - 1));
-      out.push(`  ${MARK[i.kind]} ${path.padEnd(pw)}  ${(i.name + "()").padEnd(nw)}  ${describe(i)}`);
-    }
-    out.push(...more(card.items.length));
+  const columns = (rows: { path: string; name: string; text: string; mark: string }[]) => {
+    const pw = Math.min(Math.max(...rows.map((r) => r.path.length)), 40);
+    const nw = Math.min(Math.max(...rows.map((r) => r.name.length)), 32);
+    return rows.map((r) => {
+      const path = r.path.length <= pw ? r.path : "…" + r.path.slice(-(pw - 1));
+      return `  ${r.mark}  ${path.padEnd(pw)}  ${r.name.padEnd(nw)}  ${r.text}`;
+    });
+  };
+  if (card.whereToLook.length) {
+    out.push("", "Where to look");
+    out.push(...columns(card.whereToLook.map((w, n) => ({ mark: String(n + 1), path: w.path, name: w.name + "()", text: w.reason }))));
   }
   if (card.fixBeforeReview.length) {
     out.push("", "Fix before review");
-    for (const f of card.fixBeforeReview.slice(0, cap)) out.push(`  ✗ ${label(f)} ${f.problem.startsWith("no ") ? "has " + f.problem : f.problem}`);
+    for (const f of card.fixBeforeReview.slice(0, cap)) out.push(`  ✗  ${label(f)} ${f.problem.startsWith("no ") ? "has " + f.problem : f.problem}`);
     out.push(...more(card.fixBeforeReview.length));
   }
   if (card.closed.length) {
     out.push("", "Closed");
-    for (const f of card.closed.slice(0, cap)) out.push(`  ✓ ${label(f)} ${f.what}`);
+    for (const f of card.closed.slice(0, cap)) out.push(`  ✓  ${label(f)} ${f.what}`);
     out.push(...more(card.closed.length));
+  }
+  // The full list of changed functions is evidence, one flag down.
+  if (all && card.items.length) {
+    out.push("", "Changed");
+    out.push(...columns(card.items.map((i) => ({ mark: MARK[i.kind], path: i.path, name: i.name + "()", text: describe(i) }))));
+  } else if (card.items.length) {
+    const n = card.items.length;
+    out.push("", `${n === 1 ? "The changed function" : `All ${n} changed functions`}: --all`);
   }
   return out.join("\n");
 }
