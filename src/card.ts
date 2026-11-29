@@ -83,19 +83,26 @@ export function resolveRange(repo: string, spec?: string): CardRange {
   return { base, head: null, baseRef: onDefault ? branch : def!, headRef: `${branch} + working tree` };
 }
 
-function pastFixes(db: DB, fid: string): number | null {
+/**
+ * Fixes that changed this function before the change: commits that looked like fixes and changed its body or
+ * signature, up to and including `asOf` (the base's position in the change map). Counting later fixes too
+ * would let the backtest see the future. Null when unknown.
+ */
+function pastFixes(db: DB, fid: string, asOf: number | null): number | null {
   const hasMap = db.prepare("SELECT 1 FROM meta WHERE key = 'replay_head'").get();
   if (hasMap) {
-    const lin = db.prepare("SELECT lid FROM lineages WHERE fid = ? ORDER BY alive DESC LIMIT 1").get(fid) as
-      | { lid: number }
-      | undefined;
+    const limit = asOf ?? Number.MAX_SAFE_INTEGER;
+    const lin = db
+      .prepare("SELECT lid FROM fn_events WHERE fid = ? AND idx <= ? ORDER BY idx DESC LIMIT 1")
+      .get(fid, limit) as { lid: number } | undefined;
     if (!lin) return 0;
     const row = db
       .prepare(
         `SELECT COUNT(*) AS n FROM fn_events e JOIN commits c USING (idx)
-         WHERE e.lid = ? AND c.is_fix = 1 AND (e.changes LIKE '%"body"%' OR e.changes LIKE '%"signature"%')`,
+         WHERE e.lid = ? AND e.idx <= ? AND c.is_fix = 1
+           AND (e.changes LIKE '%"body"%' OR e.changes LIKE '%"signature"%')`,
       )
-      .get(lin.lid) as { n: number };
+      .get(lin.lid, limit) as { n: number };
     return row.n;
   }
   const row = db.prepare("SELECT fix_commits FROM functions WHERE id = ?").get(fid) as { fix_commits: number } | undefined;
@@ -107,19 +114,47 @@ function notability(i: CardItem): number {
   return i.gapsOpened.length * 3 + (i.lostTests.length ? 3 : 0) + Math.min(i.pastFixes ?? 0, 5) + (i.kind === "added" ? 1 : 0);
 }
 
-export async function buildCard(repo: string, range: CardRange): Promise<Card> {
-  await initParsers();
-  const db = connect(repo, true);
-  const cache = new FactsCache(repo, db);
+/** Everything a card step needs. After a step, it describes the head, so the next step can start there. */
+export interface CardState {
+  repo: string;
+  db: DB;
+  cache: FactsCache;
+  links: LinkIndex;
+  snaps: Map<string, Snap>;
+  lid: number;
+}
 
-  // The base, as the replay would see it.
+/** The code at `base`, as the replay would see it. */
+export function loadState(repo: string, db: DB, base: string): CardState {
+  const cache = new FactsCache(repo, db);
   const links = new LinkIndex();
-  const tree = [...gitlog.lsTree(repo, range.base)].filter(([p, [, mode]]) => wantedChange(p, mode));
+  const tree = [...gitlog.lsTree(repo, base)].filter(([p, [, mode]]) => wantedChange(p, mode));
   cache.load(tree.map(([p, [blob]]) => [p, blob]));
   for (const [p, [blob]] of tree) links.set(p, cache.facts(p, blob));
   links.flush();
   let lid = 0;
   const snaps = new Map<string, Snap>(sourceIds(links).map((id) => [id, snapOf(links, id, ++lid)]));
+  return { repo, db, cache, links, snaps, lid };
+}
+
+export async function buildCard(repo: string, range: CardRange): Promise<Card> {
+  await initParsers();
+  const db = connect(repo, true);
+  try {
+    return cardStep(loadState(repo, db, range.base), range);
+  } finally {
+    db.close();
+  }
+}
+
+/** One card: from the state at `range.base` to `range.head`. Leaves `state` at the head. */
+export function cardStep(state: CardState, range: CardRange): Card {
+  const { repo, db, cache, links, snaps } = state;
+  // Where the base sits in the change map, so past fixes stop there. Before the first commit there is no past.
+  const asOf =
+    range.base === gitlog.EMPTY_TREE
+      ? -1
+      : ((db.prepare("SELECT idx FROM commits WHERE sha = ?").get(range.base) as { idx: number } | undefined)?.idx ?? null);
 
   // What changed, with facts for each new file version (from git, or from disk for the working tree).
   const raw = gitlog.diffRaw(repo, range.base, range.head);
@@ -148,7 +183,7 @@ export async function buildCard(repo: string, range: CardRange): Promise<Card> {
     changes.push({ path: c.path, from, facts });
   }
 
-  const { events, files } = applyStep(links, snaps, changes, () => ++lid);
+  const { events, files } = applyStep(links, snaps, changes, () => ++state.lid);
   const items: CardItem[] = [];
   const closed: Card["closed"] = [];
   for (const e of events) {
@@ -180,10 +215,9 @@ export async function buildCard(repo: string, range: CardRange): Promise<Card> {
       gapsOpened: opened,
       gapsClosed: closedGaps,
       gaps: gapsAfter,
-      pastFixes: before ? pastFixes(db, before.fid) : null, // a function new in this change has no past
+      pastFixes: before ? pastFixes(db, before.fid, asOf) : null, // a function new in this change has no past
     });
   }
-  db.close();
 
   // ---- lane inputs (docs/LANES.md): all from the base, the head and the change map up to the base
   const live = items.filter((i) => i.kind !== "removed");

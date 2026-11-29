@@ -210,6 +210,9 @@ export function readBlobs(repo: string, blobs: string[], chunk = 1000): Map<stri
   return result;
 }
 
+/** git's empty tree: the "before" of a repository's first commit. */
+export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 export const isFileMode = (mode: string) => mode === "100644" || mode === "100755";
 
 export function isAncestor(repo: string, a: string, b: string): boolean {

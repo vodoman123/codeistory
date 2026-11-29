@@ -71,6 +71,12 @@ The **lane** (quick, normal, careful) and **where to look** follow a fixed formu
 untested changes, callers, and how many owner groups the change touches. On hono's last 60 merges it gives
 28 quick, 31 normal and 1 careful.
 
+**Does it work?** `cis backtest` rebuilds the card for every past change and checks whether a later fix
+touched the same functions. On five open-source repos, careful-lane changes needed a later fix 3.3× as often as
+quick-lane ones (67% vs 20%), passing the 2× bar set in advance. Holding change size fixed shows the careful
+lane mostly tracks big changes, though; [docs/BACKTEST.md](docs/BACKTEST.md) has the full results and what v1
+changes (#24).
+
 ### How it reads code
 
 Code builds the map; AI reads only what the map points to. Parsing, git and test reports map every file
@@ -132,9 +138,8 @@ npm run typecheck
 Work is tracked in [GitHub Issues](https://github.com/vodoman123/codeistory/issues).
 
 - **Stage 1, the index:** done. What it records, the design decisions and why are in the first commit's message.
-- **Stage 2, replay and PR cards:** the [Stage 2 milestone](https://github.com/vodoman123/codeistory/milestone/1).
-  Replay past merges (#1), `cis card` (#2), a fixed review-lane formula (#3), and a backtest of the lanes against
-  later bug fixes (#4) on five open-source repos (#5).
+- **Stage 2, replay and PR cards:** done. Replay (#1), `cis card` (#2), lanes v0 (#3) and the backtest (#4, #5)
+  are in; v0 passed. Next is lanes v1 (#24).
 - **Known limits** of the current index: issues labelled
   [`limitation`](https://github.com/vodoman123/codeistory/labels/limitation).
 - **Doc staleness (#17):** flags docs whose functions changed after them, with no AI. Can ship before the backtest.

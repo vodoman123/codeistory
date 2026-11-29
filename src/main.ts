@@ -3,6 +3,7 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import * as gitlog from "./gitlog.ts";
+import { backtest, renderBacktest, saveReport } from "./backtest.ts";
 import { buildCard, renderCard, resolveRange } from "./card.ts";
 import { build } from "./indexer.ts";
 import { connect, NoIndexError } from "./store.ts";
@@ -18,6 +19,8 @@ Commands:
         [--since <date>]           build the change map from this date only (implies --history)
                                    Once a change map exists, plain \`index\` keeps it current cheaply.
   history <function>               every change to one function, oldest first
+  backtest [--since <when>] [--window <days>]
+                                   do careful-lane changes need more fixes later? (needs --history)
   card [A..B | A...B] [--all]      what a change does: functions changed, gaps opened and closed
                                    (default: this branch and working tree vs the default branch)
   map [path] [--limit N]           files ranked worst first
@@ -56,6 +59,7 @@ export async function main(argv: string[]): Promise<number> {
       all: { type: "boolean", default: false },
       since: { type: "string" },
       history: { type: "boolean", default: false },
+      window: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -119,6 +123,18 @@ export async function main(argv: string[]): Promise<number> {
       const details = matches.map((m) => views.functionDetail(db, m));
       if (values.json) printJson(all ? details : details[0]);
       else print(details.map(views.renderFunction).join("\n\n"));
+      return 0;
+    }
+    case "backtest": {
+      const say = values.json ? undefined : (m: string) => process.stderr.write(`  ${m}\n`);
+      const report = await backtest(repo, {
+        since: values.since,
+        windowDays: values.window ? Number(values.window) : undefined,
+        progress: say,
+      });
+      const path = saveReport(repo, report);
+      if (values.json) printJson(report);
+      else print(renderBacktest(report) + `\nEvery change and its label: ${path}`);
       return 0;
     }
     case "card": {
