@@ -71,10 +71,10 @@ export class FactsCache {
     for (const [key, path] of missing) {
       if (++n % every === 0) say?.(`  ${n}/${missing.size} parsed (${Math.round((Date.now() - t0) / 1000)}s)`);
       const data = contents.get(key.slice(key.indexOf(":") + 1));
-      let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [], reexports: [] };
+      let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [], reexports: [], entries: [] };
       if (data && data.length <= MAX_BLOB_BYTES) {
         const ff = parseFile(path, data.toString("utf8"));
-        if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports, reexports: ff.reexports };
+        if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports, reexports: ff.reexports, entries: ff.entries, defaultExport: ff.defaultExport };
         this.parsed++;
       }
       this.mem.set(key, stored);
@@ -92,10 +92,10 @@ export class FactsCache {
       this.mem.set(key, JSON.parse(row.facts));
       return blob;
     }
-    let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [], reexports: [] };
+    let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [], reexports: [], entries: [] };
     if (data.length <= MAX_BLOB_BYTES) {
       const ff = parseFile(path, data.toString("utf8"));
-      if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports, reexports: ff.reexports };
+      if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports, reexports: ff.reexports, entries: ff.entries, defaultExport: ff.defaultExport };
       this.parsed++;
     }
     this.mem.set(key, stored);

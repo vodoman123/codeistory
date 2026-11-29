@@ -12,6 +12,7 @@ import { join, relative } from "node:path";
 import * as coverage from "./coverage.ts";
 import * as gitlog from "./gitlog.ts";
 import { appOf, loadWorkspace, scopeDirs } from "./apps.ts";
+import { collectEntries } from "./entries.ts";
 import { LinkIndex } from "./links.ts";
 import * as owners from "./owners.ts";
 import { initParsers, isSourcePath, parseFile, type FileFacts } from "./parse.ts";
@@ -252,6 +253,13 @@ export async function build(
       );
       stats.functions++;
     }
+  }
+
+  // ---- entry points (#31)
+  db.exec("DELETE FROM entries");
+  const insEntry = db.prepare("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,?)");
+  for (const e of collectEntries(ws.apps, facts, links)) {
+    insEntry.run(e.app, e.kind, e.label, e.path, e.line, e.targetId, e.span?.[0] ?? null, e.span?.[1] ?? null, e.module ? 1 : 0);
   }
 
   // ---- apps (#29)

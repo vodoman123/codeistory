@@ -1,0 +1,138 @@
+/**
+ * Entry points per app (#31): where execution starts, so end-to-end flows have a beginning.
+ *
+ * Two sources, both exact: what the parser saw in the code (route registrations, serve() calls, decorators,
+ * `__main__` blocks; parse.ts) and what file-routing frameworks imply from paths (Next.js `route.ts` and
+ * `page.tsx`, the `pages/` directory, Expo Router screens) plus package metadata (`bin`, console scripts).
+ * A library with none of these gets its exported API as entry points. Nothing is guessed: an unknown
+ * framework falls back to exports, never to a heuristic.
+ */
+
+import { appOf, type App } from "./apps.ts";
+import { moduleKey, type LinkIndex } from "./links.ts";
+import type { FileFacts } from "./parse.ts";
+
+export interface Entry {
+  app: string;
+  kind: "route" | "screen" | "handler" | "cli" | "job" | "api";
+  label: string;
+  path: string;
+  line: number;
+  targetId: string | null; // the function the flow starts at, when it's a named, indexed function
+  span: [number, number] | null; // the handler's lines when it's inline (or the whole module for scripts)
+  module: boolean; // the entry runs a file's top level (a bin script)
+}
+
+const HTTP_VERBS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+const NOT_SCREENS = /(^|\/)(_layout|layout|loading|error|not-found|template|default|global-error|\+html|\+not-found|_app|_document|_error|middleware)\.[jt]sx?$/;
+
+/** "app/(tabs)/event/[id].tsx" → "/event/[id]"; "app/index.tsx" → "/". */
+export function routeFromPath(rel: string): string {
+  const parts = rel
+    .replace(/\.[jt]sx?$/, "")
+    .split("/")
+    .filter((p) => p && !/^\(.*\)$/.test(p) && !p.startsWith("@")); // (groups) and @parallel slots don't appear in URLs
+  if (parts.at(-1) === "index" || parts.at(-1) === "page" || parts.at(-1) === "route") parts.pop();
+  return "/" + parts.join("/");
+}
+
+export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links: LinkIndex): Entry[] {
+  const out: Entry[] = [];
+  const idAt = (path: string, name?: string, span?: [number, number]): string | null => {
+    const ids = links.idsOf(path);
+    const fns = links.facts(path)?.functions ?? [];
+    if (span) {
+      const i = fns.findIndex((f) => f.start === span[0] && f.end === span[1]);
+      if (i >= 0) return ids[i];
+      // `const handler = async (c) => {…}` is indexed with the declarator's span: look for one that contains it
+      const j = fns.findIndex((f) => f.start <= span[0] && f.end >= span[1] && !f.nested);
+      if (j >= 0 && fns[j].end - fns[j].start - (span[1] - span[0]) <= 1) return ids[j];
+    }
+    if (name) {
+      const hits = links.resolve(path, name);
+      if (hits.length === 1) return hits[0].id;
+    }
+    return null;
+  };
+  const appName = (path: string) => appOf(apps, path)?.name ?? "";
+
+  for (const [path, ff] of facts) {
+    if (ff.isTest) continue;
+    const app = appName(path);
+    // 1. What the code registers.
+    for (const e of ff.entries ?? []) {
+      out.push({ app, kind: e.kind, label: e.label, path, line: e.line, targetId: idAt(path, e.target, e.span), span: e.span ?? null, module: false });
+    }
+    // 2. What file routing implies.
+    const nextApp = /(?:^|\/)(?:src\/)?app\/(.*)$/.exec(path);
+    const pagesDir = /(?:^|\/)(?:src\/)?pages\/(.*)$/.exec(path);
+    const exported = ff.functions.filter((f) => f.exported && !f.nested);
+    if (nextApp && /(^|\/)route\.[jt]s$/.test(path)) {
+      for (const f of exported.filter((f) => HTTP_VERBS.includes(f.name))) {
+        out.push({ app, kind: "route", label: `${f.name} ${routeFromPath(nextApp[1])}`, path, line: f.start, targetId: idAt(path, f.name), span: null, module: false });
+      }
+    } else if (ff.defaultExport && /\.[jt]sx$/.test(path) && !NOT_SCREENS.test(path) && (nextApp || pagesDir)) {
+      const rel = (nextApp ?? pagesDir)![1];
+      const isApi = !!pagesDir && rel.startsWith("api/");
+      const d = ff.defaultExport;
+      out.push({
+        app,
+        kind: isApi ? "route" : "screen",
+        label: isApi ? `ANY ${routeFromPath(rel)}` : `screen ${routeFromPath(rel)}`,
+        path,
+        line: d.start,
+        targetId: idAt(path, d.name, [d.start, d.end]),
+        span: [d.start, d.end],
+        module: false,
+      });
+    }
+    // 3. Serverless conventions: an exported `handler` (AWS Lambda), `export default { fetch }` (Workers).
+    if (exported.some((f) => f.name === "handler") && !(ff.entries ?? []).length) {
+      const f = exported.find((f) => f.name === "handler")!;
+      out.push({ app, kind: "handler", label: "handler", path, line: f.start, targetId: idAt(path, "handler"), span: null, module: false });
+    }
+    if (ff.defaultExport?.fetch) {
+      out.push({ app, kind: "handler", label: "fetch", path, line: ff.defaultExport.start, targetId: idAt(path, "fetch"), span: null, module: false });
+    }
+  }
+
+  // 4. Package metadata: bin scripts and console scripts.
+  const pathOfKey = new Map<string, string>();
+  for (const p of facts.keys()) pathOfKey.set(moduleKey(p), p);
+  for (const a of apps) {
+    for (const b of a.bins) {
+      const path = b.module ? pathOfKey.get(b.module) : undefined;
+      if (!path) continue;
+      const lines = Math.max(1, ...(facts.get(path)?.functions ?? []).map((f) => f.end));
+      out.push({
+        app: a.name,
+        kind: "cli",
+        label: `cli ${b.name}`,
+        path,
+        line: 1,
+        targetId: b.func ? idAt(path, b.func) : null,
+        span: b.func ? null : [1, lines],
+        module: !b.func,
+      });
+    }
+  }
+
+  // 5. A library with no entries: its exported API, most-called first.
+  for (const a of apps) {
+    if (out.some((e) => e.app === a.name)) continue;
+    const api: Entry[] = [];
+    for (const [path, ff] of facts) {
+      if (ff.isTest || appOf(apps, path) !== a) continue;
+      ff.functions.forEach((f, i) => {
+        if (f.exported && !f.nested && f.kind !== "method") {
+          api.push({ app: a.name, kind: "api", label: `api ${f.name}()`, path, line: f.start, targetId: links.idsOf(path)[i], span: null, module: false });
+        }
+      });
+    }
+    out.push(...api.slice(0, 200));
+  }
+
+  const order = { route: 0, screen: 1, handler: 2, job: 3, cli: 4, api: 5 };
+  out.sort((x, y) => x.app.localeCompare(y.app) || order[x.kind] - order[y.kind] || x.label.localeCompare(y.label) || x.path.localeCompare(y.path));
+  return out;
+}

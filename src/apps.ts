@@ -21,6 +21,8 @@ export interface App {
   lang: "ts" | "python" | "mixed";
   source: "workspace" | "nx" | "python" | "folder" | "root";
   dependsOn: string[]; // names of other workspace packages it depends on
+  /** Command-line entries: package.json `bin`, Python console scripts. `module` is a source module key. */
+  bins: { name: string; module: string | null; func?: string }[];
 }
 
 export interface Workspace {
@@ -169,7 +171,9 @@ export function detectApps(repo: string, files: string[], sourceKeys: Set<string
     if (!pkg) continue;
     const name: string = pkg.name ?? (d || posix.basename(repo));
     pkgs.set(d, pkg);
-    apps.push({ name, dir: d, kind: isJsApp(pkg) ? "app" : "library", lang: "ts", source: existsSync(join(repo, d, "project.json")) ? "nx" : "workspace", dependsOn: [] });
+    const binMap: Record<string, string> = typeof pkg.bin === "string" ? { [name.replace(/^@[^/]+\//, "")]: pkg.bin } : (pkg.bin ?? {});
+    const bins = Object.entries(binMap).map(([b, path]) => ({ name: b, module: sourceEntry(d, path, sourceKeys) }));
+    apps.push({ name, dir: d, kind: isJsApp(pkg) ? "app" : "library", lang: "ts", source: existsSync(join(repo, d, "project.json")) ? "nx" : "workspace", dependsOn: [], bins });
 
     // name → source entry, plus subpath exports ("@trpc/server/http")
     const main = exportTarget(pkg.exports?.["."] ?? (typeof pkg.exports === "string" ? pkg.exports : undefined)) ?? pkg.source ?? pkg.module ?? pkg.main ?? pkg.types;
@@ -197,7 +201,7 @@ export function detectApps(repo: string, files: string[], sourceKeys: Set<string
     const text = existsSync(join(repo, d, "pyproject.toml")) ? readFileSync(join(repo, d, "pyproject.toml"), "utf8") : "";
     const hasPy = files.some((f) => f.endsWith(".py") && (d === "" || f.startsWith(d + "/")));
     if (!hasPy) continue;
-    apps.push({ name: pyprojectName(text) ?? (d || posix.basename(repo)), dir: d, kind: isPyApp(text) ? "app" : "library", lang: "python", source: "python", dependsOn: [] });
+    apps.push({ name: pyprojectName(text) ?? (d || posix.basename(repo)), dir: d, kind: isPyApp(text) ? "app" : "library", lang: "python", source: "python", dependsOn: [], bins: pyScripts(text, d, sourceKeys) });
   }
 
   // 3. Folder conventions, when nothing declared packages.
@@ -210,7 +214,7 @@ export function detectApps(repo: string, files: string[], sourceKeys: Set<string
     for (const [dir, fs] of [...groups].sort()) {
       if (!fs.some((f) => sourceKeys.has(moduleKey(f)))) continue;
       const shared = /\/_[^/]*$/.test(dir) || /^(packages|libs)\//.test(dir);
-      apps.push({ name: dir, dir, kind: shared ? "library" : "app", lang: fs.some((f) => f.endsWith(".py")) ? "python" : "ts", source: "folder", dependsOn: [] });
+      apps.push({ name: dir, dir, kind: shared ? "library" : "app", lang: fs.some((f) => f.endsWith(".py")) ? "python" : "ts", source: "folder", dependsOn: [], bins: [] });
     }
   }
 
@@ -225,10 +229,27 @@ export function detectApps(repo: string, files: string[], sourceKeys: Set<string
       lang: files.some((f) => f.endsWith(".py")) && files.some((f) => /\.[jt]sx?$/.test(f)) ? "mixed" : files.some((f) => f.endsWith(".py")) ? "python" : "ts",
       source: "root",
       dependsOn: [],
+      bins: pkg?.bin
+        ? Object.entries(typeof pkg.bin === "string" ? { [pkg.name ?? "cli"]: pkg.bin } : pkg.bin).map(([b, path]) => ({ name: b, module: sourceEntry("", path as string, sourceKeys) }))
+        : [],
     });
   }
   apps.sort((a, b) => (a.dir === "" ? 1 : b.dir === "" ? -1 : a.dir.localeCompare(b.dir)));
   return { apps, aliases };
+}
+
+/** `[project.scripts]` / `[tool.poetry.scripts]`: `name = "pkg.mod:func"` → the module key and function. */
+function pyScripts(text: string, dir: string, keys: Set<string>): App["bins"] {
+  const out: App["bins"] = [];
+  const section = /^\[(?:project\.scripts|tool\.poetry\.scripts)\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(text);
+  if (!section) return out;
+  for (const m of section[1].matchAll(/^\s*["']?([\w.-]+)["']?\s*=\s*["']([\w.]+):([\w.]+)["']/gm)) {
+    const mod = m[2].replaceAll(".", "/");
+    const cands = [posix.join(dir, mod), posix.join(dir, "src", mod)].map(moduleKey);
+    const hit = cands.find((c) => keys.has(c)) ?? [...keys].find((k) => k.endsWith("/" + mod)) ?? null;
+    out.push({ name: m[1], module: hit, func: m[3].split(".").at(-1) });
+  }
+  return out;
 }
 
 /** The app a path belongs to: the deepest app folder containing it, else the root app. */

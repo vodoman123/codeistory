@@ -30,6 +30,7 @@ Commands:
   card [A..B | A...B] [--all]      what a change does: functions changed, gaps opened and closed
                                    (default: this branch and working tree vs the default branch)
   apps                             apps and packages (monorepos); scope views with --app <name>
+  entries [--app A]                where execution starts: routes, screens, handlers, CLIs, jobs
   map [path] [--limit N] [--app A] files ranked worst first
   show <function|file> [--all]     everything known about one function
   status                           what the index holds
@@ -171,6 +172,12 @@ export async function main(argv: string[]): Promise<number> {
       }
       if (values.json) printJson(flows.length === 1 ? flows[0] : flows);
       else print(flows.map(renderFlow).join("\n\n") || "No control flow found (is the index current? run `cis index`).");
+      return 0;
+    }
+    case "entries": {
+      const rows = views.entryRows(connect(repo), values.app);
+      if (values.json) printJson(rows);
+      else print(views.renderEntries(rows, limit ?? 40));
       return 0;
     }
     case "apps": {

@@ -36,6 +36,7 @@ cis show parseInvoice                     # one function: tests, coverage, histo
 cis show lib/billing.ts                   # every function in a file
 cis history parseInvoice                  # every change to one function, oldest first
 cis flow serveStatic                      # how a function runs: branches, loops, early exits, calls
+cis entries --app api                     # where execution starts: routes, screens, handlers, CLIs, jobs
 cis card                                  # what this branch (and uncommitted work) does, vs the default branch
 cis card main..feature                    # or any range; A...B compares from the merge-base
 cis status
@@ -66,6 +67,22 @@ if/else-if chains, switch and match cases, loops, try/catch/finally, early retur
 on each path, for TypeScript, JavaScript and Python. A function that returns a function (middleware, hooks)
 shows the returned function's flow. Conditions are shown as written; plain-language labels come from the
 AI layer (#37). End-to-end flows across functions, from an entry point, are next (#31, #32).
+
+### Where execution starts
+
+`cis entries` lists each app's entry points and the function each one starts at:
+
+| Kind | Found from |
+|---|---|
+| routes | `app.get('/x', handler)` and friends (Express, Hono, Fastify, Koa, `app.on(method, path)`), Next.js `route.ts` exports, `pages/api`, FastAPI and Flask decorators |
+| screens | Next.js `page.tsx`, the `pages/` directory, Expo Router files (layouts excluded) |
+| handlers | `serve()` / `Deno.serve()` / `Bun.serve()`, an exported AWS Lambda `handler`, Workers' `export default { fetch }` |
+| CLIs | package.json `bin`, Python console scripts, `if __name__ == "__main__"`, Click/Typer commands |
+| jobs | `cron.schedule(...)`, Celery-style task decorators |
+| API | for a library with none of the above: its exported functions |
+
+Inline handlers are kept with their lines; a handler built by a factory (`createExpressMiddleware({...})`)
+starts at the factory, resolved across packages. An unknown framework falls back to exports, never to a guess.
 
 ### Monorepos
 

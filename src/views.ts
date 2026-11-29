@@ -68,6 +68,53 @@ export function findApp(db: DB, name: string): { app: AppRow; apps: AppRow[] } {
   return { app, apps };
 }
 
+export interface EntryRow {
+  app: string;
+  kind: string;
+  label: string;
+  path: string;
+  line: number;
+  targetId: string | null;
+  span: [number, number] | null;
+  module: boolean;
+  tests: number | null;
+  gaps: string[];
+}
+
+export function entryRows(db: DB, app?: string): EntryRow[] {
+  const name = app ? findApp(db, app).app.name : null;
+  const rows = (name ? db.prepare("SELECT * FROM entries WHERE app = ?").all(name) : db.prepare("SELECT * FROM entries").all()) as any[];
+  const fn = db.prepare("SELECT tests, gaps FROM functions WHERE id = ?");
+  return rows.map((r) => {
+    const f = r.target_id ? (fn.get(r.target_id) as any) : null;
+    return {
+      app: r.app, kind: r.kind, label: r.label, path: r.path, line: r.line, targetId: r.target_id,
+      span: r.span_start ? [r.span_start, r.span_end] : null, module: !!r.module,
+      tests: f ? JSON.parse(f.tests).length : null, gaps: f ? JSON.parse(f.gaps) : [],
+    };
+  });
+}
+
+export function renderEntries(rows: EntryRow[], limit = 40): string {
+  if (!rows.length) return "No entry points found. Run `cis index`, or check `cis apps` for the app name.";
+  const out: string[] = [];
+  const byApp = new Map<string, EntryRow[]>();
+  for (const r of rows) byApp.set(r.app, [...(byApp.get(r.app) ?? []), r]);
+  for (const [app, list] of byApp) {
+    out.push(`${app}  (${list.length} entr${list.length === 1 ? "y" : "ies"})`);
+    const lw = Math.min(Math.max(...list.slice(0, limit).map((r) => r.label.length)), 44);
+    for (const r of list.slice(0, limit)) {
+      const target = r.targetId ? `${r.targetId.split("::")[1]}()` : r.module ? "top of file" : r.span ? "inline handler" : "—";
+      const health = r.tests === null ? "" : r.tests ? `${r.tests} test file${r.tests === 1 ? "" : "s"}` : r.gaps.includes("no-tests") ? "no tests" : "";
+      out.push(`  ${r.label.padEnd(lw)}  ${target.padEnd(26)}  ${`${r.path}:${r.line}`.padEnd(44)}  ${health}`.trimEnd());
+    }
+    if (list.length > limit) out.push(`  … ${list.length - limit} more (--json for all)`);
+    out.push("");
+  }
+  out.push("Follow one: cis flow \"<label>\" --app <app>");
+  return out.join("\n");
+}
+
 export function renderApps(apps: AppRow[]): string {
   if (!apps.length) return "No apps found (run `cis index`).";
   const nw = Math.min(Math.max(...apps.map((a) => a.name.length)), 36);

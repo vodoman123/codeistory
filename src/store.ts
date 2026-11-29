@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 export type DB = DatabaseSync;
 
-const SCHEMA_VERSION = "7"; // bump whenever parse output or the schema changes, to drop stale cache
+const SCHEMA_VERSION = "9"; // bump whenever parse output or the schema changes, to drop stale cache
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -46,6 +46,15 @@ CREATE TABLE IF NOT EXISTS functions (
   gaps TEXT                    -- json list of gap codes
 );
 CREATE INDEX IF NOT EXISTS functions_path ON functions(path);
+
+-- Entry points per app (#31): where flows start.
+CREATE TABLE IF NOT EXISTS entries (
+  app TEXT, kind TEXT, label TEXT, path TEXT, line INTEGER,
+  target_id TEXT,              -- the function the flow starts at, when named and indexed
+  span_start INTEGER, span_end INTEGER,  -- an inline handler's lines (or a whole script)
+  module INTEGER
+);
+CREATE INDEX IF NOT EXISTS entries_app ON entries(app);
 
 -- Apps and packages (#29): every visual view works on one at a time.
 CREATE TABLE IF NOT EXISTS apps (
@@ -101,7 +110,7 @@ export function connect(repo: string, create = false): DB {
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string } | undefined;
   if (row?.value !== SCHEMA_VERSION) {
     db.exec(
-      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; " +
+      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; DELETE FROM entries; " +
         "DELETE FROM commits; DELETE FROM lineages; DELETE FROM fn_events; DELETE FROM meta;",
     );
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('schema', ?)").run(SCHEMA_VERSION);

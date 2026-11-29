@@ -55,6 +55,131 @@ export interface FileFacts {
   fileCalls: string[]; // calls outside any named function (test bodies, module setup)
   imports: string[]; // import specifiers, used to break ties when resolving names
   reexports: string[]; // `export … from` specifiers (and a Python __init__'s imports): barrels pass these through
+  entries: EntryFact[]; // where execution can start in this file (#31)
+  defaultExport?: { name?: string; start: number; end: number; fetch?: boolean }; // file-route frameworks use it
+}
+
+/** An entry point seen in the syntax: a route registration, a serve() call, a __main__ block, a CLI command. */
+export interface EntryFact {
+  kind: "route" | "handler" | "cli" | "job";
+  label: string; // "GET /users/:id", "serve", "cli main"
+  line: number;
+  target?: string; // a function name to resolve, when the handler is named
+  span?: [number, number]; // the handler's lines, when it's written inline
+}
+
+const ROUTE_METHODS = new Set(["get", "post", "put", "patch", "delete", "del", "all", "options", "head", "use", "route"]);
+const isPathLiteral = (n: Node | undefined) =>
+  !!n && (n.type === "string" || n.type === "template_string") && /^['"`]\/|^['"`]\*/.test(n.text);
+const unquote = (s: string) => s.replace(/^['"`]|['"`]$/g, "");
+const FN_TYPES = new Set(["arrow_function", "function_expression", "function", "lambda"]);
+
+function handlerOf(n: Node | undefined): Pick<EntryFact, "target" | "span"> {
+  if (!n) return {};
+  if (FN_TYPES.has(n.type)) return { span: [n.startPosition.row + 1, n.endPosition.row + 1] };
+  if (n.type === "identifier") return { target: n.text };
+  if (n.type === "member_expression") return { target: text(field(n, "property")) || undefined };
+  if (n.type === "call_expression") {
+    // wrap(handler) → the handler; createMiddleware({...}) → the factory, whose flow is how the handler works
+    const last = namedKids(field(n, "arguments") ?? n).at(-1);
+    if (last && (FN_TYPES.has(last.type) || last.type === "identifier" || last.type === "call_expression")) return handlerOf(last);
+    const fn = field(n, "function");
+    if (fn?.type === "identifier") return { target: fn.text };
+    if (fn?.type === "member_expression") return { target: text(field(fn, "property")) || undefined };
+  }
+  return {};
+}
+
+/** Entry points and the default export, from one pass over the tree. */
+function findEntries(root: Node, lang: Lang): { entries: EntryFact[]; defaultExport?: FileFacts["defaultExport"] } {
+  const entries: EntryFact[] = [];
+  let defaultExport: FileFacts["defaultExport"];
+  const stack: Node[] = [root];
+  while (stack.length) {
+    const n = stack.pop()!;
+    const t = n.type;
+    if (lang !== "python") {
+      if (t === "call_expression") {
+        const fn = field(n, "function");
+        const args = namedKids(field(n, "arguments") ?? n);
+        // app.get('/x', handler) · router.post('/x', mw, handler) · app.on('GET', '/x', handler)
+        if (fn?.type === "member_expression") {
+          const method = text(field(fn, "property"));
+          if (ROUTE_METHODS.has(method) && args.length >= 2 && isPathLiteral(args[0])) {
+            entries.push({ kind: "route", label: `${method === "del" ? "DELETE" : method.toUpperCase()} ${unquote(args[0].text)}`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
+          } else if (method === "on" && args.length >= 3 && args[0].type === "string" && isPathLiteral(args[1])) {
+            entries.push({ kind: "route", label: `${unquote(args[0].text).toUpperCase()} ${unquote(args[1].text)}`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
+          } else if (method === "serve" && /^(Deno|Bun)$/.test(text(field(fn, "object")))) {
+            entries.push({ kind: "handler", label: `${text(field(fn, "object"))}.serve`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
+          } else if (method === "schedule" && args.length >= 2 && args[0].type === "string") {
+            entries.push({ kind: "job", label: `cron ${unquote(args[0].text)}`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
+          }
+        } else if (fn?.type === "identifier" && fn.text === "serve" && args.length) {
+          entries.push({ kind: "handler", label: "serve", line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
+        }
+      } else if (t === "export_statement" && !n.children.some((c) => c?.type === "default")) {
+        // export const handler = lambdaHandler({...}) (AWS Lambda): the handler is what a call returns
+        for (const decl of namedKids(n).filter((c) => c.type === "lexical_declaration" || c.type === "variable_declaration")) {
+          for (const d of namedKids(decl).filter((x) => x.type === "variable_declarator")) {
+            const value = field(d, "value");
+            if (text(field(d, "name")) === "handler" && value?.type === "call_expression") {
+              entries.push({ kind: "handler", label: "handler", line: d.startPosition.row + 1, ...handlerOf(value) });
+            }
+          }
+        }
+      } else if (t === "export_statement" && n.children.some((c) => c?.type === "default")) {
+        const d = namedKids(n).find((c) => c.type !== "comment" && c.type !== "decorator");
+        if (d) {
+          const name = d.type === "identifier" ? d.text : text(field(d, "name")) || undefined;
+          const fetch = d.type === "object" && namedKids(d).some((p) => (p.type === "method_definition" || p.type === "pair") && text(field(p, p.type === "pair" ? "key" : "name")) === "fetch");
+          defaultExport = { name, start: d.startPosition.row + 1, end: d.endPosition.row + 1, fetch };
+        }
+      }
+    } else {
+      if (t === "decorated_definition") {
+        const def = field(n, "definition");
+        const name = text(field(def, "name"));
+        for (const dec of namedKids(n).filter((c) => c.type === "decorator")) {
+          const call = namedKids(dec)[0];
+          const fn = call?.type === "call" ? field(call, "function") : call;
+          const method = fn?.type === "attribute" ? text(field(fn, "attribute")) : fn?.text ?? "";
+          const args = call?.type === "call" ? namedKids(field(call, "arguments") ?? call) : [];
+          const path = args.find((a) => a.type === "string");
+          if (["get", "post", "put", "patch", "delete", "head", "options", "websocket", "api_route", "route"].includes(method) && path && /^['"]\//.test(path.text.replace(/^[rbuf]+/i, ""))) {
+            let verb = method === "route" || method === "api_route" ? "ANY" : method.toUpperCase();
+            const methods = args.find((a) => a.type === "keyword_argument" && /^methods\s*=/.test(a.text));
+            if (methods) verb = (methods.text.match(/['"](\w+)['"]/g) ?? []).map((m) => unquote(m).toUpperCase()).join("|") || verb;
+            entries.push({ kind: "route", label: `${verb} ${unquote(path.text.replace(/^[rbuf]+/i, ""))}`, line: n.startPosition.row + 1, target: name });
+          } else if (method === "command" || method === "group") {
+            entries.push({ kind: "cli", label: `cli ${name}`, line: n.startPosition.row + 1, target: name });
+          } else if (["task", "shared_task", "periodic_task", "job"].includes(method)) {
+            entries.push({ kind: "job", label: `job ${name}`, line: n.startPosition.row + 1, target: name });
+          }
+        }
+      } else if (t === "if_statement" && /^__name__\s*==\s*['"]__main__['"]$/.test(text(field(n, "condition")).trim())) {
+        const body = field(n, "consequence");
+        const firstCall = body ? (() => {
+          const q: Node[] = [body];
+          while (q.length) {
+            const x = q.shift()!;
+            if (x.type === "call") {
+              const f = field(x, "function");
+              return f?.type === "identifier" ? f.text : text(field(f, "attribute")) || undefined;
+            }
+            q.push(...namedKids(x));
+          }
+          return undefined;
+        })() : undefined;
+        entries.push({ kind: "cli", label: "__main__", line: n.startPosition.row + 1, target: firstCall, span: body ? [body.startPosition.row + 1, body.endPosition.row + 1] : undefined });
+      }
+    }
+    for (let i = n.namedChildren.length - 1; i >= 0; i--) {
+      const c = n.namedChildren[i];
+      if (c) stack.push(c);
+    }
+  }
+  entries.sort((a, b) => a.line - b.line);
+  return { entries, defaultExport };
 }
 
 export function langFor(path: string): Lang | null {
@@ -340,11 +465,12 @@ export function parseFile(path: string, source: string): FileFacts | null {
   else tsWalk(tree.rootNode, functions, fileCalls, imports, aliases, reexports);
   // A package's __init__.py is its barrel: `from .client import Client` makes Client importable from the package.
   if (lang === "python" && /(^|\/)__init__\.py$/.test(path)) reexports.push(...imports);
+  const { entries, defaultExport } = findEntries(tree.rootNode, lang);
   tree.delete(); // WASM memory isn't garbage-collected
   if (aliases.size) {
     const real = (c: string) => aliases.get(c) ?? c;
     for (const fn of functions) fn.calls = fn.calls.map(real);
-    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports };
+    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports, entries, defaultExport };
   }
-  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports };
+  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports, entries, defaultExport };
 }
