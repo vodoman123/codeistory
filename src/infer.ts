@@ -155,7 +155,12 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
   }
   if (errors.length) return { ok: false, errors };
   const version = input.promptVersion ?? PROMPTS[kind].version;
-  db.prepare("DELETE FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? AND prompt_version = ?").run(kind, input.target, t.hash, version);
+  // One summary, label or feature per target and version (a new one replaces it); a function can have many findings.
+  if (kind !== "finding") db.prepare("DELETE FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? AND prompt_version = ?").run(kind, input.target, t.hash, version);
+  else {
+    const dup = db.prepare("SELECT id FROM inferences WHERE kind = 'finding' AND target = ? AND content_hash = ? AND text = ?").get(input.target, t.hash, input.text.trim()) as { id: number } | undefined;
+    if (dup) return { ok: true, id: dup.id }; // the same finding again: already stored
+  }
   const res = db
     .prepare("INSERT INTO inferences (kind, target, content_hash, prompt_version, model, text, citations, confidence, created_at) VALUES (?,?,?,?,?,?,?,?,?)")
     .run(kind, input.target, t.hash, version, input.model ?? "unknown", input.text.trim(), JSON.stringify(input.citations), input.confidence ?? null, Math.floor(Date.now() / 1000));
@@ -170,6 +175,26 @@ export function current(db: DB, kind: Kind, target: string): { text: string; mod
     .prepare("SELECT text, model, citations FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? ORDER BY created_at DESC, id DESC LIMIT 1")
     .get(kind, target, t.hash) as { text: string; model: string; citations: string } | undefined;
   return row ? { text: row.text, model: row.model, citations: JSON.parse(row.citations) } : null;
+}
+
+export interface Finding {
+  id: number;
+  target: string;
+  text: string;
+  confidence: number | null;
+  model: string;
+  citations: Citation[];
+}
+
+/** Review findings for a function, made for its code as it is now (#38). */
+export function findings(db: DB, fid: string): Finding[] {
+  const fn = functionRow(db, fid);
+  if (!fn) return [];
+  return (
+    db
+      .prepare("SELECT id, target, text, confidence, model, citations FROM inferences WHERE kind = 'finding' AND target = ? AND content_hash = ? ORDER BY confidence DESC, id")
+      .all(fid, fn.body_hash) as any[]
+  ).map((r) => ({ id: r.id, target: r.target, text: r.text, confidence: r.confidence, model: r.model, citations: JSON.parse(r.citations) }));
 }
 
 /** Branch labels of a function, by decision line. */

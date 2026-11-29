@@ -216,6 +216,11 @@ It keeps to about ten lines with at most three items per list; `--all` shows eve
 the full card to agents and CI. "Past fixes" come from the change map when there is one. Changes are worked
 out by the same step the replay uses, so a rename on the card means the same as a rename in history.
 
+**Review findings** from `/codeistory:review` appear on the card under "Review findings (inferred)", each
+with the line it cites and the reviewer's confidence. They're keyed by the reviewed code's content, so a
+re-review skips functions already reviewed as they are, and they never move the lane: whether AI review earns
+a say in the lane is for the AI backtest (#39) to show.
+
 The **lane** (quick, normal, careful) and **where to look** follow a fixed formula, written down in
 [docs/LANES.md](docs/LANES.md) before the backtest runs: change size, past fixes in the changed functions,
 untested changes, callers, and how many owner groups the change touches. On hono's last 60 merges it gives

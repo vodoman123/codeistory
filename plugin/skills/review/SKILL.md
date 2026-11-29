@@ -12,6 +12,8 @@ top to bottom, and report only findings you would defend to the author. Use the 
 1. Call `index` so the map matches the working tree, then `card` with the range if the user gave one (default:
    this branch and uncommitted work against the default branch).
 2. Tell the user the lane and why in one line, e.g. "Careful lane: 640 lines, hotspot (6 past fixes)."
+   The card's `findings` are earlier reviews of this exact code (they're keyed by its content): don't review
+   those functions again unless the user asks; start from the ones with none.
 3. For each function in `whereToLook` (and each item under `fixBeforeReview`):
    - Call `show` for its tests, history, callers and past fixes.
    - Call `flow` with the function and `depth: 1` to see its branches, which ones no test takes, which lines

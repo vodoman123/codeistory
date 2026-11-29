@@ -14,6 +14,7 @@ import { join } from "node:path";
 import * as gitlog from "./gitlog.ts";
 import { LinkIndex } from "./links.ts";
 import { loadWorkspace } from "./apps.ts";
+import { findings as findingsOf, type Finding } from "./infer.ts";
 import { laneOf, laneReasons, lookRisk, type LaneResult } from "./lanes.ts";
 import * as owners from "./owners.ts";
 import { initParsers, isSourcePath, isTestPath } from "./parse.ts";
@@ -52,6 +53,8 @@ export interface Card {
   items: CardItem[]; // functions whose code changed, most notable first
   fixBeforeReview: { id: string; name: string; problem: string }[];
   closed: { id: string; name: string; what: string }[];
+  /** AI review findings (#38) on the changed functions, for their current code. Inferred: never moves the lane. */
+  findings: (Finding & { name: string; path: string })[];
 }
 
 export interface CardRange {
@@ -280,6 +283,10 @@ export function cardStep(state: CardState, range: CardRange): Card {
     if (i.lostTests.length) fixBeforeReview.push({ id: i.id, name: i.name, problem: `lost tests: ${i.lostTests.join(", ")}` });
   }
   const count = (k: StepEvent["kind"]) => items.filter((i) => i.kind === k).length;
+  // Findings live on the working tree's functions, so they're only meaningful for a working-tree card.
+  const reviewFindings = range.head === null
+    ? items.filter((i) => i.kind !== "removed").flatMap((i) => findingsOf(db, i.id).map((f) => ({ ...f, name: i.name, path: i.path })))
+    : [];
   return {
     base: { ref: range.baseRef, sha: range.base },
     head: { ref: range.headRef, sha: range.head },
@@ -291,6 +298,7 @@ export function cardStep(state: CardState, range: CardRange): Card {
     items,
     fixBeforeReview,
     closed,
+    findings: reviewFindings.sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0)),
   };
 }
 
@@ -339,7 +347,7 @@ export function renderCard(card: Card, all = false): string {
   const short = (s: string | null) => (s ? s.slice(0, 7) : "");
   // Bare names unless two functions on the card share one; then say which file.
   const seen = new Map<string, Set<string>>();
-  for (const x of [...card.items, ...card.closed, ...card.whereToLook]) seen.set(x.name, (seen.get(x.name) ?? new Set()).add(x.id));
+  for (const x of [...card.items, ...card.closed, ...card.whereToLook, ...card.findings.map((f) => ({ name: f.name, id: f.target }))]) seen.set(x.name, (seen.get(x.name) ?? new Set()).add(x.id));
   const label = (x: { id: string; name: string }) =>
     seen.get(x.name)!.size > 1 ? `${x.id.split("::")[0]}:${x.name}()` : `${x.name}()`;
 
@@ -378,6 +386,15 @@ export function renderCard(card: Card, all = false): string {
     out.push("", "Fix before review");
     for (const f of card.fixBeforeReview.slice(0, cap)) out.push(`  ✗  ${label(f)} ${f.problem.startsWith("no ") ? "has " + f.problem : f.problem}`);
     out.push(...more(card.fixBeforeReview.length));
+  }
+  if (card.findings.length) {
+    out.push("", "Review findings (inferred)");
+    for (const f of card.findings.slice(0, cap)) {
+      const at = f.citations[0] ? `${f.citations[0].path}:${f.citations[0].start}` : f.path;
+      const conf = f.confidence !== null ? ` · ${Math.round(f.confidence * 100)}%` : "";
+      out.push(`  ?  ${label({ id: f.target, name: f.name })} ${f.text.length > 90 ? f.text.slice(0, 89) + "…" : f.text}  (${at}${conf})`);
+    }
+    out.push(...more(card.findings.length));
   }
   if (card.closed.length) {
     out.push("", "Closed");

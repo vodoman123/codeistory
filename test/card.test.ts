@@ -146,3 +146,30 @@ test("hotspot and reach count only functions whose own code changed", async () =
   assert.equal(c.lane.lane, "quick");
   assert.deepEqual(c.closed.map((x) => `${x.name} ${x.what}`), ["refund gained tests"]);
 });
+
+test("AI review findings show on the card, marked inferred, and never move the lane", async () => {
+  const { record } = await import("../src/infer.ts");
+  const r = makeRepo();
+  git(r, "checkout", "-q", "-b", "feature");
+  write(r, "src/pay.ts", "/** Pays. */\nexport function pay(n: number) {\n  return n * 100;\n}\n\n/** Refunds. */\nexport function refund(n: number) {\n  return -Math.abs(n);\n}\n");
+  const before = await card(r);
+  const { build: index } = await import("../src/indexer.ts");
+  await index(r);
+  const db = connect(r);
+  const rec = record(db, r, {
+    kind: "finding",
+    target: "src/pay.ts::pay",
+    text: "Multiplies by 100 but callers already pass cents, so amounts are 100x too large.",
+    citations: [{ path: "src/pay.ts", start: 3, end: 3, quote: "n * 100" }],
+    confidence: 0.7,
+    model: "test-model",
+  });
+  assert.equal(rec.ok, true);
+  assert.deepEqual(record(db, r, { kind: "finding", target: "src/pay.ts::pay", text: "Multiplies by 100 but callers already pass cents, so amounts are 100x too large.", citations: [{ path: "src/pay.ts", start: 3, end: 3 }] }), rec, "the same finding twice is stored once");
+  db.close();
+  const after = await card(r);
+  assert.equal(after.findings.length, 1);
+  assert.equal(after.findings[0].name, "pay");
+  assert.equal(after.lane.lane, before.lane.lane, "findings don't change the lane");
+  assert.match(renderCard(after), /Review findings \(inferred\)\n {2}\? {2}pay\(\) Multiplies by 100 .*\(src\/pay\.ts:3 · 70%\)/);
+});
