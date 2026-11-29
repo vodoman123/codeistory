@@ -195,14 +195,16 @@ export async function main(argv: string[]): Promise<number> {
         else print(f ? renderE2E(f) : "No control flow found.");
         return 0;
       }
-      await initParsers();
-      const flows = [];
+      // One function, with the health overlay (#33): the same path as end-to-end flows, at depth 0.
+      const appsList = views.appRows(db);
+      const out = [];
       for (const m of matches) {
-        const f = flowOf(m.path, readFileSync(join(repo, m.path), "utf8"), m.name, m.start, m.end);
-        if (f) flows.push(f);
+        const app = appsList.find((a) => views.pathInApp(appsList, a, m.path))?.name ?? "";
+        const f = await e2eFlow(repo, db, { app, kind: "function", label: `${m.name}()`, path: m.path, line: m.start, targetId: m.id, span: null, module: false }, 0, limit ?? 40);
+        if (f) out.push(f);
       }
-      if (values.json) printJson(flows.length === 1 ? flows[0] : flows);
-      else print(flows.map(renderFlow).join("\n\n") || "No control flow found (is the index current? run `cis index`).");
+      if (values.json) printJson(out.length === 1 ? out[0] : out);
+      else print(out.map(renderE2E).join("\n\n") || "No control flow found (is the index current? run `cis index`).");
       return 0;
     }
     case "entries": {

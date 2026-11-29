@@ -13,7 +13,7 @@ import type { Node } from "web-tree-sitter";
 import { langFor, parseTree } from "./parse.ts";
 
 export type Step =
-  | { k: "do"; line: number; calls: string[]; stmts: number } // plain statements folded together
+  | { k: "do"; line: number; lines: number[]; calls: string[]; stmts: number } // plain statements folded together
   | { k: "if"; line: number; cond: string; calls: string[]; then: Step[]; else?: Step[] }
   | { k: "switch"; line: number; subject: string; calls: string[]; cases: { label: string; body: Step[] }[] }
   | { k: "loop"; line: number; head: string; calls: string[]; body: Step[] }
@@ -21,7 +21,8 @@ export type Step =
   | { k: "return"; line: number; value: string; calls: string[] }
   | { k: "returnsFn"; line: number; head: string; body: Step[] } // a factory: the returned function's own flow
   | { k: "throw"; line: number; value: string; calls: string[] }
-  | { k: "jump"; line: number; word: "break" | "continue" };
+  | { k: "jump"; line: number; word: "break" | "continue" }
+  | { k: "defines"; line: number; names: string[]; calls: string[] }; // local handlers: a component's onPress={…}
 
 export interface Flow {
   name: string;
@@ -108,6 +109,7 @@ function build(nodes: Node[], lang: string): Step[] {
     if (s.k === "do" && last?.k === "do") {
       for (const c of s.calls) if (!last.calls.includes(c)) last.calls.push(c);
       last.stmts += s.stmts;
+      last.lines.push(...s.lines);
       return;
     }
     steps.push(s);
@@ -165,18 +167,51 @@ function build(nodes: Node[], lang: string): Step[] {
     } else if (t === "break_statement" || t === "continue_statement") {
       push({ k: "jump", line: lineOf(n), word: t === "break_statement" ? "break" : "continue" });
     } else if (t === "with_statement") {
-      push({ k: "do", line: lineOf(n), stmts: 1, calls: callsIn(kids(n).find((x) => x.type === "with_clause") ?? null, lang) });
+      push({ k: "do", line: lineOf(n), lines: [lineOf(n)], stmts: 1, calls: callsIn(kids(n).find((x) => x.type === "with_clause") ?? null, lang) });
       for (const s of build(statementsOf(field(n, "body")), lang)) push(s);
     } else if (t === "labeled_statement") {
       for (const s of build(statementsOf(field(n, "body")), lang)) push(s);
     } else if (BLOCKS.has(t)) {
       for (const s of build(statementsOf(n), lang)) push(s);
-    } else if (t !== "comment" && !t.endsWith("function_declaration") && t !== "function_definition" && t !== "class_declaration") {
-      push({ k: "do", line: lineOf(n), stmts: 1, calls: callsIn(n, lang) });
+    } else if (definesFunctions(n)) {
+      const names = definesFunctions(n)!;
+      const last = steps.at(-1);
+      if (last?.k === "defines") {
+        last.names.push(...names);
+        last.calls.push(...names);
+      } else push({ k: "defines", line: lineOf(n), names, calls: [...names] });
+    } else if (t !== "comment" && !t.endsWith("function_declaration") && t !== "function_definition" && t !== "class_declaration" && t !== "decorated_definition") {
+      push({ k: "do", line: lineOf(n), lines: lineRange(n), stmts: 1, calls: callsIn(n, lang) });
     }
   }
   return steps;
 }
+
+/** Names of functions a statement defines locally (`const onPress = () => …`, a nested `def`), or null. */
+function definesFunctions(n: Node): string[] | null {
+  const t = n.type;
+  if (t === "function_declaration" || t === "generator_function_declaration" || t === "function_definition") {
+    const name = field(n, "name")?.text;
+    return name ? [name] : null;
+  }
+  if (t === "decorated_definition") return definesFunctions(field(n, "definition") ?? n);
+  if (t === "lexical_declaration" || t === "variable_declaration") {
+    const decls = kids(n).filter((d) => d.type === "variable_declarator");
+    const names: string[] = [];
+    for (const d of decls) {
+      let v = field(d, "value");
+      if (v?.type === "call_expression") v = kids(field(v, "arguments"))[0] ?? v; // useCallback(() => …)
+      if (!v || !["arrow_function", "function_expression", "function"].includes(v.type)) return null;
+      const name = field(d, "name");
+      if (name?.type === "identifier") names.push(name.text);
+    }
+    return names.length ? names : null;
+  }
+  return null;
+}
+
+/** Every line a statement spans, so health marks on a later line of a multi-line statement still show. */
+const lineRange = (n: Node) => Array.from({ length: n.endPosition.row - n.startPosition.row + 1 }, (_, i) => n.startPosition.row + 1 + i);
 
 const isFnNode = (n: Node | undefined) => !!n && ["arrow_function", "function_expression", "function", "lambda"].includes(n.type);
 
@@ -255,21 +290,27 @@ export interface RenderHooks {
   children(step: Step, prefix: string): string[]; // lines for the flows this step expands into
   open(step: Step): boolean; // true when the step has something to show beneath it
   suffix(step: Step): string; // marks for calls inside a return, throw or condition, whose text is shown as written
+  arm?(step: Step, which: number | "then" | "else"): string; // marks for one arm of a decision (#33)
 }
 
 let hooks: RenderHooks | null = null;
 const callText = (s: Step, c: string) => (hooks ? hooks.label(s, c) : `${c}()`);
 const marks = (s: Step) => (hooks ? hooks.suffix(s) : "");
+const armMark = (s: Step, which: number | "then" | "else") => (hooks?.arm ? hooks.arm(s, which) : "");
 const CALL_CAP = () => (hooks ? 8 : 4);
 
 /** Short inline form of a path's steps, for "→ a() → b() → return x" on one line. */
 function inline(steps: Step[]): string | null {
-  if (steps.length > 2 || steps.some((s) => !["do", "return", "throw", "jump"].includes(s.k))) return null;
-  if (hooks && steps.some((s) => hooks!.open(s))) return null;
+  if (steps.length > 2 || steps.some((s) => !["do", "return", "throw", "jump"].includes(s.k))) return null; // "defines" never inlines
+  if (hooks && steps.some((s) => hooks!.open(s) || hooks!.suffix(s).trim())) return null; // marked steps get their own line
   if (steps.length === 2 && steps[0].k === "do" && steps[0].calls.length > 2) return null;
   const parts: string[] = [];
   for (const s of steps) {
-    if (s.k === "do") parts.push(...(s.calls.length ? s.calls.slice(0, 3).map((c) => callText(s, c)) : ["(sets values)"]), ...(s.calls.length > 3 ? ["…"] : []));
+    if (s.k === "do") {
+      parts.push(...(s.calls.length ? s.calls.slice(0, 3).map((c) => callText(s, c)) : ["(sets values)"]), ...(s.calls.length > 3 ? ["…"] : []));
+      const m = marks(s);
+      if (m) parts[parts.length - 1] += m;
+    }
     else if (s.k === "return") parts.push((s.value ? `return ${s.value}` : "return") + marks(s));
     else if (s.k === "throw") parts.push(`throw ${s.value}` + marks(s));
     else if (s.k === "jump") parts.push(s.word);
@@ -291,50 +332,54 @@ export function renderSteps(steps: Step[], prefix = ""): string[] {
   return out;
 
   function renderOne(s: Step, i: number, lastStep: boolean, branch: string, child: string) {
-    const sub = (label: string, body: Step[], isLast: boolean) => {
+    const sub = (label: string, body: Step[], isLast: boolean, mark = "") => {
       const b = child + (isLast ? "└─ " : "├─ ");
       const c = child + (isLast ? "   " : "│  ");
       const short = inline(body);
-      if (short !== null) out.push(`${b}${label.padEnd(22)} → ${short}`);
+      if (short !== null) out.push(`${b}${label.padEnd(22)} → ${short}${mark}`);
       else {
-        out.push(`${b}${label}`);
+        out.push(`${b}${label}${mark}`);
         out.push(...renderSteps(body, c));
       }
     };
     if (s.k === "do") {
-      if (s.calls.length) out.push(`${branch}${s.calls.slice(0, CALL_CAP()).map((c) => callText(s, c)).join(" → ")}${s.calls.length > CALL_CAP() ? " → …" : ""}`);
-      else if (i === steps.length - 1 || steps.length === 1) out.push(`${branch}(sets values)`);
+      if (s.calls.length) out.push(`${branch}${s.calls.slice(0, CALL_CAP()).map((c) => callText(s, c)).join(" → ")}${s.calls.length > CALL_CAP() ? " → …" : ""}` + marks(s));
+      else if (i === steps.length - 1 || steps.length === 1) out.push(`${branch}(sets values)` + marks(s));
+      else if (marks(s).trim()) out.push(`${branch}(sets values)` + marks(s)); // kept when it carries a health mark
       else return; // assignments between branches: skip them, the branches are the story
     }
     else if (s.k === "return") out.push(`${branch}return ${s.value}`.trimEnd() + marks(s));
     else if (s.k === "throw") out.push(`${branch}throw ${s.value}` + marks(s));
     else if (s.k === "jump") out.push(`${branch}${s.word}`);
+    else if (s.k === "defines") out.push(`${branch}defines ${s.names.slice(0, CALL_CAP()).map((c) => callText(s, c)).join(", ")}${s.names.length > CALL_CAP() ? ", …" : ""}`);
     else if (s.k === "returnsFn") {
       out.push(`${branch}returns ${s.head} =>`);
       out.push(...renderSteps(s.body, child));
     } else if (s.k === "if") {
       const short = inline(s.then);
-      if (!s.else && short !== null) out.push(`${branch}${("if " + s.cond).padEnd(25)} → ${short}` + marks(s));
+      if (!s.else && short !== null) out.push(`${branch}${("if " + s.cond).padEnd(25)} → ${short}` + marks(s) + armMark(s, "then"));
       else {
-        // else-if chains read as one decision with several arms
-        const arms: { label: string; body: Step[] }[] = [{ label: `if ${s.cond}`, body: s.then }];
+        // else-if chains read as one decision with several arms; each arm remembers which `if` it came from
+        const arms: { label: string; body: Step[]; src: Step; side: "then" | "else" }[] = [{ label: `if ${s.cond}`, body: s.then, src: s, side: "then" }];
         let e = s.else;
+        let last: Step = s;
         while (e && e.length === 1 && e[0].k === "if") {
-          arms.push({ label: `else if ${e[0].cond}`, body: e[0].then });
+          arms.push({ label: `else if ${e[0].cond}`, body: e[0].then, src: e[0], side: "then" });
+          last = e[0];
           e = e[0].else;
         }
-        if (e) arms.push({ label: "else", body: e });
+        if (e) arms.push({ label: "else", body: e, src: last, side: "else" });
         if (arms.length === 1) {
-          out.push(`${branch}if ${s.cond}` + marks(s));
+          out.push(`${branch}if ${s.cond}` + marks(s) + armMark(s, "then"));
           out.push(...renderSteps(s.then, child));
         } else {
           out.push(`${branch}decide` + marks(s));
-          arms.forEach((a, j) => sub(a.label, a.body, j === arms.length - 1));
+          arms.forEach((a, j) => sub(a.label, a.body, j === arms.length - 1, (a.src !== s ? marks(a.src) : "") + armMark(a.src, a.side)));
         }
       }
     } else if (s.k === "switch") {
       out.push(`${branch}switch ${s.subject}` + marks(s));
-      s.cases.forEach((c, j) => sub(c.label === "default" ? "default" : `case ${c.label}`, c.body, j === s.cases.length - 1));
+      s.cases.forEach((c, j) => sub(c.label === "default" ? "default" : `case ${c.label}`, c.body, j === s.cases.length - 1, armMark(s, j)));
     } else if (s.k === "loop") {
       const short = inline(s.body);
       if (short !== null) out.push(`${branch}${s.head.padEnd(25)} ↻ ${short}` + marks(s));

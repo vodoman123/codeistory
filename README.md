@@ -111,6 +111,20 @@ POST /checkout → inline handler   apps/api/src/server.ts:4
       └─ return format(total)   format() → @shop/money
 ```
 
+**Health on every step.** Flows carry what the index knows about each line:
+
+| Mark | Meaning |
+|---|---|
+| `✗ no test takes this` | a branch arm the coverage report never saw taken (LCOV) |
+| `✗ 1 of 2 branch outcomes untested` | a branch inside a statement (`a ?? b`, `x ? y : z`, `&&`), or a Cobertura count |
+| `✗ not run by tests` | a statement whose line never ran |
+| `● changed` | a line this branch (and the working tree) changes since it left the default branch |
+| `⚑ fix 1a2b3c4` | a line last changed by a commit that looks like a fix |
+
+With no coverage report nothing is marked untested; the flow says coverage is unknown. A component's local
+handlers (`const onPress = () => …`) show as `defines` and expand like calls, so a screen's flow includes
+what its buttons do. `cis flow <function>` shows the same marks for a single function.
+
 Boundaries come from imports: a call on a database, HTTP, queue or SDK client, or on a module of yours that
 wraps one. Method calls on local objects and calls to a function's own parameters aren't marked unknown;
 they're the noise that would bury the flow. Without type information (#7), a client passed in as a typed

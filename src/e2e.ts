@@ -21,6 +21,7 @@ import { appOf, loadWorkspace, type App } from "./apps.ts";
 import { flowOf, flowOfModule, renderWith, type Flow, type Step } from "./flow.ts";
 import * as gitlog from "./gitlog.ts";
 import { LinkIndex, moduleKey } from "./links.ts";
+import { Overlay } from "./overlay.ts";
 import { initParsers, isSourcePath, type Binding, type FileFacts } from "./parse.ts";
 import type { DB } from "./store.ts";
 
@@ -64,6 +65,7 @@ export interface E2E {
   collapsed: number;
   unknown: string[];
   boundaries: Boundary[];
+  overlay?: Overlay; // not serialised: health marks are computed while rendering
 }
 
 interface Ctx {
@@ -188,7 +190,13 @@ function countLines(steps: Step[]): number {
   return steps.reduce((n, s) => n + 1 + bodiesOf(s).reduce((m, b) => m + countLines(b), 0), 0);
 }
 
-function expand(ctx: Ctx, fn: { fid?: string; path: string; name: string; start: number; end: number; module?: boolean }, depth: number, ancestors: Set<string>): Expanded | null {
+function expand(
+  ctx: Ctx,
+  fn: { fid?: string; path: string; name: string; start: number; end: number; module?: boolean },
+  depth: number,
+  ancestors: Set<string>,
+  outer: Set<string> = new Set(), // locals of the enclosing function, for closures defined inside it
+): Expanded | null {
   const src = source(ctx, fn.path);
   const flow = fn.module ? flowOfModule(fn.path, src, fn.name, fn.start, fn.end) : flowOf(fn.path, src, fn.name, fn.start, fn.end);
   if (!flow) return null;
@@ -198,7 +206,7 @@ function expand(ctx: Ctx, fn: { fid?: string; path: string; name: string; start:
   if (fn.fid) ctx.seen.add(fn.fid);
   const inner = new Set(ancestors);
   if (fn.fid) inner.add(fn.fid);
-  const locals = new Set(flow.locals);
+  const locals = new Set([...outer, ...flow.locals]);
 
   const visit = (steps: Step[]) => {
     for (const s of steps) {
@@ -212,7 +220,9 @@ function expand(ctx: Ctx, fn: { fid?: string; path: string; name: string; start:
           if (inner.has(t.fid) || ctx.seen.has(t.fid)) t.state = "repeat";
           else if (depth < ctx.maxDepth && ctx.budget > 0) {
             const row = ctx.db.prepare("SELECT name, path, start, end FROM functions WHERE id = ?").get(t.fid) as { name: string; path: string; start: number; end: number } | undefined;
-            const child = row ? expand(ctx, { fid: t.fid, ...row }, depth + 1, inner) : null;
+            // A function defined inside this one (a component's handler) sees this one's locals.
+            const closure = fn.fid && t.fid.startsWith(fn.fid + ".") ? locals : new Set<string>();
+            const child = row ? expand(ctx, { fid: t.fid, ...row }, depth + 1, inner, closure) : null;
             if (child) {
               t.state = "expanded";
               t.flow = child;
@@ -226,6 +236,7 @@ function expand(ctx: Ctx, fn: { fid?: string; path: string; name: string; start:
         targets.push(t);
       }
       if (targets.length) (s as Step & { targets?: Target[] }).targets = targets;
+      Object.defineProperty(s, "path", { value: fn.path, enumerable: false }); // for the health overlay
       for (const b of bodiesOf(s)) visit(b);
     }
   };
@@ -269,6 +280,7 @@ export async function e2eFlow(repo: string, db: DB, start: FlowStart, maxDepth =
     collapsed: ctx.stats.collapsed,
     unknown: [...ctx.stats.unknown].sort(),
     boundaries: [...ctx.stats.boundaries].sort(),
+    overlay: new Overlay(repo, db),
   };
 }
 
@@ -280,8 +292,9 @@ function health(f: Expanded): string {
   return parts.join(" · ");
 }
 
-function hooksFor(): Parameters<typeof renderWith>[0] {
+function hooksFor(overlay?: Overlay): Parameters<typeof renderWith>[0] {
   const targetsOf = (s: Step) => (s as Step & { targets?: Target[] }).targets ?? [];
+  const pathOf = (s: Step) => (s as Step & { path?: string }).path;
   const self = {
     label(s: Step, call: string) {
       const t = targetsOf(s).find((x) => x.call === call);
@@ -295,9 +308,13 @@ function hooksFor(): Parameters<typeof renderWith>[0] {
       return targetsOf(s).some((t) => t.state === "expanded");
     },
     suffix(s: Step) {
-      if (s.k === "do") return ""; // a do-line already shows every call with its mark
+      const health = overlay && pathOf(s) ? overlay.stepMarks(pathOf(s)!, s) : "";
+      if (s.k === "do") return health; // a do-line already shows every call with its mark
       const shown = targetsOf(s).filter((t) => t.state !== "expanded").map((t) => self.label(s, t.call));
-      return shown.length ? `   ${shown.join("  ")}` : "";
+      return (shown.length ? `   ${shown.join("  ")}` : "") + health;
+    },
+    arm(s: Step, which: number | "then" | "else") {
+      return overlay && pathOf(s) ? overlay.armMark(pathOf(s)!, s, which) : "";
     },
     children(s: Step, prefix: string): string[] {
       const out: string[] = [];
@@ -314,14 +331,42 @@ function hooksFor(): Parameters<typeof renderWith>[0] {
   return self;
 }
 
+/** Plain-statement lines get health marks too: render them through the suffix hook. */
+
 export function renderE2E(e: E2E): string {
-  const head = `${e.entry.label} → ${e.root.name === e.entry.label ? "inline handler" : `${e.root.name}()`}`;
+  const head =
+    e.entry.kind === "function"
+      ? `${e.root.name}()`
+      : `${e.entry.label} → ${e.root.name === e.entry.label ? "inline handler" : `${e.root.name}()`}`;
   const lines = [`${head}   ${health(e.root)}`];
-  lines.push(...renderWith(hooksFor(), e.root.steps));
-  const notes = [`${e.shown} call${e.shown === 1 ? "" : "s"} expanded (depth ${e.depth})`];
+  if (e.overlay) {
+    const note = (f: Expanded) => {
+      e.overlay!.noteDecisions(f.path, f.steps);
+      const walk = (steps: Step[]) => {
+        for (const s of steps) {
+          for (const t of (s as Step & { targets?: Target[] }).targets ?? []) if (t.flow) note(t.flow);
+          for (const b of bodiesOf(s)) walk(b);
+        }
+      };
+      walk(f.steps);
+    };
+    note(e.root);
+  }
+  lines.push(...renderWith(hooksFor(e.overlay), e.root.steps));
+  const notes = e.depth ? [`${e.shown} call${e.shown === 1 ? "" : "s"} expanded (depth ${e.depth})`] : [];
   if (e.collapsed) notes.push(`${e.collapsed} collapsed (▸; --depth to open)`);
   if (e.boundaries.length) notes.push(`leaves the code: ${e.boundaries.join(", ")}`);
   if (e.unknown.length) notes.push(`${e.unknown.length} unresolved (?): ${e.unknown.slice(0, 6).join(", ")}${e.unknown.length > 6 ? ", …" : ""}`);
-  lines.push("", notes.join(" · "));
+  if (notes.length) lines.push("", notes.join(" · "));
+  const o = e.overlay?.stats;
+  if (o) {
+    const h: string[] = [];
+    if (!o.coverage) h.push("no coverage report: untested branches unknown");
+    else if (o.untestedBranches || o.untestedLines) h.push(`${o.untestedBranches} untested branch${o.untestedBranches === 1 ? "" : "es"}, ${o.untestedLines} untested line${o.untestedLines === 1 ? "" : "s"}`);
+    else h.push("every branch shown is tested");
+    if (o.changed) h.push(`${o.changed} changed on this branch`);
+    if (o.fixed) h.push(`${o.fixed} last touched by a fix`);
+    lines.push(...(notes.length ? [] : [""]), h.join(" · "));
+  }
   return lines.join("\n");
 }

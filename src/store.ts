@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 export type DB = DatabaseSync;
 
-const SCHEMA_VERSION = "10"; // bump whenever parse output or the schema changes, to drop stale cache
+const SCHEMA_VERSION = "11"; // bump whenever parse output or the schema changes, to drop stale cache
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -46,6 +46,15 @@ CREATE TABLE IF NOT EXISTS functions (
   gaps TEXT                    -- json list of gap codes
 );
 CREATE INDEX IF NOT EXISTS functions_path ON functions(path);
+
+-- Coverage line by line and branch by branch (#33), for the health overlay on flows.
+CREATE TABLE IF NOT EXISTS line_cov (path TEXT, line INTEGER, hits INTEGER, PRIMARY KEY (path, line));
+CREATE TABLE IF NOT EXISTS branch_cov (
+  path TEXT, line INTEGER,
+  arms TEXT,                   -- json [hits per outcome] from LCOV; NULL from Cobertura (counts only)
+  covered INTEGER, total INTEGER,
+  PRIMARY KEY (path, line)
+);
 
 -- Entry points per app (#31): where flows start.
 CREATE TABLE IF NOT EXISTS entries (
@@ -112,7 +121,7 @@ export function connect(repo: string, create = false): DB {
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string } | undefined;
   if (row?.value !== SCHEMA_VERSION) {
     db.exec(
-      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; DELETE FROM entries; " +
+      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; DELETE FROM entries; DELETE FROM line_cov; DELETE FROM branch_cov; " +
         "DELETE FROM commits; DELETE FROM lineages; DELETE FROM fn_events; DELETE FROM meta;",
     );
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('schema', ?)").run(SCHEMA_VERSION);

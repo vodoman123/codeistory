@@ -87,3 +87,70 @@ export function readReport(report: string, repo: string, known: Set<string>): Co
   const text = readFileSync(report, "utf8");
   return text.trimStart().startsWith("<") ? readCobertura(text, repo, known) : readLcov(text, repo, known);
 }
+
+// ---------------------------------------------------------------- branches (#33)
+
+/** Per line: how often each branch outcome ran (LCOV), or just covered/total (Cobertura: arms unknown). */
+export interface BranchLine {
+  arms: number[] | null; // LCOV BRDA order: for an if, [then, else]
+  covered: number;
+  total: number;
+}
+export type Branches = Map<string, Map<number, BranchLine>>;
+
+function addBranch(out: Branches, path: string, line: number, f: (b: BranchLine) => void) {
+  let m = out.get(path);
+  if (!m) out.set(path, (m = new Map()));
+  let b = m.get(line);
+  if (!b) m.set(line, (b = { arms: null, covered: 0, total: 0 }));
+  f(b);
+}
+
+/** Branch outcomes from an LCOV (`BRDA:line,block,branch,taken`) or Cobertura (`condition-coverage`) report. */
+export function readBranches(report: string, repo: string, known: Set<string>): Branches {
+  const text = readFileSync(report, "utf8");
+  const out: Branches = new Map();
+  if (!text.trimStart().startsWith("<")) {
+    let current: string | null = null;
+    for (const raw of text.split("\n")) {
+      const line = raw.trim();
+      if (line.startsWith("SF:")) current = relativize(line.slice(3), repo, known);
+      else if (line === "end_of_record") current = null;
+      else if (line.startsWith("BRDA:") && current) {
+        const [ln, , , taken] = line.slice(5).split(",");
+        const n = Number.parseInt(ln, 10);
+        const hits = taken === "-" ? 0 : Number(taken);
+        if (!Number.isFinite(n)) continue;
+        addBranch(out, current, n, (b) => {
+          b.arms = [...(b.arms ?? []), hits];
+          b.total++;
+          if (hits > 0) b.covered++;
+        });
+      }
+    }
+    return out;
+  }
+  const sources = [...text.matchAll(/<source>([^<]*)<\/source>/g)].map((m) => m[1].trim());
+  for (const m of text.matchAll(/<class\b[^>]*>([\s\S]*?)<\/class>/g)) {
+    const open = m[0].slice(0, m[0].indexOf(">") + 1);
+    const filename = attr(open, "filename") ?? "";
+    let rel: string | null = null;
+    for (const src of sources.length ? sources : [""]) {
+      rel = relativize(src ? join(src, filename) : filename, repo, known);
+      if (rel) break;
+    }
+    rel ??= relativize(filename, repo, known);
+    if (!rel) continue;
+    for (const l of m[1].matchAll(/<line\b[^>]*>/g)) {
+      if (attr(l[0], "branch") !== "true") continue;
+      const cc = /\((\d+)\/(\d+)\)/.exec(attr(l[0], "condition-coverage") ?? "");
+      const n = Number(attr(l[0], "number"));
+      if (!cc || !Number.isFinite(n)) continue;
+      addBranch(out, rel, n, (b) => {
+        b.covered += Number(cc[1]);
+        b.total += Number(cc[2]);
+      });
+    }
+  }
+  return out;
+}

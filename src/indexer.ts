@@ -166,6 +166,16 @@ export async function build(
     }
   }
   stats.coverageReports = reports.map((r) => relative(repo, r));
+  // Line and branch detail for the flow overlay (#33).
+  db.exec("DELETE FROM line_cov; DELETE FROM branch_cov;");
+  const insLine = db.prepare("INSERT OR REPLACE INTO line_cov VALUES (?,?,?)");
+  for (const [p, lines] of cov) for (const [n, h] of lines) insLine.run(p, n, h);
+  const insBranch = db.prepare("INSERT OR REPLACE INTO branch_cov VALUES (?,?,?,?,?)");
+  for (const rep of reports) {
+    for (const [p, lines] of coverage.readBranches(rep, repo, known)) {
+      for (const [n, b] of lines) insBranch.run(p, n, b.arms ? JSON.stringify(b.arms) : null, b.covered, b.total);
+    }
+  }
 
   // ---- links: tests and calls
   const links = new LinkIndex(ws.aliases);

@@ -1,0 +1,180 @@
+/**
+ * Health on the flow (#33): what the index knows, laid onto each step and each branch arm.
+ *
+ *   ✗ no test takes this     a branch outcome the coverage report never saw (LCOV `BRDA`)
+ *   ✗ n of m untested        branch outcomes a Cobertura report counts but can't place
+ *   ✗ not run by tests       a statement whose line the report saw zero hits for
+ *   ● changed                a line this branch (and the working tree) changes vs where it left main
+ *   ⚑ fix 1a2b3c4            a line last changed by a commit that looks like a fix (blame)
+ *
+ * Facts only. With no coverage report, nothing is marked untested: the notes say coverage is unknown.
+ */
+
+import * as gitlog from "./gitlog.ts";
+import type { Step } from "./flow.ts";
+import type { DB } from "./store.ts";
+
+interface BranchRow {
+  arms: number[] | null;
+  covered: number;
+  total: number;
+}
+
+export interface OverlayStats {
+  coverage: boolean;
+  untestedBranches: number;
+  untestedLines: number;
+  changed: number;
+  fixed: number;
+}
+
+export class Overlay {
+  private repo: string;
+  private db: DB;
+  private lines = new Map<string, Map<number, number> | null>();
+  private branches = new Map<string, Map<number, BranchRow>>();
+  private changedLines = new Map<string, Set<number>>();
+  private fixLines = new Map<string, Map<number, string>>();
+  private base: string | null | undefined;
+  private decisions = new Set<string>(); // lines whose branches are already shown on a decision's arms
+  private counted = new Set<string>(); // the renderer may ask twice about one step: count each once
+  stats: OverlayStats;
+
+  private count(key: string, field: "untestedBranches" | "untestedLines" | "changed" | "fixed", n = 1) {
+    if (this.counted.has(key)) return;
+    this.counted.add(key);
+    this.stats[field] += n;
+  }
+
+  constructor(repo: string, db: DB) {
+    this.repo = repo;
+    this.db = db;
+    const has = db.prepare("SELECT 1 FROM line_cov LIMIT 1").get();
+    this.stats = { coverage: !!has, untestedBranches: 0, untestedLines: 0, changed: 0, fixed: 0 };
+  }
+
+  private lineHits(path: string, line: number): number | undefined {
+    if (!this.lines.has(path)) {
+      const rows = this.db.prepare("SELECT line, hits FROM line_cov WHERE path = ?").all(path) as { line: number; hits: number }[];
+      this.lines.set(path, rows.length ? new Map(rows.map((r) => [r.line, r.hits])) : null);
+    }
+    return this.lines.get(path)?.get(line);
+  }
+
+  private branch(path: string, line: number): BranchRow | undefined {
+    if (!this.branches.has(path)) {
+      const rows = this.db.prepare("SELECT line, arms, covered, total FROM branch_cov WHERE path = ?").all(path) as any[];
+      this.branches.set(path, new Map(rows.map((r) => [r.line, { arms: r.arms ? JSON.parse(r.arms) : null, covered: r.covered, total: r.total }])));
+    }
+    return this.branches.get(path)!.get(line);
+  }
+
+  /** Where the current branch left the default branch; null when there's nothing to compare (on main, clean). */
+  private baseCommit(): string | null {
+    if (this.base !== undefined) return this.base;
+    const main = gitlog.mainRef(this.repo);
+    const head = gitlog.head(this.repo);
+    const branch = gitlog.currentBranch(this.repo);
+    const onMain = !main || branch === main || branch === main.replace(/^origin\//, "");
+    this.base = head ? (onMain ? head : (gitlog.mergeBase(this.repo, head, main!) ?? head)) : null;
+    return this.base;
+  }
+
+  private changed(path: string, line: number): boolean {
+    if (!this.changedLines.has(path)) {
+      const set = new Set<number>();
+      const base = this.baseCommit();
+      if (base) {
+        const out = gitlog.git(this.repo, ["diff", "-U0", "--no-color", base, "--", path], false);
+        if (!out && !gitlog.git(this.repo, ["ls-files", "--", path], false).trim()) {
+          // untracked: every line is new
+          for (let i = 1; i <= 100000; i++) set.add(i);
+        }
+        for (const m of out.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+          const start = Number(m[1]);
+          const count = m[2] === undefined ? 1 : Number(m[2]);
+          for (let i = start; i < start + count; i++) set.add(i);
+        }
+      }
+      this.changedLines.set(path, set);
+    }
+    return this.changedLines.get(path)!.has(line);
+  }
+
+  private fixedBy(path: string, line: number): string | undefined {
+    if (!this.fixLines.has(path)) {
+      const m = new Map<number, string>();
+      const row = this.db.prepare("SELECT blame FROM file_cache WHERE path = ?").get(path) as { blame: string | null } | undefined;
+      if (row?.blame) {
+        const b = JSON.parse(row.blame) as { shas: string[]; lines: number[]; meta: Record<string, { subject: string }> };
+        b.lines.forEach((i, n) => {
+          const sha = b.shas[i];
+          const subject = b.meta[sha]?.subject;
+          if (subject && gitlog.isFix(subject)) m.set(n + 1, sha.slice(0, 7));
+        });
+      }
+      this.fixLines.set(path, m);
+    }
+    return this.fixLines.get(path)!.get(line);
+  }
+
+  /** Before rendering: note every decision whose arms carry per-outcome counts, so statements on the same line
+   *  aren't counted again (`if (x) return;`), whatever order the renderer asks in. */
+  noteDecisions(path: string, steps: Step[]) {
+    for (const s of steps) {
+      if ((s.k === "if" || s.k === "switch") && this.branch(path, s.line)?.arms) this.decisions.add(`${path}:${s.line}`);
+      const bodies =
+        s.k === "if" ? [s.then, s.else ?? []] : s.k === "switch" ? s.cases.map((c) => c.body) : s.k === "loop" || s.k === "returnsFn" ? [s.body] : s.k === "try" ? [s.body, s.catch?.body ?? [], s.finally ?? []] : [];
+      for (const b of bodies) this.noteDecisions(path, b);
+    }
+  }
+
+  /** Marks for a step's own line: changed, last touched by a fix, never run. */
+  stepMarks(path: string, s: Step): string {
+    const out: string[] = [];
+    const lines = s.k === "do" ? s.lines : [s.line];
+    if (["do", "return", "throw", "jump"].includes(s.k) && lines.some((l) => this.lineHits(path, l) === 0)) {
+      out.push("✗ not run by tests");
+      for (const l of lines) if (this.lineHits(path, l) === 0) this.count(`L:${path}:${l}`, "untestedLines");
+    }
+    // Branches inside a statement (`a ?? b`, `x ? y : z`, `&&`), or Cobertura counts that can't be placed on
+    // an arm. An `if` with per-arm counts is marked on its arms instead.
+    let missing = 0;
+    let total = 0;
+    for (const l of lines) {
+      const b = this.branch(path, l);
+      const perArm = ((s.k === "if" || s.k === "switch") && !!b?.arms) || this.decisions.has(`${path}:${l}`);
+      if (b && !perArm && b.covered < b.total) {
+        missing += b.total - b.covered;
+        total += b.total;
+        this.count(`B:${path}:${l}`, "untestedBranches", b.total - b.covered);
+      }
+    }
+    if (missing) out.push(`✗ ${missing} of ${total} branch outcome${total === 1 ? "" : "s"} untested`);
+    const changed = lines.filter((l) => this.changed(path, l));
+    if (changed.length) {
+      out.push("● changed");
+      for (const l of changed) this.count(`C:${path}:${l}`, "changed");
+    }
+    const fix = lines.map((l) => this.fixedBy(path, l)).find(Boolean);
+    if (fix) {
+      out.push(`⚑ fix ${fix}`);
+      for (const l of lines) if (this.fixedBy(path, l)) this.count(`F:${path}:${l}`, "fixed");
+    }
+    return out.length ? `   ${out.join("  ")}` : "";
+  }
+
+  /** Mark for one arm of a decision, from LCOV's per-outcome counts on the decision's line. */
+  armMark(path: string, s: Step, which: number | "then" | "else"): string {
+    const b = this.branch(path, s.line);
+    if (!b?.arms) return "";
+    this.decisions.add(`${path}:${s.line}`); // `if (x) return;` on one line: don't count the return's branches again
+    const i = which === "then" ? 0 : which === "else" ? 1 : which;
+    if (i >= b.arms.length) return "";
+    if (b.arms[i] === 0) {
+      this.count(`A:${path}:${s.line}:${i}`, "untestedBranches");
+      return "   ✗ no test takes this";
+    }
+    return "";
+  }
+}
