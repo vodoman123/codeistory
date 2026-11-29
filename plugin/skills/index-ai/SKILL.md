@@ -22,7 +22,7 @@ Loop until the budget is spent or nothing is pending:
 
 1. Call `pending_inferences` with `kind: "summary"`, the app, and `limit: 10`.
 2. For each item, read its numbered `code` and its `context` (signature, tests, calls, callers, gaps, and
-   `history`: the subjects of commits that changed it). Write **one or two plain sentences**: what the
+   `history`: the subjects of commits that changed it, and `tickets`: the PRs and issues behind those changes). Write **one or two plain sentences**: what the
    function does and, when the history or code shows it, why it exists. Not how it works step by step - the
    flow view shows that. Don't guess intent that neither the code nor the history shows.
 3. Call `record_inference` with `kind: "summary"`, the item's `target`, your `text`, and citations: the lines

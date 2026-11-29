@@ -237,6 +237,11 @@ export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; 
   }
   const items: PendingItem[] = [];
   let remaining = 0;
+  const tickets = db.prepare(
+    `SELECT DISTINCT t.key, t.title FROM fn_events e JOIN commits c USING (idx) JOIN lineages l USING (lid)
+     JOIN change_tickets ct ON ct.sha = c.sha JOIN tickets t ON t.key = ct.key
+     WHERE l.fid = ? AND t.title IS NOT NULL ORDER BY e.idx DESC LIMIT 6`,
+  );
   const history = db.prepare(
     `SELECT c.subject FROM fn_events e JOIN commits c USING (idx) JOIN lineages l USING (lid)
      WHERE l.fid = ? AND e.changes NOT LIKE '%baseline%' ORDER BY e.idx DESC LIMIT 6`,
@@ -265,6 +270,7 @@ export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; 
         callers: r.callers,
         gaps: JSON.parse(r.gaps),
         history: (history.all(r.id) as { subject: string }[]).map((h) => h.subject),
+        tickets: (tickets.all(r.id) as { key: string; title: string }[]).map((t) => `${t.key} ${t.title}`), // #19: the intent, in the tracker's words
       },
       decisions,
     });

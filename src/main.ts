@@ -40,6 +40,7 @@ Commands:
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
+  tickets sync                     link changes to their PRs, issues and tracker keys (GitHub via gh or GITHUB_TOKEN)
   trend [path] [--every week|month] [--since <date>]
                                    open gaps over time per folder, from the change map
   mcp                              run as an MCP server (Claude Code plugin; see plugin/)
@@ -264,6 +265,19 @@ export async function main(argv: string[]): Promise<number> {
         return stored === items.length ? 0 : 1;
       }
       fail("usage: cis infer pending --kind summary|branch [--app A] | cis infer record <file.json|->", 2);
+    }
+    case "tickets": {
+      const { syncTickets } = await import("./tickets.ts");
+      if (rest[0] !== "sync") fail("usage: cis tickets sync", 2);
+      const say = values.json ? undefined : (m: string) => process.stderr.write(`  ${m}\n`);
+      const s = await syncTickets(repo, connect(repo), { say });
+      if (values.json) printJson(s);
+      else {
+        print(`${s.withRef} of ${s.commits} changes reference a PR, issue or ticket (${Math.round((100 * s.withRef) / s.commits)}%).`);
+        if (s.source === "github") print(`Fetched ${s.prsFetched} pull requests and ${s.issues} issues they close; ${s.fixesFromLabels} changes newly marked as fixes from bug labels.`);
+        else print("No GitHub remote: references are kept from git only.");
+      }
+      return 0;
     }
     case "trend": {
       const { trend, renderTrend } = await import("./trend.ts");

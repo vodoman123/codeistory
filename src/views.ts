@@ -379,6 +379,15 @@ function lineageOf(db: DB, fid: string): number | null {
   return row?.lid ?? null;
 }
 
+const ticketLine = (db: DB, sha: string): string | null => {
+  const rows = db
+    .prepare("SELECT ct.key, ct.how, t.title FROM change_tickets ct LEFT JOIN tickets t ON t.key = ct.key WHERE ct.sha = ? ORDER BY ct.how = 'closes' DESC, ct.how = 'pr' DESC")
+    .all(sha) as { key: string; how: string; title: string | null }[];
+  if (!rows.length) return null;
+  const r = rows[0];
+  return `${r.key}${r.title ? ` ${r.title}` : ""}${rows.length > 1 ? ` (+${rows.length - 1})` : ""}`;
+};
+
 export function historyEvents(db: DB, fid: string) {
   const lid = lineageOf(db, fid);
   if (lid === null) return null;
@@ -402,6 +411,7 @@ export function historyEvents(db: DB, fid: string) {
     lines: r.lines as number,
     tests: JSON.parse(r.tests) as string[],
     gaps: JSON.parse(r.gaps) as string[],
+    ticket: ticketLine(db, r.sha),
   }));
 }
 
@@ -430,6 +440,7 @@ export function renderHistory(fid: string, events: HistoryEvent[]): string {
     const what = describe(e);
     const subject = e.subject.length > 60 ? e.subject.slice(0, 59) + "…" : e.subject;
     out.push(`  ${e.date}  ${e.sha.slice(0, 7)}  ${what.padEnd(width)}  ${e.fix ? "fix · " : ""}${subject}`);
+    if (e.ticket && !subject.includes(e.ticket.split(" ")[0])) out.push(`  ${"".padEnd(10)}  ${"".padEnd(7)}  ${"".padEnd(width)}  ↳ ${e.ticket.length > 70 ? e.ticket.slice(0, 69) + "…" : e.ticket}`);
   }
   const last = events.at(-1)!;
   out.push("", `  now: ${last.lines} lines · ${last.tests.length} test file${last.tests.length === 1 ? "" : "s"} · gaps: ${last.gaps.map((g) => GAP_LABEL[g]).join(", ") || "none"}`);

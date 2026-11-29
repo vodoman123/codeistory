@@ -54,6 +54,8 @@ export interface Card {
   items: CardItem[]; // functions whose code changed, most notable first
   fixBeforeReview: { id: string; name: string; problem: string }[];
   closed: { id: string; name: string; what: string }[];
+  /** Tickets this change references (#19): the branch's PR, the issues it closes, tracker keys. */
+  tickets: { key: string; how: string; title: string | null; url: string | null }[];
   /** AI review findings (#38) on the changed functions, for their current code. Inferred: never moves the lane. */
   findings: (Finding & { name: string; path: string })[];
 }
@@ -146,7 +148,15 @@ export async function buildCard(repo: string, range: CardRange, opts: { lanes?: 
   await initParsers();
   const db = connect(repo, true);
   try {
-    return cardStep(loadState(repo, db, range.base), range, opts);
+    const card = cardStep(loadState(repo, db, range.base), range, opts);
+    if (range.head === null) {
+      const { branchTickets } = await import("./tickets.ts");
+      card.tickets = await branchTickets(repo, db, range.base);
+    } else {
+      const { ticketsOf } = await import("./tickets.ts");
+      card.tickets = ticketsOf(db, gitlog.revParse(repo, range.head) ?? range.head);
+    }
+    return card;
   } finally {
     db.close();
   }
@@ -313,6 +323,7 @@ export function cardStep(state: CardState, range: CardRange, opts: { lanes?: num
     fixBeforeReview,
     closed,
     findings: reviewFindings.sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0)),
+    tickets: [],
   };
 }
 
@@ -373,6 +384,8 @@ export function renderCard(card: Card, all = false): string {
     return out.join("\n");
   }
   if (card.laneReasons.length) out.push(`Why   ${card.laneReasons.join(" · ")}`);
+  const ticket = card.tickets.find((t) => t.how === "closes") ?? card.tickets.find((t) => t.how !== "pr") ?? card.tickets[0];
+  if (ticket) out.push(`For   ${ticket.key}${ticket.title ? ` ${ticket.title}` : ""}${card.tickets.length > 1 ? ` (+${card.tickets.length - 1} more)` : ""}`);
   const c = card.counts;
   const summary = [
     c.added && `${c.added} added`,

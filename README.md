@@ -88,6 +88,7 @@ cis tui                                   # the same, by keyboard in the termina
 cis hunt                                  # where bugs are most likely, with the facts behind each target
 cis docs                                  # docs that may be stale: older than the code they describe
 cis trend src                             # open gaps per folder over the last 8 weeks (needs --history)
+cis tickets sync                          # link changes to their PRs, issues and tracker keys
 cis entries --app api                     # where execution starts: routes, screens, handlers, CLIs, jobs
 cis flow "POST /checkout" --app api       # end to end from an entry point, 3 calls deep (--depth N)
 cis card                                  # what this branch (and uncommitted work) does, vs the default branch
@@ -148,6 +149,15 @@ AI layer (#37). End-to-end flows across functions, from an entry point, are next
 `cis tui` is the map, the card and the flows by keyboard: ↑↓ move, Enter opens, ← or Backspace goes back, `/`
 filters a list, `q` quits, and letters jump (`m` map, `c` card, `e` entry points, `a` apps; on a function, `f`
 its flow and `h` its history). Home also lists hunt targets and stale docs. No dependencies, works over SSH.
+
+### Tickets
+
+`cis tickets sync` links every change in the change map to the PR behind it (a squash merge's `(#123)`, a merge
+commit's "Merge pull request #123"), the issues that PR closes, "fixes #42" in commit messages, and tracker keys
+like `PAY-123`. Only explicit references; nothing is guessed. PRs and issues come from GitHub through your `gh`
+login or a `GITHUB_TOKEN`. Then `cis history` shows the issue behind each change, the card's "For" line names the
+branch's PR or issue, the AI summaries get the tickets' words as context, and a PR or issue labelled as a bug
+marks its commit as a fix even when the message doesn't say so. On hono, 71% of changes link to a PR or issue.
 
 ### Over time
 

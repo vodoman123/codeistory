@@ -47,6 +47,11 @@ CREATE TABLE IF NOT EXISTS functions (
 );
 CREATE INDEX IF NOT EXISTS functions_path ON functions(path);
 
+-- Tickets (#19): PRs, issues and tracker keys linked to changes by explicit reference. Kept across schema resets
+-- like inferences: they come from a network fetch and don't depend on how code is parsed.
+CREATE TABLE IF NOT EXISTS tickets (key TEXT PRIMARY KEY, source TEXT, title TEXT, body TEXT, url TEXT, labels TEXT, state TEXT);
+CREATE TABLE IF NOT EXISTS change_tickets (sha TEXT, key TEXT, how TEXT, PRIMARY KEY (sha, key));
+
 -- The inferred layer (#37): what a model wrote, with verified citations. Separate from the facts, keyed by
 -- the target's content hash and the prompt version, so it's never stale and never mistaken for a fact.
 CREATE TABLE IF NOT EXISTS inferences (
