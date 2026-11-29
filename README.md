@@ -23,8 +23,10 @@ Without linking, run `node dist/cli.js …`, or `npm run cis -- …` to run the 
 ## Use
 
 ```sh
-cis -C path/to/repo index                 # first run builds; later runs redo only changed files
+cis -C path/to/repo index                 # index the current code; later runs redo only changed files
 cis -C path/to/repo index --coverage coverage/lcov.info
+cis index --history                       # also build the change map from every commit (see below)
+cis index --since 2025-01-01              # change map from a date only: use this on large, old repos
 cis map                                   # files ranked worst first
 cis map app/                              # only under a path
 cis show parseInvoice                     # one function: tests, coverage, history, callers, gaps
@@ -33,12 +35,23 @@ cis history parseInvoice                  # every change to one function, oldest
 cis status
 ```
 
-`cis index` also replays the default branch's history (the last year by default; `--since 2024-01-01` or
-`--since all` to change it, `--no-history` to skip). It walks the first-parent chain, so each step is one
-merged PR or direct commit, re-parses only the files that step changed, and records an event whenever a
-function was added, removed, renamed or moved, had its body or signature changed, gained or lost a doc, or
-gained or lost tests. A function keeps its history across renames and moves. Later runs continue from the
-last replayed commit. On hono (450 files), a year of merges replays in about 8 seconds.
+### Two ways to index
+
+| | `cis index` | `cis index --history` |
+|---|---|---|
+| Reads | the current code | the current code, plus every commit on the default branch |
+| Gives | functions, tests, coverage, owners, gaps, blame | all of that, plus each function's full history: the change map |
+| Cost | one pass over the files | one parse per distinct file version in history |
+| hono (450 files, 2,347 commits since 2021) | 5s | 28s |
+
+The change map is opt-in because replaying years of a monorepo is expensive. On a large repo, start with
+`--since <date>` to cover recent history only. Once a change map exists, a plain `cis index` keeps it current
+by replaying only the commits added since the last run.
+
+The replay walks the default branch's first-parent chain, so each step is one merged PR or direct commit. It
+re-parses only the files each step changed (a file version is parsed once, however many commits hold it) and
+records an event whenever a function was added, removed, renamed or moved, had its body or signature changed,
+gained or lost a doc, or gained or lost tests. A function keeps its history across renames and moves.
 
 Every command takes `--json`. `cis` and `codeistory` are the same command.
 

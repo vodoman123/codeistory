@@ -164,3 +164,26 @@ test("a file with two functions sharing a bare name can change and be deleted", 
   assert.deepEqual(events(r, "src/ab.ts::A.get"), ["added", "body", "removed"]);
   assert.deepEqual(events(r, "src/ab.ts::B.get"), ["added", "body", "removed"]);
 });
+
+test("index is current code only until the change map is asked for, then keeps it current", async () => {
+  const r = makeRepo();
+  const plain = await build(r);
+  assert.equal(plain.history, null, "no replay by default");
+  let db = connect(r);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM commits").get() as any).n, 0);
+  assert.match(views.status(db).changeMap, /not built/);
+  db.close();
+
+  const full = await build(r, { history: true });
+  assert.equal(full.history!.commits, 2, "--history replays every commit");
+  assert.equal(full.history!.since, "all");
+
+  write(r, "src/a.ts", "export function f(x: number) {\n  return x + 3;\n}\n");
+  commit(r, "change f, drop g");
+  const next = await build(r);
+  assert.ok(next.history!.resumed, "a plain index keeps an existing change map current");
+  assert.equal(next.history!.commits, 1);
+  db = connect(r);
+  assert.match(views.status(db).changeMap, /^3 commits \(all history/);
+  db.close();
+});

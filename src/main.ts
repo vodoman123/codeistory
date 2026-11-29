@@ -12,9 +12,10 @@ const HELP = `cis — code is story: a per-function map of your codebase
 Usage: cis [-C <repo>] <command> [options]
 
 Commands:
-  index [--coverage <report>]...   build or refresh the index (only changed files are redone)
-        [--since <when>|all]       how far back to replay history (default: 1 year ago)
-        [--no-history]             skip the replay
+  index [--coverage <report>]...   index the current code (only changed files are redone)
+        [--history]                also build the change map: replay every commit on the default branch
+        [--since <date>]           build the change map from this date only (implies --history)
+                                   Once a change map exists, plain \`index\` keeps it current cheaply.
   history <function>               every change to one function, oldest first
   map [path] [--limit N]           files ranked worst first
   show <function|file> [--all]     everything known about one function
@@ -51,7 +52,7 @@ export async function main(argv: string[]): Promise<number> {
       limit: { type: "string" },
       all: { type: "boolean", default: false },
       since: { type: "string" },
-      "no-history": { type: "boolean", default: false },
+      history: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -70,7 +71,7 @@ export async function main(argv: string[]): Promise<number> {
       const stats = await build(repo, {
         reports: values.coverage?.map((p) => resolve(p)),
         progress: say,
-        history: !values["no-history"],
+        history: values.history,
         since: values.since,
       });
       if (values.json) printJson(stats);
@@ -80,14 +81,13 @@ export async function main(argv: string[]): Promise<number> {
             `Coverage: ${stats.coverageReports.join(", ") || "none"}.`,
         );
         const h = stats.history;
-        if (h) {
+        if (!h) print("Change map: not built. `cis index --history` replays every commit (add --since <date> on big repos).");
+        else if (!h.commits) print("Change map: up to date.");
+        else
           print(
-            h.commits
-              ? `History: ${h.resumed ? "added" : "replayed"} ${h.commits} commits, ${h.events} function events, ` +
-                  `${h.parsed} file versions parsed, in ${h.seconds}s.`
-              : "History: up to date.",
+            `Change map: ${h.resumed ? "added" : "replayed"} ${h.commits} commits, ${h.events} function events, ` +
+              `${h.parsed} file versions parsed, in ${h.seconds}s.`,
           );
-        }
         print("Next: `cis map` for the worst files, `cis show <function>` for one function.");
       }
       return 0;

@@ -15,7 +15,7 @@ import { LinkIndex } from "./links.ts";
 import { isSourcePath, isTestPath, langFor, parseFile, type FileFacts } from "./parse.ts";
 import { getMeta, setMeta, type DB } from "./store.ts";
 
-export const DEFAULT_SINCE = "1 year ago";
+export const DEFAULT_SINCE = "all"; // the change map covers every commit unless --since narrows it
 const MAX_BLOB_BYTES = 1_000_000;
 
 export interface ReplayStats {
@@ -81,7 +81,7 @@ class FactsCache {
   private key = (path: string, blob: string) => `${langFor(path)}:${blob}`;
 
   /** Make sure facts for every (path, blob) are in memory: from memory, the database, or a fresh parse. */
-  load(items: Iterable<[string, string]>) {
+  load(items: Iterable<[string, string]>, say?: (msg: string) => void) {
     const missing = new Map<string, string>(); // key → a path with that blob, for its language
     for (const [path, blob] of items) {
       const key = this.key(path, blob);
@@ -91,9 +91,14 @@ class FactsCache {
       else missing.set(key, path);
     }
     if (!missing.size) return;
+    const t0 = Date.now();
+    say?.(`parsing ${missing.size} file versions`);
     const blobs = [...new Set([...missing.keys()].map((k) => k.slice(k.indexOf(":") + 1)))];
     const contents = gitlog.readBlobs(this.repo, blobs);
+    const every = Math.max(500, Math.ceil(missing.size / 10));
+    let n = 0;
     for (const [key, path] of missing) {
+      if (++n % every === 0) say?.(`  ${n}/${missing.size} parsed (${Math.round((Date.now() - t0) / 1000)}s)`);
       const data = contents.get(key.slice(key.indexOf(":") + 1));
       let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [] };
       if (data && data.length <= MAX_BLOB_BYTES) {
@@ -234,7 +239,7 @@ function replayInner(
 
   const needed: [string, string][] = [];
   for (const c of log!) for (const ch of c.changes) if (ch.status !== "D" && wantedChange(ch.path, ch.mode)) needed.push([ch.path, ch.blob]);
-  cache.load(needed);
+  cache.load(needed, say);
 
   for (const c of log!) {
     idx++;

@@ -28,7 +28,7 @@ export interface IndexStats {
   testFiles: number;
   coverageReports: string[];
   seconds: number;
-  history: ReplayStats | null; // null with history: false
+  history: ReplayStats | null; // null when no change map was built or updated
 }
 
 const blobHash = (data: Buffer) =>
@@ -63,7 +63,13 @@ interface CacheRow {
 
 export async function build(
   repoArg: string,
-  opts: { reports?: string[]; progress?: (msg: string) => void; history?: boolean; since?: string } = {},
+  opts: {
+    reports?: string[];
+    progress?: (msg: string) => void;
+    /** Build the change map: replay commit history (all of it, or from `since`). Expensive on old monorepos. */
+    history?: boolean;
+    since?: string;
+  } = {},
 ): Promise<IndexStats> {
   const t0 = Date.now();
   const say = opts.progress ?? (() => {});
@@ -246,7 +252,12 @@ export async function build(
     codeowners: rules.length ? "yes" : "no",
   });
   db.exec("COMMIT");
-  if (opts.history !== false) stats.history = replay(repo, db, { since: opts.since, progress: say });
+  // The change map is opt-in, since replaying years of a monorepo is expensive. Once built, keep it current:
+  // that only replays commits added since the last run.
+  const hasMap = !!db.prepare("SELECT 1 FROM meta WHERE key = 'replay_head'").get();
+  if (opts.history || opts.since !== undefined || hasMap) {
+    stats.history = replay(repo, db, { since: opts.since, progress: say });
+  }
   db.close();
   stats.seconds = Math.round((Date.now() - t0) / 10) / 100;
   return stats;

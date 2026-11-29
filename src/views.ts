@@ -163,7 +163,7 @@ export function renderFunction(d: FunctionDetail): string {
   else row("coverage", `${Math.round((100 * d.coverage.hit) / d.coverage.lines)}% of ${d.coverage.lines} lines`);
   row("doc", d.hasDoc ? "yes" : "no");
   const h = d.history;
-  if (!h) row("history", "not replayed yet (run `cis index`)");
+  if (!h) row("history", "no change map yet (run `cis index --history`)");
   else if (!h.tracked) row("history", "not in committed history yet (new or uncommitted)");
   else {
     let line = `changed in ${h.changes} commit${h.changes === 1 ? "" : "s"} since ${h.since}`;
@@ -184,6 +184,14 @@ export function renderFunction(d: FunctionDetail): string {
   return out.join("\n");
 }
 
+function changeMap(db: DB, meta: Record<string, string>): string {
+  if (!meta.replay_head) return "not built (`cis index --history`)";
+  const c = db.prepare("SELECT COUNT(*) AS n, MIN(time) AS lo FROM commits WHERE idx > 0").get() as { n: number; lo: number };
+  const e = db.prepare("SELECT COUNT(*) AS n FROM fn_events").get() as { n: number };
+  const scope = meta.replay_since === "all" ? "all history" : `since ${meta.replay_since}`;
+  return `${c.n} commits (${scope}, first ${date(c.lo)}) · ${e.n} function events`;
+}
+
 export function status(db: DB) {
   const meta = getMeta(db);
   const one = (sql: string) => Object.values(db.prepare(sql).get() as object)[0] as number;
@@ -199,6 +207,7 @@ export function status(db: DB) {
     functionsWithGaps: one("SELECT COUNT(*) FROM functions WHERE gaps != '[]'"),
     coverageReports: JSON.parse(meta.coverage_reports ?? "[]") as string[],
     codeowners: meta.codeowners === "yes",
+    changeMap: changeMap(db, meta),
   };
 }
 
