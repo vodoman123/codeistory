@@ -120,3 +120,19 @@ than quick ones (13.5%); normal is highest (27.1%). Careful still partly reflect
 **Decision:** v1 is the default (it passed both conditions LANES.md set: the 2× bar on held-out repos and a lane
 difference in the 4–9 band, the second only weakly). v0 stays available with `--lanes 0`. The per-function gap
 is the next thing to work on; incident data (#14) and AI review (#39) are the planned sources of better signals.
+
+## Rerun with the corrected fix label (#6)
+
+Fix detection stopped counting cosmetic fixes ("fix typo", `fix(docs):`, `fix(deps): update …`), which removed
+135 of trpc's 410 "fix" commits, 58 of zod's and 42 of pydantic's. Every change map was rebuilt and both lane
+versions re-scored, formulas unchanged. The numbers barely move, because most of those commits never changed a
+function's body:
+
+| | Quick | Normal | Careful | Careful ÷ quick |
+|---|---|---|---|---|
+| v0, held out | 21% of 182 | 46% of 116 | 63% of 30 | 3.0× |
+| **v1, held out** | **21% of 222** | **57% of 74** | **72% of 32** | **3.5×** |
+| v1, pooled (5 repos) | 22% of 449 | 49% of 150 | 72% of 50 | 3.3× |
+
+Held-out medium changes (4–9 functions): v1 quick 46%, normal 68%, careful 67%; v0 57%, 59%, 45%. Per changed
+function, pooled: v1 careful 13.9% against quick 12.2% and normal 20.4%. The conclusions above stand.
