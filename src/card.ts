@@ -13,6 +13,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import * as gitlog from "./gitlog.ts";
 import { LinkIndex } from "./links.ts";
+import { loadWorkspace } from "./apps.ts";
 import { laneOf, laneReasons, lookRisk, type LaneResult } from "./lanes.ts";
 import * as owners from "./owners.ts";
 import { initParsers, isSourcePath, isTestPath } from "./parse.ts";
@@ -127,7 +128,7 @@ export interface CardState {
 /** The code at `base`, as the replay would see it. */
 export function loadState(repo: string, db: DB, base: string): CardState {
   const cache = new FactsCache(repo, db);
-  const links = new LinkIndex();
+  const links = new LinkIndex(loadWorkspace(repo, gitlog.listFiles(repo), isSourcePath).aliases);
   const tree = [...gitlog.lsTree(repo, base)].filter(([p, [, mode]]) => wantedChange(p, mode));
   cache.load(tree.map(([p, [blob]]) => [p, blob]));
   for (const [p, [blob]] of tree) links.set(p, cache.facts(p, blob));

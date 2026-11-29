@@ -2,7 +2,7 @@
 
 **Question:** do changes the card puts in the careful lane really need fixes more often than quick-lane ones?
 
-**Verdict:** v0 passes the bar it was given in advance, pooled and on both held-out repos. But checking within
+**Verdict:** v0 passes the bar it was given in advance, pooled (2.9×) and on both held-out repos (2.9×). But checking within
 changes of similar size shows the careful lane mostly means "big change", and the lanes don't tell
 medium-sized changes apart. Those are the targets for v1 (#24).
 
@@ -29,16 +29,23 @@ Run it yourself: `cis index --since "2 years ago"` then `cis backtest` (writes e
 
 | Repo | Changes | Quick | Normal | Careful | Careful ÷ quick | |
 |---|---|---|---|---|---|---|
-| hono (TS) | 176 | 21% of 77 | 48% of 93 | 83% of 6 | 4.0× | pass |
+| hono (TS) | 176 | 30% of 125 | 51% of 47 | 100% of 4 | 3.3× | pass, few careful |
 | trpc (TS) | 40 | 6% of 16 | 25% of 20 | 75% of 4 | 12× | pass, few changes |
-| poetry (Python) | 105 | 19% of 75 | 28% of 29 | 0% of 1 | — | can't judge: 1 careful change |
-| zod (TS, held out) | 200 | 31% of 99 | 53% of 79 | 77% of 22 | 2.5× | pass |
-| pydantic (Python, held out) | 128 | 10% of 80 | 29% of 35 | 46% of 13 | 4.6× | pass |
-| **Pooled** | **649** | **20%** (16–25%) | **43%** (37–49%) | **67%** (53–79%) | **3.3×** | **pass** |
-| **Held out** | **328** | **22%** (16–28%) | **46%** (37–55%) | **66%** (49–79%) | **3.0×** | **pass** |
+| poetry (Python) | 105 | 18% of 73 | 29% of 31 | 0% of 1 | — | can't judge: 1 careful change |
+| zod (TS, held out) | 200 | 32% of 103 | 54% of 78 | 79% of 19 | 2.5× | pass |
+| pydantic (Python, held out) | 128 | 10% of 79 | 30% of 37 | 42% of 12 | 4.1× | pass |
+| **Pooled** | **649** | **23%** (20–28%) | **43%** (36–49%) | **68%** (52–80%) | **2.9×** | **pass** |
+| **Held out** | **328** | **23%** (17–29%) | **46%** (37–55%) | **65%** (47–79%) | **2.9×** | **pass** |
 
 Rates are the share of changes that needed a later fix; brackets are 95% Wilson intervals. Pooled, the three
-lanes' intervals don't overlap.
+lanes' intervals don't overlap. Every repo uses a two-year change map: one year of history before the
+window, then the window.
+
+**Rerun after better call resolution.** The first run (pooled 3.3×, held out 3.0×) predates two fixes to how
+calls are linked: imports between workspace packages and through barrel files (`export * from`) now
+resolve, and a name that several reachable modules define stays unlinked instead of linking to all of them
+(#29). On zod, functions linked to a test went from 95 to 422. Better links change the untested and reach
+inputs, and the numbers above are the rerun. The conclusions didn't change.
 
 ## What the headline hides
 
@@ -46,24 +53,25 @@ lanes' intervals don't overlap.
 
 | Functions changed | Quick | Normal | Careful |
 |---|---|---|---|
-| 1 | 18% of 208 | 43% of 93 | — |
-| 2–3 | 16% of 111 | 41% of 80 | 0% of 1 |
-| 4–9 | 50% of 28 | 49% of 68 | 50% of 16 |
-| 10+ | — | 27% of 15 | 79% of 29 |
+| 1 | 22% of 234 | 40% of 67 | — |
+| 2–3 | 19% of 127 | 42% of 64 | 0% of 1 |
+| 4–9 | 51% of 35 | 48% of 65 | 50% of 12 |
+| 10+ | — | 35% of 17 | 78% of 27 |
 
-- **Small changes:** the lanes carry real information beyond size. A one-function change in the normal lane
-  needed a fix 2.4× as often as one in the quick lane. That comes from the hotspot and untested factors.
+- **Small changes:** the lanes carry real information beyond size. A change of one to three functions in the
+  normal lane needed a fix about twice as often as one in the quick lane (40% vs 22%, 42% vs 19%). That comes
+  from the hotspot and untested factors.
 - **Medium changes (4–9 functions): no signal at all.** All three lanes sit at about 50%.
-- **Careful is almost all 10+ function changes.** Pooled, careful-lane functions were the *least* likely to
-  be fixed later, one by one: 11.6%, against 21.6% for normal and 15.1% for quick. Most of that comes from zod
-  (12% against 37%); pydantic goes the other way (13% against 12%). Either way, the careful lane's high rate is
-  largely a count effect: touch many functions and one of them is likely to get a fix.
+- **Careful is almost all 10+ function changes.** Pooled, careful-lane functions were the *least* likely to be
+  fixed later, one by one: 10.9%, against 21.8% for normal and 16.8% for quick. Most of that comes from zod
+  (11% against 38%); pydantic is close to even. The careful lane's high rate is largely a count effect: touch
+  many functions and one of them is likely to get a fix.
 - **Per repo, the small-change signal is uneven:** clear in hono, zod and pydantic, absent in trpc's handful of
   one-function changes. `cis backtest` prints this table for each repo.
 
-**Where to look** listed a later-fixed function in 88–95% of the changes that needed a fix, but picking up to
-three changed functions at random would have done nearly as well (65–92%), because most changes touch three or
-fewer. It hasn't shown it adds much yet.
+**Where to look** listed a later-fixed function in 197 of the 211 changes that needed a fix (93%), but picking
+up to three changed functions at random does nearly as well, because most changes touch three or fewer. It
+hasn't shown it adds much yet.
 
 ## Known weaknesses of this backtest
 

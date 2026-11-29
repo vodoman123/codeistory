@@ -33,9 +33,17 @@ export function moduleKey(path: string): string {
 const lastSegment = (key: string) => key.slice(key.lastIndexOf("/") + 1);
 
 /** Candidate module keys an import specifier could mean, before checking which exist. */
-export function importCandidates(importer: string, spec: string): string[] {
+export function importCandidates(importer: string, spec: string, aliases?: Map<string, string>): string[] {
   const base = posix.dirname(importer);
   const cands: string[] = [];
+  // Workspace packages first (#29): "@acme/ui" and "@acme/ui/button" map to their source in the repo.
+  if (aliases?.size && !spec.startsWith(".")) {
+    const exact = aliases.get(spec);
+    if (exact !== undefined) return [exact];
+    let best = "";
+    for (const name of aliases.keys()) if (spec.startsWith(name + "/") && name.length > best.length && !name.includes("/", name.startsWith("@") ? name.indexOf("/") + 1 : 0)) best = name;
+    if (best) return [moduleKey(`${aliases.get(best)}/${spec.slice(best.length + 1)}`)];
+  }
   if (spec.startsWith(".")) {
     if (spec.includes("/") || spec === "." || spec === "..") {
       cands.push(posix.normalize(posix.join(base, spec)));
@@ -97,11 +105,11 @@ class ModuleSet {
 }
 
 /** Resolve import specifiers against a fixed set of module keys. Used by tests and one-off callers. */
-export function resolveImports(importer: string, specs: string[], keys: Set<string>): Set<string> {
+export function resolveImports(importer: string, specs: string[], keys: Set<string>, aliases?: Map<string, string>): Set<string> {
   const set = new ModuleSet();
   for (const k of keys) set.add(k);
   const found = new Set<string>();
-  for (const spec of specs) for (const c of importCandidates(importer, spec)) for (const k of set.match(c)) found.add(k);
+  for (const spec of specs) for (const c of importCandidates(importer, spec, aliases)) for (const k of set.match(c)) found.add(k);
   return found;
 }
 
@@ -129,12 +137,21 @@ const add = <K, V>(m: Map<K, Set<V>>, k: K, v: V) => {
 };
 
 export class LinkIndex {
+  /** Workspace package names → source module keys (apps.ts). Empty outside monorepos. */
+  private aliases: Map<string, string>;
+  constructor(aliases: Map<string, string> = new Map()) {
+    this.aliases = aliases;
+  }
+
   private files = new Map<string, FileFacts>();
   private ids = new Map<string, string[]>(); // path → ids aligned with facts.functions
   private byId = new Map<string, Entry>();
   private byShort = new Map<string, Entry[]>(); // source files only
   private modules = new ModuleSet();
   private importsOf = new Map<string, Set<string>>(); // path → module keys it imports
+  private reexportsOf = new Map<string, Set<string>>(); // barrel path → module keys it re-exports
+  private pathsOfKey = new Map<string, Set<string>>(); // module key → files with that key
+  private reachCache = new Map<string, Set<string>>(); // path → keys it imports, through barrels
   private importSegs = new Map<string, Set<string>>(); // path → last segments of its import candidates
   private importersBySeg = new Map<string, Set<string>>(); // segment → paths importing something ending in it
   private namesOfTest = new Map<string, Set<string>>();
@@ -177,6 +194,7 @@ export class LinkIndex {
       for (const n of names) add(this.testsByName, n, path);
       this.dirtyTests.add(path);
     }
+    add(this.pathsOfKey, moduleKey(path), path);
     if (!old && this.modules.add(moduleKey(path))) this.moduleChanged(moduleKey(path));
     this.computeImports(path);
   }
@@ -204,8 +222,38 @@ export class LinkIndex {
     for (const seg of this.importSegs.get(path) ?? []) this.importersBySeg.get(seg)?.delete(path);
     this.importSegs.delete(path);
     this.importsOf.delete(path);
+    this.reachCache.delete(path);
+    if (this.reexportsOf.get(path)?.size) this.barrelChanged(moduleKey(path));
+    this.reexportsOf.delete(path);
+    this.pathsOfKey.get(moduleKey(path))?.delete(path);
     this.files.delete(path);
     this.ids.delete(path);
+  }
+
+  /** A barrel's re-exports changed: anything that reached modules through it must re-resolve. */
+  private barrelChanged(key: string) {
+    for (const [p, keys] of this.reachCache) if (keys.has(key) && this.files.get(p)?.isTest) this.dirtyTests.add(p);
+    this.reachCache.clear();
+  }
+
+  /** Keys a file imports, following barrels (`export * from`, a package's __init__) transitively. */
+  private reach(path: string): Set<string> {
+    const hit = this.reachCache.get(path);
+    if (hit) return hit;
+    const out = new Set(this.importsOf.get(path) ?? []);
+    const queue = [...out];
+    while (queue.length) {
+      const k = queue.pop()!;
+      for (const p of this.pathsOfKey.get(k) ?? []) {
+        for (const r of this.reexportsOf.get(p) ?? []) {
+          if (out.has(r)) continue;
+          out.add(r);
+          queue.push(r);
+        }
+      }
+    }
+    this.reachCache.set(path, out);
+    return out;
   }
 
   private computeImports(path: string) {
@@ -213,7 +261,7 @@ export class LinkIndex {
     const found = new Set<string>();
     const segs = new Set<string>();
     for (const spec of ff.imports) {
-      for (const c of importCandidates(path, spec)) {
+      for (const c of importCandidates(path, spec, this.aliases)) {
         segs.add(lastSegment(c));
         for (const k of this.modules.match(c)) found.add(k);
       }
@@ -223,12 +271,23 @@ export class LinkIndex {
     this.importSegs.set(path, segs);
     const before = this.importsOf.get(path);
     this.importsOf.set(path, found);
+    this.reachCache.delete(path);
     const same = before && before.size === found.size && [...found].every((k) => before.has(k));
     if (!same && ff.isTest) this.dirtyTests.add(path);
+
+    const re = new Set<string>();
+    for (const spec of ff.reexports ?? []) {
+      for (const c of importCandidates(path, spec, this.aliases)) for (const k of this.modules.match(c)) if (k !== moduleKey(path)) re.add(k);
+    }
+    const prev = this.reexportsOf.get(path);
+    const sameRe = prev ? prev.size === re.size && [...re].every((k) => prev.has(k)) : re.size === 0;
+    this.reexportsOf.set(path, re);
+    if (!sameRe) this.barrelChanged(moduleKey(path));
   }
 
   /** A module appeared or vanished: files whose imports could name it re-resolve them. */
   private moduleChanged(key: string) {
+    this.reachCache.clear(); // a new or vanished module can change what barrels reach
     // Copy first: computeImports removes and re-adds p in this same set, and a live Set iterator
     // visits re-added entries, which loops forever.
     for (const p of [...(this.importersBySeg.get(lastSegment(key)) ?? [])]) if (this.files.has(p)) this.computeImports(p);
@@ -240,9 +299,13 @@ export class LinkIndex {
     const same = cands.filter((c) => c.path === callerPath);
     if (same.length) return same;
     cands = cands.filter((c) => !c.fn.nested);
-    const imports = this.importsOf.get(callerPath);
-    const imported = imports ? cands.filter((c) => imports.has(moduleKey(c.path))) : [];
-    if (imported.length) return imported;
+    const imports = this.reach(callerPath);
+    const imported = cands.filter((c) => imports.has(moduleKey(c.path)));
+    if (imported.length) {
+      // Several reachable modules define the name (a barrel re-exporting dozens of locales, each with its
+      // own error()): that's a guess, so leave it unlinked. Repeats within one module are fine.
+      return new Set(imported.map((c) => moduleKey(c.path))).size === 1 ? imported : [];
+    }
     return cands.length === 1 ? cands : [];
   }
 

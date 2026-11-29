@@ -34,8 +34,61 @@ export interface FileRow {
  * Score (v0, guessed weights; the replay backtest is what will set them): weighted gaps across the
  * file's functions + 1.5 per fix commit (max 5) + 0.2 per commit (max 20).
  */
-export function fileRows(db: DB, prefix = ""): FileRow[] {
-  const files = db.prepare("SELECT * FROM files WHERE is_test = 0 AND path LIKE ? || '%'").all(prefix) as any[];
+export interface AppRow {
+  name: string;
+  dir: string;
+  kind: string;
+  lang: string;
+  source: string;
+  dependsOn: string[];
+  files: number;
+  functions: number;
+  untested: number;
+  gaps: number;
+}
+
+export function appRows(db: DB): AppRow[] {
+  return (db.prepare("SELECT * FROM apps ORDER BY dir = '', dir").all() as any[]).map((r) => ({
+    name: r.name, dir: r.dir, kind: r.kind, lang: r.lang, source: r.source, dependsOn: JSON.parse(r.depends_on),
+    files: r.files, functions: r.functions, untested: r.untested, gaps: r.gaps,
+  }));
+}
+
+/** Is `path` in this app (and not in an app nested inside it)? */
+export function pathInApp(apps: AppRow[], app: AppRow, path: string): boolean {
+  let best: AppRow | undefined;
+  for (const a of apps) if (a.dir === "" || path === a.dir || path.startsWith(a.dir + "/")) if (!best || a.dir.length > best.dir.length) best = a;
+  return best?.name === app.name;
+}
+
+export function findApp(db: DB, name: string): { app: AppRow; apps: AppRow[] } {
+  const apps = appRows(db);
+  const app = apps.find((a) => a.name === name) ?? apps.find((a) => a.dir === name.replace(/\/+$/, ""));
+  if (!app) throw new Error(`no app named '${name}'. Apps: ${apps.map((a) => a.name).join(", ") || "none (run cis index)"}`);
+  return { app, apps };
+}
+
+export function renderApps(apps: AppRow[]): string {
+  if (!apps.length) return "No apps found (run `cis index`).";
+  const nw = Math.min(Math.max(...apps.map((a) => a.name.length)), 36);
+  const dw = Math.min(Math.max(...apps.map((a) => (a.dir || ".").length)), 36);
+  const out = [`${"app".padEnd(nw)}  ${"folder".padEnd(dw)}  ${"kind".padEnd(7)}  ${"files".padStart(5)}  ${"fns".padStart(5)}  ${"untested".padStart(8)}  uses`];
+  out.push("─".repeat(out[0].length + 6));
+  for (const a of apps) {
+    out.push(
+      `${a.name.padEnd(nw)}  ${(a.dir || ".").padEnd(dw)}  ${a.kind.padEnd(7)}  ${String(a.files).padStart(5)}  ${String(a.functions).padStart(5)}  ${String(a.untested).padStart(8)}  ${a.dependsOn.join(", ") || "—"}`,
+    );
+  }
+  out.push("", `${apps.length} app${apps.length === 1 ? "" : "s"} · scope any view with --app <name>`);
+  return out.join("\n");
+}
+
+export function fileRows(db: DB, prefix = "", app?: string): FileRow[] {
+  let files = db.prepare("SELECT * FROM files WHERE is_test = 0 AND path LIKE ? || '%'").all(prefix) as any[];
+  if (app) {
+    const { app: a, apps } = findApp(db, app);
+    files = files.filter((f) => pathInApp(apps, a, f.path));
+  }
   const agg = new Map(files.map((f) => [f.path, { functions: 0, untested: 0, undocumented: 0, lowCoverage: 0, gapScore: 0 }]));
   for (const r of db.prepare("SELECT path, gaps FROM functions WHERE path LIKE ? || '%'").all(prefix) as any[]) {
     const a = agg.get(r.path);

@@ -71,10 +71,10 @@ export class FactsCache {
     for (const [key, path] of missing) {
       if (++n % every === 0) say?.(`  ${n}/${missing.size} parsed (${Math.round((Date.now() - t0) / 1000)}s)`);
       const data = contents.get(key.slice(key.indexOf(":") + 1));
-      let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [] };
+      let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [], reexports: [] };
       if (data && data.length <= MAX_BLOB_BYTES) {
         const ff = parseFile(path, data.toString("utf8"));
-        if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports };
+        if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports, reexports: ff.reexports };
         this.parsed++;
       }
       this.mem.set(key, stored);
@@ -92,10 +92,10 @@ export class FactsCache {
       this.mem.set(key, JSON.parse(row.facts));
       return blob;
     }
-    let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [] };
+    let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [], reexports: [] };
     if (data.length <= MAX_BLOB_BYTES) {
       const ff = parseFile(path, data.toString("utf8"));
-      if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports };
+      if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports, reexports: ff.reexports };
       this.parsed++;
     }
     this.mem.set(key, stored);
@@ -112,11 +112,16 @@ export class FactsCache {
 
 export const wantedChange = (path: string | undefined, mode: string) => !!path && isSourcePath(path) && gitlog.isFileMode(mode);
 
-export function replay(
-  repo: string,
-  db: DB,
-  opts: { since?: string; progress?: (msg: string) => void } = {},
-): ReplayStats {
+export interface ReplayOptions {
+  since?: string;
+  progress?: (msg: string) => void;
+  /** Only these paths (one app and its dependencies, #29). */
+  scope?: (path: string) => boolean;
+  /** Workspace package names → source module keys, so cross-package calls resolve. */
+  aliases?: Map<string, string>;
+}
+
+export function replay(repo: string, db: DB, opts: ReplayOptions = {}): ReplayStats {
   try {
     return replayInner(repo, db, opts);
   } catch (e) {
@@ -125,11 +130,9 @@ export function replay(
   }
 }
 
-function replayInner(
-  repo: string,
-  db: DB,
-  opts: { since?: string; progress?: (msg: string) => void },
-): ReplayStats {
+function replayInner(repo: string, db: DB, opts: ReplayOptions): ReplayStats {
+  const inScope = opts.scope ?? (() => true);
+  const source = (p: string | undefined): p is string => !!p && isSourcePath(p) && inScope(p);
   const t0 = Date.now();
   const say = opts.progress ?? (() => {});
   const meta = getMeta(db);
@@ -150,7 +153,7 @@ function replayInner(
   }
 
   const cache = new FactsCache(repo, db);
-  let links = new LinkIndex();
+  let links = new LinkIndex(opts.aliases);
   const snaps = new Map<string, Snap>(); // live functions by current id
   let idx = 0;
   let nextLid = 1;
@@ -170,7 +173,7 @@ function replayInner(
     stats.events++;
   };
   const loadTree = (commit: string) => {
-    const tree = [...gitlog.lsTree(repo, commit)].filter(([p, [, mode]]) => wantedChange(p, mode));
+    const tree = [...gitlog.lsTree(repo, commit)].filter(([p, [, mode]]) => wantedChange(p, mode) && inScope(p));
     cache.load(tree.map(([p, [blob]]) => [p, blob]));
     for (const [p, [blob]] of tree) links.set(p, cache.facts(p, blob));
     links.flush();
@@ -208,7 +211,7 @@ function replayInner(
     db.exec("DELETE FROM commits; DELETE FROM lineages; DELETE FROM fn_events;");
     log = gitlog.firstParentLog(repo, [head], since);
     const base = log.length ? (log[0].parents[0] ?? null) : head;
-    links = new LinkIndex(); // a failed resume may have loaded a tree
+    links = new LinkIndex(opts.aliases); // a failed resume may have loaded a tree
     snaps.clear();
     if (base) {
       loadTree(base);
@@ -225,15 +228,15 @@ function replayInner(
   say(`${stats.resumed ? "continuing" : "replaying"} ${log!.length} commits (${sinceLabel === "all" ? "all history" : `since ${sinceLabel}`})`);
 
   const needed: [string, string][] = [];
-  for (const c of log!) for (const ch of c.changes) if (ch.status !== "D" && wantedChange(ch.path, ch.mode)) needed.push([ch.path, ch.blob]);
+  for (const c of log!) for (const ch of c.changes) if (ch.status !== "D" && wantedChange(ch.path, ch.mode) && inScope(ch.path)) needed.push([ch.path, ch.blob]);
   cache.load(needed, say);
 
   for (const c of log!) {
     idx++;
     const changes: FileChange[] = [];
     for (const ch of c.changes) {
-      const from = ch.status === "R" && ch.from && isSourcePath(ch.from) ? ch.from : undefined;
-      if (!isSourcePath(ch.path)) {
+      const from = ch.status === "R" && source(ch.from) ? ch.from : undefined;
+      if (!source(ch.path)) {
         if (from) changes.push({ path: from, facts: null }); // renamed to something we don't index
         continue;
       }

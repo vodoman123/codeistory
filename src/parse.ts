@@ -54,6 +54,7 @@ export interface FileFacts {
   functions: Fn[];
   fileCalls: string[]; // calls outside any named function (test bodies, module setup)
   imports: string[]; // import specifiers, used to break ties when resolving names
+  reexports: string[]; // `export … from` specifiers (and a Python __init__'s imports): barrels pass these through
 }
 
 export function langFor(path: string): Lang | null {
@@ -172,11 +173,25 @@ function tsFnInfo(node: Node): [string, Node, Node | null] | null {
   return null;
 }
 
-function tsWalk(root: Node, functions: Fn[], fileCalls: string[], imports: string[], aliases: Map<string, string>) {
+function tsWalk(
+  root: Node,
+  functions: Fn[],
+  fileCalls: string[],
+  imports: string[],
+  aliases: Map<string, string>,
+  reexports: string[],
+) {
   const stack: [Node, string, Fn | null][] = [[root, "", null]];
   while (stack.length) {
     const [node, prefix, current] = stack.pop()!;
     const t = node.type;
+    if (t === "export_statement" && field(node, "source")) {
+      // export * from './x' · export { a } from './y': a barrel; callers importing it reach these modules
+      const spec = text(field(node, "source")).replace(/^['"]|['"]$/g, "");
+      reexports.push(spec);
+      imports.push(spec);
+      continue;
+    }
     if (t === "import_statement") {
       imports.push(text(field(node, "source")).replace(/^['"]|['"]$/g, ""));
       // import { serveStatic as base } from '.': calls to base() are calls to serveStatic()
@@ -301,6 +316,14 @@ function pyWalk(root: Node, functions: Fn[], fileCalls: string[], imports: strin
   }
 }
 
+/** The raw syntax tree, for views that need more than the facts (control flow). Caller must `tree.delete()`. */
+export function parseTree(path: string, source: string) {
+  const lang = langFor(path);
+  const parser = lang ? parsers.get(lang) : undefined;
+  if (!parser) throw new Error("initParsers() has not run");
+  return parser.parse(source);
+}
+
 export function parseFile(path: string, source: string): FileFacts | null {
   const lang = langFor(path);
   if (!lang) return null;
@@ -312,12 +335,16 @@ export function parseFile(path: string, source: string): FileFacts | null {
   const fileCalls: string[] = [];
   const imports: string[] = [];
   const aliases = new Map<string, string>();
-  (lang === "python" ? pyWalk : tsWalk)(tree.rootNode, functions, fileCalls, imports, aliases);
+  const reexports: string[] = [];
+  if (lang === "python") pyWalk(tree.rootNode, functions, fileCalls, imports, aliases);
+  else tsWalk(tree.rootNode, functions, fileCalls, imports, aliases, reexports);
+  // A package's __init__.py is its barrel: `from .client import Client` makes Client importable from the package.
+  if (lang === "python" && /(^|\/)__init__\.py$/.test(path)) reexports.push(...imports);
   tree.delete(); // WASM memory isn't garbage-collected
   if (aliases.size) {
     const real = (c: string) => aliases.get(c) ?? c;
     for (const fn of functions) fn.calls = fn.calls.map(real);
-    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports };
+    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports };
   }
-  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports };
+  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports };
 }

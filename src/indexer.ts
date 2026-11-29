@@ -11,6 +11,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import * as coverage from "./coverage.ts";
 import * as gitlog from "./gitlog.ts";
+import { appOf, loadWorkspace, scopeDirs } from "./apps.ts";
 import { LinkIndex } from "./links.ts";
 import * as owners from "./owners.ts";
 import { initParsers, isSourcePath, parseFile, type FileFacts } from "./parse.ts";
@@ -69,6 +70,8 @@ export async function build(
     /** Build the change map: replay commit history (all of it, or from `since`). Expensive on old monorepos. */
     history?: boolean;
     since?: string;
+    /** Index one app and the workspace packages it depends on (#29). For very large monorepos. */
+    app?: string;
   } = {},
 ): Promise<IndexStats> {
   const t0 = Date.now();
@@ -78,7 +81,15 @@ export async function build(
   const db = connect(repo, true);
   const stats: IndexStats = { files: 0, parsed: 0, blamed: 0, functions: 0, testFiles: 0, coverageReports: [], seconds: 0, history: null };
 
-  const paths = gitlog.listFiles(repo).filter(isSourcePath);
+  const allFiles = gitlog.listFiles(repo);
+  const ws = loadWorkspace(repo, allFiles, isSourcePath);
+  let inScope = (_p: string) => true;
+  if (opts.app) {
+    const dirs = scopeDirs(ws.apps, opts.app);
+    if (!dirs) throw new Error(`no app named '${opts.app}' (see \`cis apps\`)`);
+    inScope = (p) => dirs.some((d) => d === "" ? appOf(ws.apps, p)?.dir === "" : p === d || p.startsWith(d + "/"));
+  }
+  const paths = allFiles.filter((p) => isSourcePath(p) && inScope(p));
   say(`${paths.length} source files`);
   const { commits, byPath } = gitlog.fileHistory(repo);
   say(`${commits.size} commits in history`);
@@ -156,7 +167,7 @@ export async function build(
   stats.coverageReports = reports.map((r) => relative(repo, r));
 
   // ---- links: tests and calls
-  const links = new LinkIndex();
+  const links = new LinkIndex(ws.aliases);
   for (const [p, ff] of facts) links.set(p, ff);
   links.flush();
   const callersOf = new Map<string, number>();
@@ -243,8 +254,36 @@ export async function build(
     }
   }
 
+  // ---- apps (#29)
+  db.exec("DELETE FROM apps");
+  const insApp = db.prepare("INSERT OR REPLACE INTO apps VALUES (?,?,?,?,?,?,?,?,?,?)");
+  const perApp = new Map<string, { files: number; functions: number; untested: number; gaps: number }>();
+  for (const [p, ff] of facts) {
+    if (ff.isTest) continue;
+    const a = appOf(ws.apps, p);
+    if (!a) continue;
+    const s = perApp.get(a.name) ?? { files: 0, functions: 0, untested: 0, gaps: 0 };
+    s.files++;
+    perApp.set(a.name, s);
+  }
+  for (const r of db.prepare("SELECT path, gaps FROM functions").all() as { path: string; gaps: string }[]) {
+    const a = appOf(ws.apps, r.path);
+    const s = a && perApp.get(a.name);
+    if (!s) continue;
+    const g: string[] = JSON.parse(r.gaps);
+    s.functions++;
+    s.untested += +g.includes("no-tests");
+    s.gaps += g.length;
+  }
+  for (const a of ws.apps) {
+    const s = perApp.get(a.name);
+    if (!s) continue; // outside the indexed scope, or no source
+    insApp.run(a.name, a.dir, a.kind, a.lang, a.source, JSON.stringify(a.dependsOn), s.files, s.functions, s.untested, s.gaps);
+  }
+
   stats.seconds = Math.round((Date.now() - t0) / 10) / 100;
   setMeta(db, {
+    scope: opts.app ?? "",
     repo,
     head: gitlog.head(repo) ?? "",
     indexed_at: String(Math.floor(Date.now() / 1000)),
@@ -256,7 +295,7 @@ export async function build(
   // that only replays commits added since the last run.
   const hasMap = !!db.prepare("SELECT 1 FROM meta WHERE key = 'replay_head'").get();
   if (opts.history || opts.since !== undefined || hasMap) {
-    stats.history = replay(repo, db, { since: opts.since, progress: say });
+    stats.history = replay(repo, db, { since: opts.since, progress: say, scope: inScope, aliases: ws.aliases });
   }
   db.close();
   stats.seconds = Math.round((Date.now() - t0) / 10) / 100;

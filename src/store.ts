@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 export type DB = DatabaseSync;
 
-const SCHEMA_VERSION = "5"; // bump whenever parse output or the schema changes, to drop stale cache
+const SCHEMA_VERSION = "7"; // bump whenever parse output or the schema changes, to drop stale cache
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -46,6 +46,13 @@ CREATE TABLE IF NOT EXISTS functions (
   gaps TEXT                    -- json list of gap codes
 );
 CREATE INDEX IF NOT EXISTS functions_path ON functions(path);
+
+-- Apps and packages (#29): every visual view works on one at a time.
+CREATE TABLE IF NOT EXISTS apps (
+  name TEXT PRIMARY KEY, dir TEXT, kind TEXT, lang TEXT, source TEXT,
+  depends_on TEXT,             -- json: other workspace packages it depends on
+  files INTEGER, functions INTEGER, untested INTEGER, gaps INTEGER
+);
 
 -- History, from replaying the default branch's first-parent chain (one row per PR merge or direct commit).
 -- Parse results keyed by content, shared across every commit that holds the same file version.
@@ -94,7 +101,7 @@ export function connect(repo: string, create = false): DB {
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string } | undefined;
   if (row?.value !== SCHEMA_VERSION) {
     db.exec(
-      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; " +
+      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; " +
         "DELETE FROM commits; DELETE FROM lineages; DELETE FROM fn_events; DELETE FROM meta;",
     );
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('schema', ?)").run(SCHEMA_VERSION);

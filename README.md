@@ -29,13 +29,53 @@ cis index --history                       # also build the change map from every
 cis index --since 2025-01-01              # change map from a date only: use this on large, old repos
 cis map                                   # files ranked worst first
 cis map app/                              # only under a path
+cis apps                                  # apps and packages in a monorepo
+cis map --app @acme/web                   # one app; works on map, and on the views to come
+cis index --app @acme/web                 # index one app and the packages it uses (very large monorepos)
 cis show parseInvoice                     # one function: tests, coverage, history, callers, gaps
 cis show lib/billing.ts                   # every function in a file
 cis history parseInvoice                  # every change to one function, oldest first
+cis flow serveStatic                      # how a function runs: branches, loops, early exits, calls
 cis card                                  # what this branch (and uncommitted work) does, vs the default branch
 cis card main..feature                    # or any range; A...B compares from the merge-base
 cis status
 ```
+
+### How a function runs
+
+`cis flow <function>` shows a function as branching logic, from its syntax alone:
+
+```text
+serveStatic()                           src/middleware/serve-static/index.ts:38
+└─ returns async (c, next) =>
+   ├─ if c.finalized            → return next()
+   ├─ if c.req.method !== 'GET' && c.req.method !== 'HEA… → return next()
+   ├─ getContent()
+   ├─ if content instanceof Response → return c.newResponse(content.body, content)
+   ├─ if content != null
+   │  ├─ getMimeType() → c.header()
+   │  ├─ if options.precompressed && (!mimeType || COMPRESS…
+   │  │  └─ for (const encoding of ENCODINGS_ORDERED_KEYS) ↻
+   │  │     ├─ if !acceptEncodingSet.has(encoding) → continue
+   │  │     └─ if compressedContent      → c.header() → break
+   │  └─ return c.body(content)
+   └─ return
+```
+
+if/else-if chains, switch and match cases, loops, try/catch/finally, early returns and throws, and the calls
+on each path, for TypeScript, JavaScript and Python. A function that returns a function (middleware, hooks)
+shows the returned function's flow. Conditions are shown as written; plain-language labels come from the
+AI layer (#37). End-to-end flows across functions, from an entry point, are next (#31, #32).
+
+### Monorepos
+
+`cis apps` finds the apps and packages: npm, yarn and pnpm workspaces, lerna, Nx and Turbo `project.json`,
+Python packages with their own `pyproject.toml`, and `apps/*`, `packages/*` or serverless-function folders
+when nothing declares them. Each is marked an app (it has a server, screens, a CLI or handlers) or a
+library. Calls into another workspace package link to its real source, even when the package's `exports`
+point at built `dist/` files, and calls through barrel files (`export * from './x'`, a Python package's
+`__init__.py`) reach the functions they re-export. When a name could mean functions in several modules, it
+stays unlinked rather than guessed.
 
 ### The card
 

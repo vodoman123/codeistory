@@ -5,7 +5,11 @@ import { parseArgs } from "node:util";
 import * as gitlog from "./gitlog.ts";
 import { backtest, renderBacktest, saveReport } from "./backtest.ts";
 import { buildCard, renderCard, resolveRange } from "./card.ts";
+import { flowOf, renderFlow } from "./flow.ts";
 import { build } from "./indexer.ts";
+import { initParsers } from "./parse.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { connect, NoIndexError } from "./store.ts";
 import * as views from "./views.ts";
 
@@ -17,13 +21,16 @@ Commands:
   index [--coverage <report>]...   index the current code (only changed files are redone)
         [--history]                also build the change map: replay every commit on the default branch
         [--since <date>]           build the change map from this date only (implies --history)
+        [--app <name>]             index one app and the packages it uses (large monorepos)
                                    Once a change map exists, plain \`index\` keeps it current cheaply.
   history <function>               every change to one function, oldest first
+  flow <function>                  how a function runs: its branches, loops, early exits and calls
   backtest [--since <when>] [--window <days>]
                                    do careful-lane changes need more fixes later? (needs --history)
   card [A..B | A...B] [--all]      what a change does: functions changed, gaps opened and closed
                                    (default: this branch and working tree vs the default branch)
-  map [path] [--limit N]           files ranked worst first
+  apps                             apps and packages (monorepos); scope views with --app <name>
+  map [path] [--limit N] [--app A] files ranked worst first
   show <function|file> [--all]     everything known about one function
   status                           what the index holds
 
@@ -60,6 +67,7 @@ export async function main(argv: string[]): Promise<number> {
       since: { type: "string" },
       history: { type: "boolean", default: false },
       window: { type: "string" },
+      app: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -80,6 +88,7 @@ export async function main(argv: string[]): Promise<number> {
         progress: say,
         history: values.history,
         since: values.since,
+        app: values.app,
       });
       if (values.json) printJson(stats);
       else {
@@ -100,7 +109,7 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "map": {
-      const rows = views.fileRows(connect(repo), rest[0] ?? "");
+      const rows = views.fileRows(connect(repo), rest[0] ?? "", values.app);
       if (values.json) printJson(limit ? rows.slice(0, limit) : rows);
       else print(views.renderMap(rows, limit ?? 20));
       return 0;
@@ -141,6 +150,33 @@ export async function main(argv: string[]): Promise<number> {
       const card = await buildCard(repo, resolveRange(repo, rest[0]));
       if (values.json) printJson(card);
       else print(renderCard(card, values.all));
+      return 0;
+    }
+    case "flow": {
+      const query = rest[0];
+      if (!query) fail("flow needs a function name, id or path:name", 2);
+      const db = connect(repo);
+      const matches = views.findFunctions(db, query);
+      if (!matches.length) fail(`no function matches '${query}'`);
+      if (matches.length > 1 && !values.all) {
+        print(`${matches.length} functions match '${query}'; pick one by id or pass --all:`);
+        for (const m of matches.slice(0, 25)) print(`  ${m.id}`);
+        return 2;
+      }
+      await initParsers();
+      const flows = [];
+      for (const m of matches) {
+        const f = flowOf(m.path, readFileSync(join(repo, m.path), "utf8"), m.name, m.start, m.end);
+        if (f) flows.push(f);
+      }
+      if (values.json) printJson(flows.length === 1 ? flows[0] : flows);
+      else print(flows.map(renderFlow).join("\n\n") || "No control flow found (is the index current? run `cis index`).");
+      return 0;
+    }
+    case "apps": {
+      const apps = views.appRows(connect(repo));
+      if (values.json) printJson(apps);
+      else print(views.renderApps(apps));
       return 0;
     }
     case "history": {

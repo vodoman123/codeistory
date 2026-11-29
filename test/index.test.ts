@@ -232,3 +232,49 @@ test("Cobertura report with a source root", () => {
   const cov = readCobertura(xml, "/abs/repo", new Set(["src/codeistory/m.py"]));
   assert.deepEqual([...cov.get("src/codeistory/m.py")!], [[1, 1], [2, 0]]);
 });
+
+test("barrels: imports through `export * from` resolve, but never to several modules at once", async () => {
+  const { LinkIndex } = await import("../src/links.ts");
+  const links = new LinkIndex();
+  const set = (path: string, src: string) => links.set(path, parseFile(path, src)!);
+  set("src/a.ts", "export function parse(x: string) { return x; }\n");
+  set("src/locales/en.ts", "export function error(m: string) { return m; }\n");
+  set("src/locales/fr.ts", "export function error(m: string) { return m; }\n");
+  set("src/index.ts", "export * from './a';\nexport * from './locales/en';\nexport * from './locales/fr';\n");
+  set("test/a.test.ts", "import { parse } from '../src';\nit('x', () => { parse('1'); console.error('boom'); });\n");
+  links.flush();
+  assert.deepEqual(links.testedBy("src/a.ts::parse"), ["test/a.test.ts"], "reached through the barrel");
+  assert.deepEqual(links.testedBy("src/locales/en.ts::error"), [], "error() is in two reachable modules: unlinked");
+
+  // A workspace package name resolves to its source entry.
+  const ws = new LinkIndex(new Map([["@acme/core", "packages/core/src"]]));
+  ws.set("packages/core/src/index.ts", parseFile("packages/core/src/index.ts", "export * from './run';\n")!);
+  ws.set("packages/core/src/run.ts", parseFile("packages/core/src/run.ts", "export function run() { return 1; }\nexport function stop() { return 0; }\n")!);
+  ws.set("packages/core/src/stop2.ts", parseFile("packages/core/src/stop2.ts", "export function stop() { return 2; }\n")!);
+  ws.set("apps/web/main.test.ts", parseFile("apps/web/main.test.ts", "import { run, stop } from '@acme/core';\nit('x', () => { run(); stop(); });\n")!);
+  ws.flush();
+  assert.deepEqual(ws.testedBy("packages/core/src/run.ts::run"), ["apps/web/main.test.ts"]);
+  assert.deepEqual(ws.testedBy("packages/core/src/run.ts::stop"), ["apps/web/main.test.ts"], "the imported stop(), not the other one");
+  assert.deepEqual(ws.testedBy("packages/core/src/stop2.ts::stop"), []);
+});
+
+test("apps: workspaces, subpath exports mapped from dist to src, scope with dependencies", async () => {
+  const { detectApps, scopeDirs, pnpmPatterns, appOf } = await import("../src/apps.ts");
+  const r = mkdtempSync(join(tmpdir(), "cis-apps-"));
+  write(r, "pnpm-workspace.yaml", "allowBuilds:\n  esbuild: false\npackages:\n  - 'packages/*'\n  - 'apps/*'\n");
+  write(r, "package.json", JSON.stringify({ name: "root", private: true }));
+  write(r, "packages/core/package.json", JSON.stringify({ name: "@acme/core", exports: { ".": { import: "./dist/index.mjs" }, "./http": { import: "./dist/http/index.mjs" } } }));
+  write(r, "packages/ui/package.json", JSON.stringify({ name: "@acme/ui", main: "dist/index.js", dependencies: { "@acme/core": "workspace:*" } }));
+  write(r, "apps/web/package.json", JSON.stringify({ name: "web", dependencies: { next: "15", "@acme/ui": "workspace:*" } }));
+  const files = ["packages/core/src/index.ts", "packages/core/src/http/index.ts", "packages/ui/src/index.ts", "apps/web/app/page.tsx", "scripts/build.ts", "packages/core/package.json", "packages/ui/package.json", "apps/web/package.json", "package.json", "pnpm-workspace.yaml"];
+  const keys = new Set(["packages/core/src", "packages/core/src/http", "packages/ui/src", "apps/web/app/page", "scripts/build"]);
+  const ws = detectApps(r, files, keys);
+  assert.deepEqual(pnpmPatterns("x: 1\npackages:\n  - 'a/*'\n  - b\nother:\n  - c\n"), ["a/*", "b"]);
+  assert.deepEqual(ws.apps.map((a) => `${a.name}:${a.dir || "."}:${a.kind}`), ["web:apps/web:app", "@acme/core:packages/core:library", "@acme/ui:packages/ui:library", "root:.:app"]);
+  assert.equal(ws.aliases.get("@acme/core"), "packages/core/src");
+  assert.equal(ws.aliases.get("@acme/core/http"), "packages/core/src/http");
+  assert.equal(ws.aliases.get("@acme/ui"), "packages/ui/src");
+  assert.deepEqual(scopeDirs(ws.apps, "web")!.sort(), ["apps/web", "packages/core", "packages/ui"]);
+  assert.equal(appOf(ws.apps, "scripts/build.ts")!.name, "root");
+  assert.equal(appOf(ws.apps, "packages/core/src/http/index.ts")!.name, "@acme/core");
+});
