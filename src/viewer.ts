@@ -16,12 +16,69 @@ import { initParsers } from "./parse.ts";
 import type { DB } from "./store.ts";
 import { getMeta, UserError } from "./store.ts";
 import { PAGE } from "./viewer-page.ts";
+import { buildCard, renderCard } from "./card.ts";
+import { trend } from "./trend.ts";
 import * as views from "./views.ts";
 
 export interface ViewOptions {
   app?: string; // only this app (large monorepos); default: every app, flows for each
   flowsPerApp?: number;
   depth?: number;
+  weeks?: number; // how far back the time slider goes (default 104)
+  marks?: number; // commits marked on the timeline, with their cards (default 20)
+}
+
+/**
+ * The time slider's data (#28), computed once per repo: the weekly series of every file and folder, and the
+ * commits that opened or closed the most gaps (with their cards). Each app then takes its own files and the
+ * marked commits that touched them. The layout stays the current one so the eye can follow a folder; a file
+ * that didn't exist yet shows faded.
+ */
+async function repoTimeline(repo: string, db: DB, weeks: number, marks: number) {
+  if (!db.prepare("SELECT 1 FROM meta WHERE key = 'replay_head'").get()) return null;
+  let t;
+  try {
+    t = trend(db, { every: "week" });
+  } catch {
+    return null;
+  }
+  const from = Math.max(0, t.periods.length - weeks);
+  const periods = t.periods.slice(from);
+  const first = Date.parse(periods[0]) / 1000 - 7 * 86400;
+  const lastGaps = new Map<number, number>();
+  const delta = new Map<number, { opened: number; closed: number; paths: Set<string> }>();
+  for (const e of db.prepare("SELECT lid, idx, fid, changes, gaps FROM fn_events ORDER BY idx, lid").all() as { lid: number; idx: number; fid: string; changes: string; gaps: string }[]) {
+    const now = e.changes.includes('"removed"') ? 0 : (JSON.parse(e.gaps) as string[]).length;
+    const before = lastGaps.get(e.lid) ?? 0;
+    lastGaps.set(e.lid, now);
+    if (e.changes.includes('"baseline"') || now === before) continue;
+    const d = delta.get(e.idx) ?? { opened: 0, closed: 0, paths: new Set<string>() };
+    if (now > before) d.opened += now - before;
+    else d.closed += before - now;
+    d.paths.add(e.fid.split("::")[0]);
+    delta.set(e.idx, d);
+  }
+  const commitRow = db.prepare("SELECT sha, time, subject FROM commits WHERE idx = ?");
+  const top = [...delta]
+    .map(([idx, d]) => ({ idx, ...d, ...(commitRow.get(idx) as { sha: string; time: number; subject: string }) }))
+    .filter((c) => c.time >= first && c.idx > 0)
+    .sort((a, b) => b.opened + b.closed - (a.opened + a.closed))
+    .slice(0, marks);
+  const marked = [];
+  for (const c of top) {
+    let card = "";
+    try {
+      card = renderCard(await buildCard(repo, { base: `${c.sha}^`, head: c.sha, baseRef: `${c.sha.slice(0, 7)}^`, headRef: c.sha.slice(0, 7) }));
+    } catch {
+      card = "(no card: the commit's parent isn't available)";
+    }
+    marked.push({ sha: c.sha.slice(0, 7), date: new Date(c.time * 1000).toISOString().slice(0, 10), subject: c.subject, opened: c.opened, closed: c.closed, card, paths: c.paths });
+  }
+  return {
+    periods,
+    seriesOf: (path: string) => (t.series[path] ? t.series[path].slice(from).map((p) => [p.functions, p.untested, p.gaps]) : periods.map(() => [0, 0, 0])),
+    marks: marked,
+  };
 }
 
 interface ViewFile {
@@ -88,6 +145,7 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
     `SELECT COUNT(*) AS n FROM fn_events WHERE lid = ? AND (changes LIKE '%"body"%' OR changes LIKE '%"added"%' OR changes LIKE '%"signature"%')`,
   );
   const hasMap = !!meta.replay_head;
+  const tl = await repoTimeline(repo, db, opts.weeks ?? 104, opts.marks ?? 20);
   let fileCount = 0;
   let flowCount = 0;
   const data = [];
@@ -126,6 +184,13 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
       flowCount++;
     }
     data.push({
+      timeline: tl
+        ? {
+            periods: tl.periods,
+            series: Object.fromEntries(files.map((f) => [f.path, tl.seriesOf(f.path)])),
+            marks: tl.marks.filter((m) => files.some((f) => m.paths.has(f.path))).map(({ paths, ...m }) => m),
+          }
+        : null,
       name: app.name,
       dir: app.dir,
       kind: app.kind,

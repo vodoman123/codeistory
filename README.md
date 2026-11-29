@@ -89,6 +89,11 @@ it. Pick an app at the top:
   packages, unresolved calls, and the health marks on every step: untested branches, lines changed on this
   branch, lines fixed before. Inferred branch labels and summaries are shown in italics and marked.
 
+- **Time slider** (with a change map): drag back up to two years and the map recolours by that week's untested
+  functions, with files not yet written faded and the layout held still so you can follow a folder. The
+  commits that opened or closed the most gaps are marked on the timeline; clicking one shows its card. A
+  file's panel charts its open gaps week by week.
+
 It follows the system's light or dark mode. Generating it for trpc (51 apps, 758 files, 396 flows) takes
 about 13 seconds.
 

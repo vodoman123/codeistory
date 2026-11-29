@@ -119,6 +119,24 @@ aside .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
 .sub-flow > .sh { font-family: var(--mono); font-size: 12.5px; font-weight: 600; margin-bottom: 4px; }
 .sub-flow > .sh small { font-weight: 400; color: var(--muted); font-family: system-ui, sans-serif; }
 .key { display: flex; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); margin-top: 8px; }
+
+/* time slider (#28) */
+#timeline { display: none; flex-direction: column; gap: 6px; }
+#timeline.on { display: flex; }
+.tlrow { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
+.tlrow .track { flex: 1; display: flex; flex-direction: column; min-width: 200px; }
+.tlrow input[type=range] { width: 100%; margin: 0; accent-color: var(--accent); }
+.tlwhen { font-variant-numeric: tabular-nums; min-width: 92px; color: var(--ink); }
+.ticks { position: relative; height: 8px; margin: 2px 8px 0; } /* inset by the thumb's half-width so dots sit under their week */
+.ticks span { position: absolute; top: 0; width: 6px; height: 6px; border-radius: 3px; background: var(--warn); transform: translateX(-3px); cursor: pointer; }
+.marks { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.marks .m { border: 1px solid var(--line); border-radius: 6px; padding: 2px 7px; cursor: pointer; background: var(--panel); }
+.marks .m:hover { border-color: var(--accent); }
+.marks .m b { font-family: var(--mono); font-weight: 500; }
+.up { color: var(--bad); } .down { color: var(--good); }
+pre.card { font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; background: var(--soft); border-radius: 6px; padding: 8px; }
+.cell.past { opacity: .18; }
+svg.hist { width: 100%; height: 46px; display: block; margin: 4px 0 10px; }
 </style>
 </head>
 <body>
@@ -148,6 +166,10 @@ aside .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
         <span>· size = lines of code · click a folder name to zoom</span>
       </div>
       <div id="tree"></div>
+      <div id="timeline">
+        <div class="tlrow"><span class="tlwhen" id="tlwhen"></span><div class="track"><input type="range" id="tlrange" min="0" value="0" aria-label="Week"><div class="ticks" id="ticks"></div></div><span id="tlnote" class="meta"></span></div>
+        <div class="marks" id="marks"></div>
+      </div>
     </div>
     <aside id="panel"><div class="empty">Click a file to see its functions, tests and history.</div></aside>
   </section>
@@ -162,7 +184,7 @@ aside .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
   var D = JSON.parse(document.getElementById("data").textContent);
   var $ = function (id) { return document.getElementById(id); };
   var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  var state = { app: 0, root: "", color: "untested", sel: null, q: "", flow: 0 };
+  var state = { app: 0, root: "", color: "untested", sel: null, q: "", flow: 0, t: -1 };
 
   $("repo").textContent = D.repo;
   $("meta").textContent = "@" + D.head + " · indexed " + D.indexed + (D.coverage ? "" : " · no coverage report") + (D.changeMap ? "" : " · no change map");
@@ -222,10 +244,16 @@ aside .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
   var RAMP = ["--t0", "--t1", "--t2", "--t3", "--t4"];
   var css = function (v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); };
   var FEATURE_COLORS = ["#6c8ebf", "#82b366", "#d6b656", "#b85450", "#9673a6", "#5aa5a8", "#c27c3a", "#7f8c8d", "#d07aa8", "#4f7b52"];
+  function past(f) {
+    var tl = app().timeline;
+    if (!tl || state.t < 0 || state.t >= tl.periods.length - 1) return null;
+    return (tl.series[f.path] || [])[state.t] || [0, 0, 0];
+  }
   function heat(f) {
     if (state.color === "feature") return null;
-    var v;
-    if (state.color === "untested") v = f.functions ? f.untested / f.functions : 0;
+    var v, then = past(f);
+    if (then) v = then[0] ? then[1] / then[0] : 0; // the slider shows untested functions at that week
+    else if (state.color === "untested") v = f.functions ? f.untested / f.functions : 0;
     else if (state.color === "fixes") v = Math.min(f.fixes / 6, 1);
     else { if (f.coverage == null) return "nocov"; v = 1 - f.coverage / 100; }
     return Math.min(4, Math.floor(v * 4.999));
@@ -270,6 +298,7 @@ aside .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
       });
     }
     crumbs.appendChild(el("span", null, " · " + a.files.length + " files · " + a.files.reduce(function (s, f) { return s + f.functions; }, 0) + " functions"));
+    drawTimeline();
     var W = tree.clientWidth, H = tree.clientHeight, q = state.q.toLowerCase();
     (function draw(n, x, y, w, h, depth) {
       var rects = []; layout(children(n), x, y, w, h, rects);
@@ -278,6 +307,8 @@ aside .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
         if (it.file) {
           var c = el("div", "cell"); c.style.left = r.x + "px"; c.style.top = r.y + "px"; c.style.width = r.w + "px"; c.style.height = r.h + "px";
           paint(c, it.file);
+          var then = past(it.file);
+          if (then && !then[0]) c.classList.add("past"); // not written yet at that week
           if (r.w > 46 && r.h > 16) c.textContent = it.name;
           c.title = rel(it.path) + "\n" + it.file.lines + " lines · " + it.file.functions + " functions · " + it.file.untested + " untested" + (it.file.coverage != null ? " · " + it.file.coverage + "% covered" : "") + " · " + it.file.fixes + " fixes" + (it.file.feature ? "\nfeature: " + it.file.feature : "");
           if (q && (it.path.toLowerCase().indexOf(q) < 0 && !it.file.fns.some(function (f) { return f.name.toLowerCase().indexOf(q) >= 0; }))) c.classList.add("dim");
@@ -301,6 +332,52 @@ aside .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
     })(node, 0, 0, W, H, 0);
   }
 
+  function drawTimeline() {
+    var tl = app().timeline, box = $("timeline");
+    if (!tl || tl.periods.length < 2) { box.classList.remove("on"); return; }
+    box.classList.add("on");
+    var r = $("tlrange"), n = tl.periods.length;
+    r.max = n - 1;
+    if (state.t < 0 || state.t > n - 1) state.t = n - 1;
+    r.value = state.t;
+    $("tlwhen").textContent = state.t === n - 1 ? "now" : "week of " + tl.periods[state.t];
+    $("tlnote").textContent = state.t === n - 1 ? "drag to go back " + n + " weeks" : "colour: untested functions that week · faded: not written yet";
+    var ticks = $("ticks"); ticks.innerHTML = "";
+    var marks = $("marks"); marks.innerHTML = "";
+    tl.marks.forEach(function (m) {
+      var i = 0; while (i < n - 1 && tl.periods[i] < m.date) i++;
+      var dot = el("span"); dot.style.left = (i / (n - 1) * 100) + "%"; dot.title = m.date + " " + m.sha + " " + m.subject;
+      var go = function () { state.t = i; drawMap(); showCommit(m); };
+      dot.onclick = go; ticks.appendChild(dot);
+      var chip = el("span", "m"); chip.appendChild(el("b", null, m.sha)); chip.appendChild(document.createTextNode(" " + m.subject.slice(0, 48) + " "));
+      if (m.opened) chip.appendChild(el("span", "up", "+" + m.opened));
+      if (m.closed) chip.appendChild(el("span", "down", " −" + m.closed));
+      chip.title = m.date; chip.onclick = go; marks.appendChild(chip);
+    });
+  }
+  function showCommit(m) {
+    var p = $("panel"); p.innerHTML = "";
+    p.appendChild(el("h2", null, m.sha + "  " + m.date));
+    p.appendChild(el("div", "sub", m.subject));
+    p.appendChild(el("div", "sub", "opened " + m.opened + " gap" + (m.opened === 1 ? "" : "s") + ", closed " + m.closed));
+    p.appendChild(el("pre", "card", m.card));
+  }
+  function history(f) {
+    var tl = app().timeline;
+    if (!tl) return null;
+    var s = tl.series[f.path] || [], max = 1;
+    s.forEach(function (p) { max = Math.max(max, p[2]); });
+    var ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"), w = 340, h = 40;
+    svg.setAttribute("class", "hist"); svg.setAttribute("viewBox", "0 0 " + w + " " + h); svg.setAttribute("preserveAspectRatio", "none");
+    var pts = s.map(function (p, i) { return (i / Math.max(1, s.length - 1) * w).toFixed(1) + "," + (h - 2 - p[2] / max * (h - 6)).toFixed(1); }).join(" ");
+    var line = document.createElementNS(ns, "polyline");
+    line.setAttribute("points", pts); line.setAttribute("fill", "none"); line.setAttribute("stroke", css("--accent")); line.setAttribute("stroke-width", "1.5");
+    svg.appendChild(line);
+    var title = document.createElementNS(ns, "title"); title.textContent = "open gaps, " + tl.periods[0] + " to now"; svg.appendChild(title);
+    return svg;
+  }
+  $("tlrange").oninput = function () { state.t = Number(this.value); drawMap(); };
+
   function showFile(f) {
     var p = $("panel"); p.innerHTML = "";
     p.appendChild(el("h2", null, rel(f.path)));
@@ -310,6 +387,8 @@ aside .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
       var d = el("div", "stat"); d.appendChild(el("b", null, String(s[1]))); d.appendChild(el("span", null, s[0])); st.appendChild(d);
     });
     p.appendChild(st);
+    var hist = history(f);
+    if (hist) { p.appendChild(el("div", "sub", "Open gaps over " + app().timeline.periods.length + " weeks")); p.appendChild(hist); }
     var through = [];
     app().flows.forEach(function (fl, i) { if (flowTouches(fl.root, f.path)) through.push(i); });
     if (through.length) {
@@ -482,7 +561,7 @@ aside .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
   }
   $("tab-map").onclick = function () { setTab("map"); };
   $("tab-flows").onclick = function () { setTab("flows"); };
-  $("app").onchange = function () { state.app = Number(this.value); state.root = ""; state.sel = null; state.flow = 0; $("panel").innerHTML = '<div class="empty">Click a file to see its functions, tests and history.</div>'; setTab($("view-map").classList.contains("on") ? "map" : "flows"); };
+  $("app").onchange = function () { state.app = Number(this.value); state.root = ""; state.sel = null; state.flow = 0; state.t = -1; $("panel").innerHTML = '<div class="empty">Click a file to see its functions, tests and history.</div>'; setTab($("view-map").classList.contains("on") ? "map" : "flows"); };
   $("color").onchange = function () { state.color = this.value; drawMap(); };
   $("q").oninput = function () { state.q = this.value; if ($("view-map").classList.contains("on")) drawMap(); else drawEntries(); };
   window.addEventListener("resize", function () { if ($("view-map").classList.contains("on")) drawMap(); });

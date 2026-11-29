@@ -51,3 +51,24 @@ test("one page per repo: apps, files with health, and every entry's flow", async
   assert.match(call, /<\/script><b>|\\u003c\/script>/, "throw text survives in the data, escaped in the page");
   assert.ok("health" in flow);
 });
+
+test("with a change map, the page carries a timeline: weekly series per file and marked commits with cards", async () => {
+  const r = mkdtempSync(join(tmpdir(), "cis-view-tl-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", r, ...args], { stdio: "pipe" });
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "t@example.com");
+  git("config", "user.name", "Tester");
+  write(r, "src/a.ts", "export function a() {\n  return 1;\n}\n");
+  git("add", "-A");
+  git("commit", "-qm", "add a");
+  write(r, "src/a.ts", "export function a() {\n  return 1;\n}\nexport function b() {\n  return 2;\n}\n");
+  git("commit", "-qam", "add b");
+  await build(r, { history: true });
+  const db = connect(r);
+  const { html } = await buildView(r, db);
+  db.close();
+  const app = embedded(html).apps[0];
+  assert.ok(app.timeline, "a timeline when there's a change map");
+  assert.deepEqual(app.timeline.series["src/a.ts"].at(-1), [2, 2, 4], "[functions, untested, gaps] this week");
+  assert.ok(app.timeline.marks.some((m: any) => m.subject === "add b" && m.opened === 2 && /src\/a\.ts/.test(m.card)), "the commit that opened gaps is marked, with its card");
+});
