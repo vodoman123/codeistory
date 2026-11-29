@@ -89,7 +89,19 @@ const boundaryOf = (spec: string): Boundary | undefined => BOUNDARIES.find(([rx]
 const isRelative = (spec: string) => spec.startsWith(".") || spec.startsWith("@/") || spec.startsWith("~/");
 
 /** The current code's facts and links, from the index. */
+const linksMemo = new Map<string, { at: string; value: { links: LinkIndex; facts: Map<string, FileFacts>; apps: App[] } }>();
+
+/** The current code's facts and links, from the index; built once per index version per process. */
 export function loadLinks(repo: string, db: DB): { links: LinkIndex; facts: Map<string, FileFacts>; apps: App[] } {
+  const at = (db.prepare("SELECT value FROM meta WHERE key = 'indexed_at'").get() as { value: string } | undefined)?.value ?? "";
+  const hit = linksMemo.get(repo);
+  if (hit && hit.at === at) return hit.value;
+  const value = buildLinks(repo, db);
+  linksMemo.set(repo, { at, value });
+  return value;
+}
+
+function buildLinks(repo: string, db: DB): { links: LinkIndex; facts: Map<string, FileFacts>; apps: App[] } {
   const ws = loadWorkspace(repo, gitlog.listFiles(repo), isSourcePath);
   const links = new LinkIndex(ws.aliases);
   const facts = new Map<string, FileFacts>();

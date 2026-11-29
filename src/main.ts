@@ -36,6 +36,7 @@ Commands:
   map [path] [--limit N] [--app A] files ranked worst first
   show <function|file> [--all]     everything known about one function
   status                           what the index holds
+  view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
   mcp                              run as an MCP server (Claude Code plugin; see plugin/)
   infer pending --kind summary|branch|feature|module [--app A] [--limit N]
                                    AI work to do, as JSON (the plugin's pending_inferences)
@@ -73,6 +74,7 @@ export async function main(argv: string[]): Promise<number> {
       all: { type: "boolean", default: false },
       since: { type: "string" },
       history: { type: "boolean", default: false },
+      "no-open": { type: "boolean", default: false },
       window: { type: "string" },
       app: { type: "string" },
       kind: { type: "string" },
@@ -246,6 +248,19 @@ export async function main(argv: string[]): Promise<number> {
         return stored === items.length ? 0 : 1;
       }
       fail("usage: cis infer pending --kind summary|branch [--app A] | cis infer record <file.json|->", 2);
+    }
+    case "view": {
+      const { buildView, writeView } = await import("./viewer.ts");
+      const db = connect(repo);
+      const v = await buildView(repo, db, { app: values.app, depth: values.depth !== undefined ? Number(values.depth) : undefined });
+      const path = writeView(repo, v.html);
+      print(`Wrote ${path}: ${v.apps} app${v.apps === 1 ? "" : "s"}, ${v.files} files, ${v.flows} flows.`);
+      if (!values["no-open"]) {
+        const { spawn } = await import("node:child_process");
+        const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+        spawn(opener, [path], { stdio: "ignore", detached: true }).unref();
+      }
+      return 0;
     }
     case "mcp": {
       const { serveMcp } = await import("./mcp.ts");

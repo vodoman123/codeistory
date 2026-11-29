@@ -28,14 +28,24 @@ export interface OverlayStats {
   fixed: number;
 }
 
+/** Per-file lookups are the same for every flow in a run (a `cis view` builds hundreds): share them. */
+interface Shared {
+  lines: Map<string, Map<number, number> | null>;
+  branches: Map<string, Map<number, BranchRow>>;
+  changedLines: Map<string, Set<number>>;
+  fixLines: Map<string, Map<number, string>>;
+  base: string | null | undefined;
+}
+const sharedByRepo = new Map<string, { at: string; shared: Shared }>();
+
 export class Overlay {
   private repo: string;
   private db: DB;
-  private lines = new Map<string, Map<number, number> | null>();
-  private branches = new Map<string, Map<number, BranchRow>>();
-  private changedLines = new Map<string, Set<number>>();
-  private fixLines = new Map<string, Map<number, string>>();
-  private base: string | null | undefined;
+  private lines: Shared["lines"];
+  private branches: Shared["branches"];
+  private changedLines: Shared["changedLines"];
+  private fixLines: Shared["fixLines"];
+  private shared: Shared;
   private decisions = new Set<string>(); // lines whose branches are already shown on a decision's arms
   private counted = new Set<string>(); // the renderer may ask twice about one step: count each once
   stats: OverlayStats;
@@ -49,6 +59,17 @@ export class Overlay {
   constructor(repo: string, db: DB) {
     this.repo = repo;
     this.db = db;
+    const at = (db.prepare("SELECT value FROM meta WHERE key = 'indexed_at'").get() as { value: string } | undefined)?.value ?? "";
+    let entry = sharedByRepo.get(repo);
+    if (!entry || entry.at !== at) {
+      entry = { at, shared: { lines: new Map(), branches: new Map(), changedLines: new Map(), fixLines: new Map(), base: undefined } };
+      sharedByRepo.set(repo, entry);
+    }
+    this.shared = entry.shared;
+    this.lines = this.shared.lines;
+    this.branches = this.shared.branches;
+    this.changedLines = this.shared.changedLines;
+    this.fixLines = this.shared.fixLines;
     const has = db.prepare("SELECT 1 FROM line_cov LIMIT 1").get();
     this.stats = { coverage: !!has, untestedBranches: 0, untestedLines: 0, changed: 0, fixed: 0 };
   }
@@ -71,13 +92,13 @@ export class Overlay {
 
   /** Where the current branch left the default branch; null when there's nothing to compare (on main, clean). */
   private baseCommit(): string | null {
-    if (this.base !== undefined) return this.base;
+    if (this.shared.base !== undefined) return this.shared.base;
     const main = gitlog.mainRef(this.repo);
     const head = gitlog.head(this.repo);
     const branch = gitlog.currentBranch(this.repo);
     const onMain = !main || branch === main || branch === main.replace(/^origin\//, "");
-    this.base = head ? (onMain ? head : (gitlog.mergeBase(this.repo, head, main!) ?? head)) : null;
-    return this.base;
+    this.shared.base = head ? (onMain ? head : (gitlog.mergeBase(this.repo, head, main!) ?? head)) : null;
+    return this.shared.base;
   }
 
   private changed(path: string, line: number): boolean {

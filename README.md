@@ -64,12 +64,30 @@ cis show parseInvoice                     # one function: tests, coverage, histo
 cis show lib/billing.ts                   # every function in a file
 cis history parseInvoice                  # every change to one function, oldest first
 cis flow serveStatic                      # how a function runs: branches, loops, early exits, calls
+cis view                                  # the codebase as a picture: map and flows, one local HTML page
 cis entries --app api                     # where execution starts: routes, screens, handlers, CLIs, jobs
 cis flow "POST /checkout" --app api       # end to end from an entry point, 3 calls deep (--depth N)
 cis card                                  # what this branch (and uncommitted work) does, vs the default branch
 cis card main..feature                    # or any range; A...B compares from the merge-base
 cis status
 ```
+
+### The picture
+
+`cis view` writes one self-contained HTML page (`.codeistory/view.html`, no server, nothing fetched) and opens
+it. Pick an app at the top:
+
+- **Map:** a treemap of the app laid out by folder path, so the layout stays the same from run to run. Size
+  is lines of code; colour is untested functions, past fixes, line coverage, or feature (when the AI layer
+  has named them). Click a folder name to zoom in; click a file for its functions, tests, changes, callers,
+  inferred summaries, and the flows that pass through it. Search dims everything that doesn't match.
+- **Flows:** every entry point of the app, by kind. Each one opens as a flowchart: decisions (◆) with their
+  arms, calls you can open in place, boundaries (database, http, queue, sdk) in their own colours, other
+  packages, unresolved calls, and the health marks on every step: untested branches, lines changed on this
+  branch, lines fixed before. Inferred branch labels and summaries are shown in italics and marked.
+
+It follows the system's light or dark mode. Generating it for trpc (51 apps, 758 files, 396 flows) takes
+about 13 seconds.
 
 ### How a function runs
 
