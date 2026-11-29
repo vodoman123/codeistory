@@ -140,6 +140,7 @@ const SPARK = "▁▂▃▄▅▆▇█";
 
 export function sparkline(values: number[]): string {
   if (!values.length) return "";
+  if (values.length === 1) return SPARK[values[0] > 0 ? 3 : 0];
   const lo = Math.min(...values);
   const hi = Math.max(...values);
   return values.map((v) => (hi === lo ? SPARK[values.some((x) => x > 0) ? 3 : 0] : SPARK[Math.round(((v - lo) / (hi - lo)) * 7)])).join("");
