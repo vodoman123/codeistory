@@ -35,6 +35,14 @@ cis history parseInvoice                  # every change to one function, oldest
 cis status
 ```
 
+### How it reads code
+
+Code builds the map; AI reads only what the map points to. Parsing, git and test reports map every file
+exactly and cheaply, with the same result every run. Meaning (what a function is for, whether a change does
+what its ticket asked) is left to a model that reads only the two or three functions that matter on a PR.
+There are no model calls in the index. [docs/DESIGN.md](docs/DESIGN.md) explains the split and the rules
+that follow from it.
+
 ### Two ways to index
 
 | | `cis index` | `cis index --history` |

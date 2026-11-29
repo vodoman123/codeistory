@@ -6,7 +6,13 @@
  * could have changed and returns the ids of functions whose set of tests changed.
  *
  * Resolution rule (never guess): a call resolves to a function in the same file, else in a module the
- * caller imports, else to the one function in the repo with that name. Ambiguous names stay unlinked.
+ * caller imports, else to the one function in the repo with that name. Ambiguous names stay unlinked:
+ * a missing link reads as "no tests found", a wrong one as false confidence.
+ *
+ * This is the approximate layer. Name matching has no types, so `obj.get()` can match any exported get()
+ * in an imported module; a compiler (TypeScript's, or pyright) would resolve calls exactly (#7). Even a
+ * compiler can't see dependency injection, reflection, eval, generated code or calls between services;
+ * those need runtime data (#14). See docs/DESIGN.md.
  */
 
 import { posix } from "node:path";

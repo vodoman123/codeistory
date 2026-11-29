@@ -1,4 +1,10 @@
-/** Extract functions, their calls and their docs from source files with tree-sitter (WASM build). */
+/**
+ * Extract functions, their calls and their docs from source files with tree-sitter (WASM build).
+ *
+ * This is the exact layer: syntax only, no types and no meaning. Everything here is a fact that comes out
+ * the same on every run. Which function a call actually reaches is decided later, approximately, in
+ * links.ts. What a function is for is out of reach for code altogether (see docs/DESIGN.md).
+ */
 
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";

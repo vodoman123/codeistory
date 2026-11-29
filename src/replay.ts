@@ -6,6 +6,9 @@
  * changed: added, removed, renamed or moved, body or signature changed, doc added or removed, exported
  * or not, tests gained or lost. Each function is a lineage that follows it across renames and moves.
  *
+ * No model calls, by design: the backtest (#4) needs each past PR's card to come out the same every run,
+ * and replaying years of history has to stay cheap (docs/DESIGN.md).
+ *
  * Cheap to repeat: parse results are cached by blob, so a file version is parsed once however many
  * commits hold it, and a re-run continues from the last replayed commit instead of starting over.
  */
