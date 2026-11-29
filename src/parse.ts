@@ -42,6 +42,7 @@ export interface Fn {
   bodyHash: string; // whole definition, so a rename or signature change counts as a change
   implHash: string; // body only, so a rename with the same body can be recognised as the same function
   hasDoc: boolean;
+  docLines?: [number, number]; // where the doc comment or docstring sits, for staleness (#17)
   exported: boolean;
   nested: boolean; // defined inside another function: not reachable from other files
   calls: string[];
@@ -305,6 +306,18 @@ function tsCallName(node: Node): string | null {
   return null;
 }
 
+function tsDocLines(node: Node): [number, number] | undefined {
+  let target = node;
+  while (target.parent && ["export_statement", "lexical_declaration", "variable_declaration", "variable_declarator"].includes(target.parent.type)) target = target.parent;
+  const prev = target.previousNamedSibling;
+  return prev && prev.type === "comment" && prev.text.startsWith("/**") ? [prev.startPosition.row + 1, prev.endPosition.row + 1] : undefined;
+}
+
+function pyDocLines(body: Node | null): [number, number] | undefined {
+  const first = body ? namedKids(body)[0] : undefined;
+  return first && first.type === "expression_statement" && namedKids(first)[0]?.type === "string" ? [first.startPosition.row + 1, first.endPosition.row + 1] : undefined;
+}
+
 function tsHasDoc(node: Node): boolean {
   let target = node;
   // Walk up through wrappers the doc comment sits above.
@@ -410,6 +423,7 @@ function tsWalk(
         bodyHash: bodyHash(measured.text),
         implHash: bodyHash((body ?? measured).text),
         hasDoc: tsHasDoc(measured),
+        docLines: tsDocLines(measured),
         exported: tsExported(measured),
         nested: current !== null,
         calls: [],
@@ -480,6 +494,7 @@ function pyWalk(root: Node, functions: Fn[], fileCalls: string[], imports: strin
         bodyHash: bodyHash(node.text),
         implHash: bodyHash((body ?? node).text),
         hasDoc: pyHasDoc(body),
+        docLines: pyDocLines(body),
         exported: !name.startsWith("_") && current === null,
         nested: current !== null,
         calls: [],

@@ -66,6 +66,7 @@ cis history parseInvoice                  # every change to one function, oldest
 cis flow serveStatic                      # how a function runs: branches, loops, early exits, calls
 cis view                                  # the codebase as a picture: map and flows, one local HTML page
 cis hunt                                  # where bugs are most likely, with the facts behind each target
+cis docs                                  # docs that may be stale: older than the code they describe
 cis entries --app api                     # where execution starts: routes, screens, handlers, CLIs, jobs
 cis flow "POST /checkout" --app api       # end to end from an entry point, 3 calls deep (--depth N)
 cis card                                  # what this branch (and uncommitted work) does, vs the default branch
@@ -115,6 +116,22 @@ if/else-if chains, switch and match cases, loops, try/catch/finally, early retur
 on each path, for TypeScript, JavaScript and Python. A function that returns a function (middleware, hooks)
 shows the returned function's flow. Conditions are shown as written; plain-language labels come from the
 AI layer (#37). End-to-end flows across functions, from an entry point, are next (#31, #32).
+
+### Docs that may be stale
+
+`cis docs` lists doc comments whose function changed after them, and Markdown lines that name a function
+(`` `pay()` ``) which changed after the line was written, or which no longer exists. All from blame, no model:
+
+```text
+  ~  createRouterFactory()'s doc comment last edited 2022-10-02; the code changed 2026-11-03 in febc6e1 "feat: opt-in `pathSeparator` for procedure paths i"
+     packages/server/src/unstable-core-do-not-import/router.ts:325
+```
+
+To avoid false alarms: a reference that could mean several functions isn't flagged; a method on some value
+(`c.stream()`) isn't attributed to a function of the same name; changelogs and migration guides are skipped
+(they're meant to name old code); and a function last touched by a sweeping commit (a formatter run over
+hundreds of files) isn't judged. The card lists stale docs of the functions a change edits under "fix before
+review", `cis show` names them, and `cis map` counts them. Checking what a flagged doc actually claims is #18.
 
 ### Where execution starts
 

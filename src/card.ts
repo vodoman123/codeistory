@@ -15,6 +15,7 @@ import * as gitlog from "./gitlog.ts";
 import { LinkIndex } from "./links.ts";
 import { loadWorkspace } from "./apps.ts";
 import { findings as findingsOf, type Finding } from "./infer.ts";
+import { describeStale, staleDocRows } from "./docs.ts";
 import { laneOf, laneReasons, lookRisk, type LaneResult } from "./lanes.ts";
 import * as owners from "./owners.ts";
 import { initParsers, isSourcePath, isTestPath } from "./parse.ts";
@@ -281,6 +282,12 @@ export function cardStep(state: CardState, range: CardRange): Card {
   for (const i of items) {
     for (const g of i.gapsOpened) fixBeforeReview.push({ id: i.id, name: i.name, problem: GAP_TEXT[g] });
     if (i.lostTests.length) fixBeforeReview.push({ id: i.id, name: i.name, problem: `lost tests: ${i.lostTests.join(", ")}` });
+    // A function this change edits, whose doc (comment or Markdown) wasn't updated after it (#17).
+    if (range.head === null && i.kind !== "removed") {
+      for (const s of staleDocRows(db, { fid: i.id })) {
+        fixBeforeReview.push({ id: i.id, name: i.name, problem: `doc may be stale: ${s.kind === "comment" ? "its doc comment" : `${s.docPath}:${s.docLine}`}` });
+      }
+    }
   }
   const count = (k: StepEvent["kind"]) => items.filter((i) => i.kind === k).length;
   // Findings live on the working tree's functions, so they're only meaningful for a working-tree card.

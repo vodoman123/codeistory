@@ -1,6 +1,7 @@
 /** Read-side queries and plain-text rendering. Every view has a --json twin for agents. */
 
 import type { DB } from "./store.ts";
+import { describeStale, staleDocRows } from "./docs.ts";
 import { current } from "./infer.ts";
 import { getMeta, UserError } from "./store.ts";
 
@@ -28,6 +29,7 @@ export interface FileRow {
   owners: string[];
   topAuthors: [string, number][];
   feature: string | null; // inferred (#37): the product feature this file belongs to
+  staleDocs: number; // doc comments in this file, or Markdown about its functions, older than the code (#17)
 }
 
 /**
@@ -166,6 +168,7 @@ export function fileRows(db: DB, prefix = "", app?: string): FileRow[] {
       owners: JSON.parse(f.owners),
       topAuthors: JSON.parse(f.top_authors),
       feature: current(db, "feature", f.path)?.text ?? null,
+      staleDocs: (db.prepare("SELECT COUNT(*) AS n FROM stale_docs WHERE fid LIKE ? || '::%'").get(f.path) as { n: number }).n,
     };
   });
   return rows.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
@@ -193,6 +196,8 @@ export function renderMap(rows: FileRow[], limit: number): string {
     "",
     `${rows.length} files · ${sum("functions")} functions · ${sum("untested")} public functions with no tests · ${sum("undocumented")} with no doc`,
   );
+  const stale = rows.reduce((s, r) => s + r.staleDocs, 0);
+  if (stale) out.push(`${stale} doc${stale === 1 ? "" : "s"} may be stale: the code changed after them (cis docs)`);
   if (!hasCov) out.push("No coverage report found. Pass --coverage <lcov.info|coverage.xml> to `cis index`.");
   return out.join("\n");
 }
@@ -245,6 +250,7 @@ export function functionDetail(db: DB, row: any) {
     history: historySummary(db, row.id),
     summary: current(db, "summary", row.id), // inferred (#37); null until a model has written one for this code
     feature: current(db, "feature", row.path)?.text ?? null,
+    staleDocs: staleDocRows(db, { fid: row.id }),
   };
 }
 
@@ -269,6 +275,7 @@ export function renderFunction(d: FunctionDetail): string {
   else if (!d.coverage.lines) row("coverage", "no executable lines in report");
   else row("coverage", `${Math.round((100 * d.coverage.hit) / d.coverage.lines)}% of ${d.coverage.lines} lines`);
   row("doc", d.hasDoc ? "yes" : "no");
+  for (const s of d.staleDocs) row("stale doc", describeStale(s));
   const h = d.history;
   if (!h) row("history", "no change map yet (run `cis index --history`)");
   else if (!h.tracked) row("history", "not in committed history yet (new or uncommitted)");

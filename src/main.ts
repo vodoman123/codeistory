@@ -38,6 +38,7 @@ Commands:
   status                           what the index holds
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
+  docs [path]                      docs that may be stale: doc comments and Markdown older than their code
   mcp                              run as an MCP server (Claude Code plugin; see plugin/)
   infer pending --kind summary|branch|feature|module [--app A] [--limit N]
                                    AI work to do, as JSON (the plugin's pending_inferences)
@@ -249,6 +250,13 @@ export async function main(argv: string[]): Promise<number> {
         return stored === items.length ? 0 : 1;
       }
       fail("usage: cis infer pending --kind summary|branch [--app A] | cis infer record <file.json|->", 2);
+    }
+    case "docs": {
+      const { staleDocRows, renderStaleDocs } = await import("./docs.ts");
+      const rows = staleDocRows(connect(repo), { prefix: rest[0] });
+      if (values.json) printJson(rows);
+      else print(renderStaleDocs(rows, limit ?? 30));
+      return 0;
     }
     case "hunt": {
       const { huntTargets, renderHunt } = await import("./hunt.ts");

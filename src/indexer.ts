@@ -12,6 +12,7 @@ import { join, relative } from "node:path";
 import * as coverage from "./coverage.ts";
 import * as gitlog from "./gitlog.ts";
 import { appOf, loadWorkspace, scopeDirs } from "./apps.ts";
+import { findStaleDocs, saveStaleDocs } from "./docs.ts";
 import { collectEntries } from "./entries.ts";
 import { LinkIndex } from "./links.ts";
 import * as owners from "./owners.ts";
@@ -315,6 +316,11 @@ export async function build(
   if (opts.history || opts.since !== undefined || hasMap) {
     stats.history = replay(repo, db, { since: opts.since, progress: say, scope: inScope, aliases: ws.aliases });
   }
+  // ---- docs that may be stale (#17): after the replay, which knows which functions were removed
+  const stale = await findStaleDocs(repo, db, facts, blames, links, allFiles.filter((p) => inScope(p)));
+  db.exec("BEGIN");
+  saveStaleDocs(db, stale);
+  db.exec("COMMIT");
   db.close();
   stats.seconds = Math.round((Date.now() - t0) / 10) / 100;
   return stats;

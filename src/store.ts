@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 export type DB = DatabaseSync;
 
-const SCHEMA_VERSION = "11"; // bump whenever parse output or the schema changes, to drop stale cache
+const SCHEMA_VERSION = "12"; // bump whenever parse output or the schema changes, to drop stale cache
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -63,6 +63,17 @@ CREATE TABLE IF NOT EXISTS branch_cov (
   arms TEXT,                   -- json [hits per outcome] from LCOV; NULL from Cobertura (counts only)
   covered INTEGER, total INTEGER,
   PRIMARY KEY (path, line)
+);
+
+-- Docs that may be stale (#17): a doc comment older than its function's body, or a Markdown line that names a
+-- function changed after it (or one that no longer exists).
+CREATE TABLE IF NOT EXISTS stale_docs (
+  doc_path TEXT, doc_line INTEGER,
+  kind TEXT,                   -- comment (the function's own doc) | markdown
+  fid TEXT,                    -- the function (NULL when removed)
+  name TEXT,
+  doc_time INTEGER, fn_time INTEGER, fn_sha TEXT, fn_subject TEXT,
+  removed INTEGER
 );
 
 -- Entry points per app (#31): where flows start.
@@ -130,7 +141,7 @@ export function connect(repo: string, create = false): DB {
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string } | undefined;
   if (row?.value !== SCHEMA_VERSION) {
     db.exec(
-      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; DELETE FROM entries; DELETE FROM line_cov; DELETE FROM branch_cov; " +
+      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; DELETE FROM entries; DELETE FROM line_cov; DELETE FROM branch_cov; DELETE FROM stale_docs; " +
         "DELETE FROM commits; DELETE FROM lineages; DELETE FROM fn_events; DELETE FROM meta;",
     );
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('schema', ?)").run(SCHEMA_VERSION);
