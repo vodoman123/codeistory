@@ -79,6 +79,9 @@ test("pull_request: one card comment, edited on the next push; careful lane labe
   assert.ok(gh.calls.some((c) => c.method === "POST" && c.path.endsWith("/issues/7/labels") && c.body.labels[0] === "lane:careful"));
   const review = gh.calls.find((c) => c.path.endsWith("/pulls/7/requested_reviewers"))!;
   assert.deepEqual(review.body, { reviewers: ["bob"], team_reviewers: ["payments"] }, "code owners of the changed files, not the author");
+  const check = gh.calls.find((c) => c.path.endsWith("/check-runs"))!;
+  assert.equal(check.body.name, "codeistory · careful lane");
+  assert.equal(check.body.conclusion, "neutral", "a lane informs review; it never blocks a merge");
   assert.match(readFileSync(summary, "utf8"), /Careful lane/);
   assert.match(readFileSync(out, "utf8"), /^lane=careful$/m);
 

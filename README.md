@@ -62,7 +62,9 @@ change map current (cached between runs). Copy [examples/codeistory.yml](example
 - uses: vodoman123/codeistory@main
 ```
 
-The workflow needs `pull-requests: write` and `issues: write`. No model runs in CI by default; AI review
+It also adds a check named after the lane (`codeistory · careful lane`, always neutral: a lane informs review
+and never blocks a merge by itself). The workflow needs `pull-requests: write` and `issues: write`, and
+`checks: write` for the lane check. No model runs in CI by default; AI review
 comes from the plugin or an API key.
 
 ## Use

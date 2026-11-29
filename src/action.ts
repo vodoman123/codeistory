@@ -114,6 +114,23 @@ export async function applyLane(g: GitHub, pr: number, card: Card, codeowners: o
   return { labeled: true, reviewers, teams };
 }
 
+/** A check named after the lane, so it shows in the PR's checks list and branch protection can see it. */
+export async function laneCheck(g: GitHub, headSha: string, card: Card, md: string, say: (m: string) => void): Promise<boolean> {
+  try {
+    await gh(g, "POST", `/repos/${g.repo}/check-runs`, {
+      name: `codeistory · ${card.lane.lane} lane`,
+      head_sha: headSha,
+      status: "completed",
+      conclusion: "neutral", // a lane informs review; it never blocks a merge by itself
+      output: { title: `${LANE_WORD[card.lane.lane]}${card.laneReasons.length ? `: ${card.laneReasons.join(", ")}` : ""}`, summary: md.slice(0, 65000) },
+    });
+    return true;
+  } catch (e) {
+    say(`no lane check (needs \`checks: write\`): ${e instanceof Error ? e.message.split("\n")[0] : e}`);
+    return false;
+  }
+}
+
 function output(name: string, value: string) {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
@@ -162,6 +179,7 @@ export async function runAction(repo: string, opts: { comment?: boolean; fetch?:
   const md = cardMarkdown(card);
   summary(md);
   output("lane", card.lane.lane);
+  if (g.token) await laneCheck(g, head, card, md, say);
   if (pr !== null && opts.comment !== false && g.token) {
     const id = await upsertComment(g, pr, md);
     say(`card comment ${id} updated on #${pr}`);
