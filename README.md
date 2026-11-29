@@ -48,6 +48,23 @@ with any model or script (an API-key path that calls the API directly is #36).
 The same MCP server (`cis mcp`) works with any MCP client, and gives coding agents the map before they edit:
 `show`, `history`, `card`, `entries`, `flow`, `map`, `apps`, `status`.
 
+## On every pull request
+
+The GitHub Action posts the card on each PR and edits the same comment on every push. In the careful lane it
+adds a `lane:careful` label and requests review from the CODEOWNERS of the changed files; the lane is also a
+step output (`steps.<id>.outputs.lane`) to branch on. On pushes to the default branch it keeps the index and
+change map current (cached between runs). Copy [examples/codeistory.yml](examples/codeistory.yml):
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- uses: vodoman123/codeistory@main
+```
+
+The workflow needs `pull-requests: write` and `issues: write`. No model runs in CI by default; AI review
+comes from the plugin or an API key.
+
 ## Use
 
 ```sh

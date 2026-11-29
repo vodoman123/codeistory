@@ -1,0 +1,23 @@
+# .github/workflows/codeistory.yml: the codeistory card on every pull request.
+name: codeistory
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+jobs:
+  card:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the card compares with the merge-base, and the change map reads history
+      - id: codeistory
+        uses: ./
+      # Branch on the lane, e.g. require a second approval for careful changes:
+      # - if: steps.codeistory.outputs.lane == 'careful'
+      #   run: echo "careful lane"

@@ -42,6 +42,7 @@ Commands:
   trend [path] [--every week|month] [--since <date>]
                                    open gaps over time per folder, from the change map
   mcp                              run as an MCP server (Claude Code plugin; see plugin/)
+  action [--no-comment]            in GitHub Actions: the card on the PR (see action.yml)
   infer pending --kind summary|branch|feature|module [--app A] [--limit N]
                                    AI work to do, as JSON (the plugin's pending_inferences)
   infer record <file.json|->       store inferences [{kind,target,text,citations,model}], citations checked
@@ -79,6 +80,7 @@ export async function main(argv: string[]): Promise<number> {
       since: { type: "string" },
       history: { type: "boolean", default: false },
       "no-open": { type: "boolean", default: false },
+      "no-comment": { type: "boolean", default: false },
       window: { type: "string" },
       app: { type: "string" },
       kind: { type: "string" },
@@ -292,6 +294,12 @@ export async function main(argv: string[]): Promise<number> {
         const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
         spawn(opener, [path], { stdio: "ignore", detached: true }).unref();
       }
+      return 0;
+    }
+    case "action": {
+      const { runAction } = await import("./action.ts");
+      const r = await runAction(repo, { comment: !values["no-comment"] });
+      print(r.lane ? `lane: ${r.lane}` : "index updated");
       return 0;
     }
     case "mcp": {

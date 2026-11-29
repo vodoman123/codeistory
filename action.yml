@@ -1,0 +1,39 @@
+name: codeistory
+description: The codeistory card on every pull request - review lane, where to look, what to fix before review - edited in place on each push.
+author: codeistory contributors
+branding:
+  icon: map
+  color: blue
+inputs:
+  token:
+    description: Token for commenting, labeling and requesting reviews. Needs pull-requests and issues write.
+    default: ${{ github.token }}
+  comment:
+    description: Post (and keep editing) the card as a PR comment. Set to "false" for the job summary only.
+    default: "true"
+  since:
+    description: On pushes to the default branch, how far back the change map reaches on its first build (e.g. "2 years ago"). Empty means all history.
+    default: ""
+outputs:
+  lane:
+    description: quick, normal or careful (empty on pushes)
+    value: ${{ steps.card.outputs.lane }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+    - name: Restore the index
+      uses: actions/cache@v4
+      with:
+        path: .codeistory
+        key: codeistory-${{ runner.os }}-${{ github.sha }}
+        restore-keys: codeistory-${{ runner.os }}-
+    - id: card
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.token }}
+        INPUT_SINCE: ${{ inputs.since }}
+      run: |
+        npx -y "github:${{ github.action_repository || 'vodoman123/codeistory' }}#${{ github.action_ref || 'main' }}" action ${{ inputs.comment == 'false' && '--no-comment' || '' }}
