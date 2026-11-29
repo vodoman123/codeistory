@@ -142,6 +142,9 @@ Work is tracked in [GitHub Issues](https://github.com/vodoman123/codeistory/issu
   are in; v0 passed. Next is lanes v1 (#24).
 - **Known limits** of the current index: issues labelled
   [`limitation`](https://github.com/vodoman123/codeistory/labels/limitation).
+- **Seeing the codebase:** issues labelled [`visualization`](https://github.com/vodoman123/codeistory/labels/visualization):
+  time series from the change map (#25), trends in `cis map` (#26), a local visual map, `cis view` (#27), and a
+  time slider to watch the codebase evolve (#28). No AI; all views over facts the index already has.
 - **Doc staleness (#17):** flags docs whose functions changed after them, with no AI. Can ship before the backtest.
 - **After stage 2 passes its backtest:** issues labelled [`later`](https://github.com/vodoman123/codeistory/labels/later):
   GitHub Action, MCP server, why records, interactive terminal view, editor extensions, incident learning.
