@@ -59,3 +59,40 @@ Show the top three with risk above zero, each with its two largest contributions
 - **Coverage**: unknown for past commits, so the backtest couldn't rebuild it.
 - **Model output** of any kind (docs/DESIGN.md, rule 2).
 - **Incident data**: P1 (#14). Learned weights from it replace these guesses later.
+
+---
+
+# Review lanes, version 1 (#24)
+
+Written down before any v1 scoring. Motivated by the v0 backtest ([BACKTEST.md](BACKTEST.md)): v0's careful
+lane mostly tracked big changes, and it told medium changes (4–9 functions) apart not at all. v1 builds the lane
+from the riskiest *functions* a change touches, so a small change to a fragile function can be careful and a
+broad mechanical change needn't be.
+
+**Per changed function** (added, changed or renamed code; not removed, not tests-only):
+
+```
+risk = 2 × min(past fixes, 3)
+     + 2 if public with no tests after the change, or it lost tests
+     + 1 if 5–19 callers in other files, 2 if 20 or more
+```
+
+**Lane** from four factors:
+
+| Factor | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| **Riskiest function** (highest risk) | 0–1 | 2–3 | 4–5 | ≥ 6 |
+| **Risky functions** (risk ≥ 4) | 0 | 1–2 | ≥ 3 | |
+| **Size** (source lines) | < 300 | ≥ 300 | | |
+| **Spread** (owner groups) | < 3 | ≥ 3 | | |
+
+0–1 **quick** · 2–3 **normal** · 4 or more **careful**. No code change is quick, as in v0. Where to look is
+unchanged from v0.
+
+**Process.** Tune only on hono, trpc and poetry; any change to the numbers above is recorded below, with why,
+before zod and pydantic are scored. Then v1 is frozen and scored once on the held-out repos. v0 stays the
+default until v1 beats it there on the 2× bar *and* shows a lane difference within the 4–9-function band.
+
+## v1 tuning notes
+
+(none yet)
