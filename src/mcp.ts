@@ -1,0 +1,171 @@
+/**
+ * `cis mcp`: codeistory as an MCP server (#35), for Claude Code (through the plugin) and other MCP clients.
+ *
+ * Read tools serve the map: what a coding agent should know before editing, and what a review should look
+ * at. Two tools carry the AI layer (#37): `pending_inferences` hands out work with its context, and
+ * `record_inference` stores the result after codeistory has checked its citations. codeistory makes no model
+ * calls and handles no credentials here: the user's own Claude Code session does the model work.
+ */
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { buildCard, resolveRange } from "./card.ts";
+import { e2eFlow, renderE2E, type FlowStart } from "./e2e.ts";
+import { decisionsOf, flowOf } from "./flow.ts";
+import { build } from "./indexer.ts";
+import { pending, record, PROMPTS } from "./infer.ts";
+import { initParsers } from "./parse.ts";
+import { connect } from "./store.ts";
+import * as views from "./views.ts";
+
+const VERSION = "0.0.1";
+const json = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }] });
+const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
+const err = (e: unknown) => ({ content: [{ type: "text" as const, text: `error: ${e instanceof Error ? e.message : String(e)}` }], isError: true });
+
+export async function serveMcp(repo: string): Promise<void> {
+  const server = new McpServer({ name: "codeistory", version: VERSION });
+  const db = () => connect(repo);
+  const guard = <A,>(f: (a: A) => Promise<any> | any) => async (a: A) => {
+    try {
+      return await f(a);
+    } catch (e) {
+      return err(e);
+    }
+  };
+
+  server.registerTool(
+    "status",
+    { title: "Index status", description: "What the codeistory index holds for this repo: files, functions, tests, coverage, change map." },
+    guard(async () => json(views.status(db()))),
+  );
+  server.registerTool(
+    "index",
+    {
+      title: "Refresh the index",
+      description: "Re-index the current code (fast: only changed files are redone). Pass history: true to build the change map.",
+      inputSchema: { history: z.boolean().optional(), since: z.string().optional() },
+    },
+    guard(async (a: { history?: boolean; since?: string }) => json(await build(repo, { history: a.history, since: a.since }))),
+  );
+  server.registerTool(
+    "apps",
+    { title: "Apps and packages", description: "Apps and packages in this repo (monorepos), with size and untested counts." },
+    guard(async () => json(views.appRows(db()))),
+  );
+  server.registerTool(
+    "map",
+    {
+      title: "Files ranked worst first",
+      description: "Source files ranked by gaps, past fixes and churn. Optionally under a path or in one app.",
+      inputSchema: { path: z.string().optional(), app: z.string().optional(), limit: z.number().int().optional() },
+    },
+    guard(async (a: { path?: string; app?: string; limit?: number }) => json(views.fileRows(db(), a.path ?? "", a.app).slice(0, a.limit ?? 30))),
+  );
+  server.registerTool(
+    "show",
+    {
+      title: "One function",
+      description: "Everything known about a function before you edit it: tests, coverage, history, callers, callees, gaps, owners, and its inferred summary if any.",
+      inputSchema: { function: z.string().describe("id (path::name), path:name, qualified or bare name") },
+    },
+    guard(async (a: { function: string }) => {
+      const d = db();
+      const m = views.findFunctions(d, a.function);
+      if (!m.length) return text(`no function matches '${a.function}'`);
+      if (m.length > 1) return json({ ambiguous: m.slice(0, 25).map((r) => r.id) });
+      return json(views.functionDetail(d, m[0]));
+    }),
+  );
+  server.registerTool(
+    "history",
+    { title: "A function's history", description: "Every change to one function from the change map, oldest first.", inputSchema: { function: z.string() } },
+    guard(async (a: { function: string }) => {
+      const d = db();
+      const m = views.findFunctions(d, a.function);
+      const id = m.length === 1 ? m[0].id : a.function;
+      return json({ id, events: views.historyEvents(d, id) });
+    }),
+  );
+  server.registerTool(
+    "card",
+    {
+      title: "What a change does",
+      description: "The PR card: review lane and why, where to look, fix before review, gaps closed, every changed function. Default: this branch + working tree vs the default branch; or a range like main..feature.",
+      inputSchema: { range: z.string().optional() },
+    },
+    guard(async (a: { range?: string }) => json(await buildCard(repo, resolveRange(repo, a.range)))),
+  );
+  server.registerTool(
+    "entries",
+    { title: "Entry points", description: "Where execution starts: routes, screens, handlers, CLIs, jobs, or a library's API.", inputSchema: { app: z.string().optional() } },
+    guard(async (a: { app?: string }) => json(views.entryRows(db(), a.app))),
+  );
+  server.registerTool(
+    "flow",
+    {
+      title: "How code runs",
+      description: "A function or an entry point as branching logic, with calls expanded to `depth`, boundaries (database, http, queue, sdk), and health marks (untested branches, changed lines, fix lines). Returns the text view.",
+      inputSchema: { start: z.string().describe("an entry label from `entries` (e.g. 'POST /checkout') or a function"), app: z.string().optional(), depth: z.number().int().optional() },
+    },
+    guard(async (a: { start: string; app?: string; depth?: number }) => {
+      const d = db();
+      const entry = views.entryRows(d, a.app).find((e) => e.label.toLowerCase() === a.start.toLowerCase());
+      let startAt: FlowStart | null = entry ? (entry as FlowStart) : null;
+      if (!startAt) {
+        const m = views.findFunctions(d, a.start);
+        if (m.length !== 1) return m.length ? json({ ambiguous: m.slice(0, 25).map((r) => r.id) }) : text(`no entry or function matches '${a.start}'`);
+        startAt = { app: a.app ?? "", kind: "function", label: `${m[0].name}()`, path: m[0].path, line: m[0].start, targetId: m[0].id, span: null, module: false };
+      }
+      const f = await e2eFlow(repo, d, startAt, a.depth ?? (entry ? 3 : 0));
+      return text(f ? renderE2E(f) : "no flow found");
+    }),
+  );
+
+  // ---- the AI layer: work out, verified results in
+  server.registerTool(
+    "pending_inferences",
+    {
+      title: "AI work to do",
+      description:
+        "Targets that still need an inference for their current code, most-used first: kind 'summary' (what a function does) or 'branch' (plain-language labels for its decisions). Each item has numbered code to cite and facts from the map. Write the result with record_inference.",
+      inputSchema: { kind: z.enum(["summary", "branch"]), app: z.string().optional(), limit: z.number().int().optional() },
+    },
+    guard(async (a: { kind: "summary" | "branch"; app?: string; limit?: number }) => {
+      await initParsers();
+      const d = db();
+      const decisions = (fid: string) => {
+        const r = d.prepare("SELECT path, name, start, end FROM functions WHERE id = ?").get(fid) as any;
+        if (!r) return [];
+        const f = flowOf(r.path, readFileSync(join(repo, r.path), "utf8"), r.name, r.start, r.end);
+        return f ? decisionsOf(f.steps) : [];
+      };
+      return json(pending(d, repo, a.kind, { app: a.app, limit: a.limit, decisions }));
+    }),
+  );
+  server.registerTool(
+    "record_inference",
+    {
+      title: "Store an inference",
+      description:
+        "Store what you inferred, with line citations. codeistory checks each citation (the file and lines exist, inside the target function, and any quote appears there) and rejects the record if one fails. For a branch label, target is '<function id>@<decision line>'. For a review finding, kind 'finding' with a confidence.",
+      inputSchema: {
+        kind: z.enum(["summary", "branch", "finding"]),
+        target: z.string(),
+        text: z.string(),
+        citations: z.array(z.object({ path: z.string(), start: z.number().int(), end: z.number().int(), quote: z.string().optional() })).min(1),
+        model: z.string().optional().describe("the model that wrote it, e.g. claude-opus-5-5"),
+        confidence: z.number().min(0).max(1).optional(),
+      },
+    },
+    guard(async (a: any) => {
+      const r = record(db(), repo, { ...a, promptVersion: PROMPTS[a.kind as "summary"].version });
+      return r.ok ? text(`stored (#${r.id})`) : { ...text(`rejected:\n- ${r.errors.join("\n- ")}`), isError: true };
+    }),
+  );
+
+  await server.connect(new StdioServerTransport());
+}

@@ -20,6 +20,34 @@ npm link           # optional: puts `cis` and `codeistory` on your PATH
 
 Without linking, run `node dist/cli.js …`, or `npm run cis -- …` to run the TypeScript source directly.
 
+## In Claude Code
+
+codeistory ships as a Claude Code plugin: an MCP server plus skills. The AI work (summaries, branch labels,
+reviews, bug hunts) runs in your own Claude Code session on your own plan. codeistory never handles a
+credential and never calls a model itself.
+
+```text
+/plugin install codeistory --marketplace vodoman123/codeistory
+```
+
+(or `/plugin marketplace add vodoman123/codeistory`, then `/plugin install codeistory@codeistory`). The MCP
+server starts with `npx`, which fetches and builds codeistory from GitHub the first time.
+
+| Skill | What it does |
+|---|---|
+| `/codeistory:index-ai [app]` | adds plain-language summaries and branch labels to the index, most-called functions first |
+| `/codeistory:review [range]` | reviews a branch from its card: lane, where to look, untested and new branches; findings cite lines |
+| `/codeistory:hunt [app]` | looks for bugs in the riskiest code and reports only what a failing test proves |
+
+Every claim a model makes is stored with line citations, and codeistory checks them itself (the lines exist,
+are inside the function, and contain any quoted text) before storing anything. A claim whose citation fails is
+rejected. Inferences are keyed by the code's content hash, so they're redone only when the code changes, and
+every view marks them as inferred. Without Claude Code, `cis infer pending` and `cis infer record` do the same
+with any model or script (an API-key path that calls the API directly is #36).
+
+The same MCP server (`cis mcp`) works with any MCP client, and gives coding agents the map before they edit:
+`show`, `history`, `card`, `entries`, `flow`, `map`, `apps`, `status`.
+
 ## Use
 
 ```sh

@@ -291,12 +291,14 @@ export interface RenderHooks {
   open(step: Step): boolean; // true when the step has something to show beneath it
   suffix(step: Step): string; // marks for calls inside a return, throw or condition, whose text is shown as written
   arm?(step: Step, which: number | "then" | "else"): string; // marks for one arm of a decision (#33)
+  cond?(step: Step): string; // an inferred plain-language label for a decision's condition (#37)
 }
 
 let hooks: RenderHooks | null = null;
 const callText = (s: Step, c: string) => (hooks ? hooks.label(s, c) : `${c}()`);
 const marks = (s: Step) => (hooks ? hooks.suffix(s) : "");
 const armMark = (s: Step, which: number | "then" | "else") => (hooks?.arm ? hooks.arm(s, which) : "");
+const condLabel = (s: Step) => (hooks?.cond ? hooks.cond(s) : "");
 const CALL_CAP = () => (hooks ? 8 : 4);
 
 /** Short inline form of a path's steps, for "→ a() → b() → return x" on one line. */
@@ -357,7 +359,7 @@ export function renderSteps(steps: Step[], prefix = ""): string[] {
       out.push(...renderSteps(s.body, child));
     } else if (s.k === "if") {
       const short = inline(s.then);
-      if (!s.else && short !== null) out.push(`${branch}${("if " + s.cond).padEnd(25)} → ${short}` + marks(s) + armMark(s, "then"));
+      if (!s.else && short !== null) out.push(`${branch}${("if " + s.cond).padEnd(25)} → ${short}` + condLabel(s) + marks(s) + armMark(s, "then"));
       else {
         // else-if chains read as one decision with several arms; each arm remembers which `if` it came from
         const arms: { label: string; body: Step[]; src: Step; side: "then" | "else" }[] = [{ label: `if ${s.cond}`, body: s.then, src: s, side: "then" }];
@@ -370,15 +372,15 @@ export function renderSteps(steps: Step[], prefix = ""): string[] {
         }
         if (e) arms.push({ label: "else", body: e, src: last, side: "else" });
         if (arms.length === 1) {
-          out.push(`${branch}if ${s.cond}` + marks(s) + armMark(s, "then"));
+          out.push(`${branch}if ${s.cond}` + condLabel(s) + marks(s) + armMark(s, "then"));
           out.push(...renderSteps(s.then, child));
         } else {
           out.push(`${branch}decide` + marks(s));
-          arms.forEach((a, j) => sub(a.label, a.body, j === arms.length - 1, (a.src !== s ? marks(a.src) : "") + armMark(a.src, a.side)));
+          arms.forEach((a, j) => sub(a.label, a.body, j === arms.length - 1, (a.side === "then" ? condLabel(a.src) : "") + (a.src !== s ? marks(a.src) : "") + armMark(a.src, a.side)));
         }
       }
     } else if (s.k === "switch") {
-      out.push(`${branch}switch ${s.subject}` + marks(s));
+      out.push(`${branch}switch ${s.subject}` + condLabel(s) + marks(s));
       s.cases.forEach((c, j) => sub(c.label === "default" ? "default" : `case ${c.label}`, c.body, j === s.cases.length - 1, armMark(s, j)));
     } else if (s.k === "loop") {
       const short = inline(s.body);
@@ -414,4 +416,19 @@ export function renderFlow(f: Flow): string {
   const lines = [`${head.padEnd(Math.max(head.length + 2, 40))}${where}`];
   lines.push(...(f.steps.length ? renderSteps(f.steps) : ["└─ (empty)"]));
   return lines.join("\n");
+}
+
+/** The decisions in a flow (if / else-if / switch), for branch labels (#37). */
+export function decisionsOf(steps: Step[]): { line: number; condition: string }[] {
+  const out: { line: number; condition: string }[] = [];
+  const walk = (ss: Step[]) => {
+    for (const s of ss) {
+      if (s.k === "if") out.push({ line: s.line, condition: s.cond });
+      if (s.k === "switch") out.push({ line: s.line, condition: `switch ${s.subject}` });
+      const bodies = s.k === "if" ? [s.then, s.else ?? []] : s.k === "switch" ? s.cases.map((c) => c.body) : s.k === "loop" || s.k === "returnsFn" ? [s.body] : s.k === "try" ? [s.body, s.catch?.body ?? [], s.finally ?? []] : [];
+      for (const b of bodies) walk(b);
+    }
+  };
+  walk(steps);
+  return out;
 }

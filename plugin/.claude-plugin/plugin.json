@@ -1,0 +1,36 @@
+{
+  "name": "codeistory",
+  "version": "0.0.1",
+  "description": "Code is story: a per-function map of your codebase (tests, coverage, history, flows) for review and for coding agents. AI work runs in your own Claude Code session.",
+  "author": {
+    "name": "codeistory contributors"
+  },
+  "homepage": "https://github.com/vodoman123/codeistory",
+  "repository": "https://github.com/vodoman123/codeistory",
+  "license": "Apache-2.0",
+  "keywords": [
+    "code-review",
+    "code-health",
+    "visualization",
+    "mcp"
+  ],
+  "mcpServers": {
+    "codeistory": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "github:vodoman123/codeistory",
+        "mcp",
+        "-C",
+        "${CLAUDE_PROJECT_DIR}"
+      ]
+    }
+  },
+  "network": {
+    "hosts": [
+      "github.com",
+      "codeload.github.com",
+      "registry.npmjs.org"
+    ]
+  }
+}

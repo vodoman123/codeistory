@@ -36,6 +36,10 @@ Commands:
   map [path] [--limit N] [--app A] files ranked worst first
   show <function|file> [--all]     everything known about one function
   status                           what the index holds
+  mcp                              run as an MCP server (Claude Code plugin; see plugin/)
+  infer pending --kind summary|branch [--app A] [--limit N]
+                                   AI work to do, as JSON (the plugin's pending_inferences)
+  infer record <file.json|->       store inferences [{kind,target,text,citations,model}], citations checked
 
 Every command takes --json. -C picks the repository (default: current directory).
 `;
@@ -71,6 +75,7 @@ export async function main(argv: string[]): Promise<number> {
       history: { type: "boolean", default: false },
       window: { type: "string" },
       app: { type: "string" },
+      kind: { type: "string" },
       depth: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -212,6 +217,40 @@ export async function main(argv: string[]): Promise<number> {
       if (values.json) printJson(rows);
       else print(views.renderEntries(rows, limit ?? 40));
       return 0;
+    }
+    case "infer": {
+      const { pending, record } = await import("./infer.ts");
+      const { decisionsOf } = await import("./flow.ts");
+      const db = connect(repo);
+      if (rest[0] === "pending") {
+        await initParsers();
+        const kind = (values.kind ?? "summary") as "summary" | "branch";
+        const decisions = (fid: string) => {
+          const r = db.prepare("SELECT path, name, start, end FROM functions WHERE id = ?").get(fid) as any;
+          const f = r ? flowOf(r.path, readFileSync(join(repo, r.path), "utf8"), r.name, r.start, r.end) : null;
+          return f ? decisionsOf(f.steps) : [];
+        };
+        printJson(pending(db, repo, kind, { app: values.app, limit, decisions }));
+        return 0;
+      }
+      if (rest[0] === "record") {
+        const src = !rest[1] || rest[1] === "-" ? readFileSync(0, "utf8") : readFileSync(resolve(rest[1]), "utf8");
+        const items = [JSON.parse(src)].flat();
+        let stored = 0;
+        for (const it of items) {
+          const r = record(db, repo, it);
+          if (r.ok) stored++;
+          else process.stderr.write(`rejected ${it.kind} ${it.target}:\n  - ${r.errors.join("\n  - ")}\n`);
+        }
+        print(`stored ${stored} of ${items.length}`);
+        return stored === items.length ? 0 : 1;
+      }
+      fail("usage: cis infer pending --kind summary|branch [--app A] | cis infer record <file.json|->", 2);
+    }
+    case "mcp": {
+      const { serveMcp } = await import("./mcp.ts");
+      await serveMcp(repo);
+      return await new Promise<number>(() => {}); // stdio server: runs until the client disconnects
     }
     case "apps": {
       const apps = views.appRows(connect(repo));

@@ -47,6 +47,15 @@ CREATE TABLE IF NOT EXISTS functions (
 );
 CREATE INDEX IF NOT EXISTS functions_path ON functions(path);
 
+-- The inferred layer (#37): what a model wrote, with verified citations. Separate from the facts, keyed by
+-- the target's content hash and the prompt version, so it's never stale and never mistaken for a fact.
+CREATE TABLE IF NOT EXISTS inferences (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT, target TEXT, content_hash TEXT, prompt_version TEXT, model TEXT,
+  text TEXT, citations TEXT, confidence REAL, created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS inferences_target ON inferences(kind, target);
+
 -- Coverage line by line and branch by branch (#33), for the health overlay on flows.
 CREATE TABLE IF NOT EXISTS line_cov (path TEXT, line INTEGER, hits INTEGER, PRIMARY KEY (path, line));
 CREATE TABLE IF NOT EXISTS branch_cov (

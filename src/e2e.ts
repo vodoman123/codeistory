@@ -21,6 +21,7 @@ import { appOf, loadWorkspace, type App } from "./apps.ts";
 import { flowOf, flowOfModule, renderWith, type Flow, type Step } from "./flow.ts";
 import * as gitlog from "./gitlog.ts";
 import { LinkIndex, moduleKey } from "./links.ts";
+import { branchLabels, current } from "./infer.ts";
 import { Overlay } from "./overlay.ts";
 import { initParsers, isSourcePath, type Binding, type FileFacts } from "./parse.ts";
 import type { DB } from "./store.ts";
@@ -55,6 +56,7 @@ export interface Expanded extends Flow {
   app: string;
   gaps: string[];
   tests: number;
+  summary?: string; // inferred (#37): what the function does, if a model has written it for this code
 }
 
 export interface E2E {
@@ -201,7 +203,11 @@ function expand(
   const flow = fn.module ? flowOfModule(fn.path, src, fn.name, fn.start, fn.end) : flowOf(fn.path, src, fn.name, fn.start, fn.end);
   if (!flow) return null;
   const row = fn.fid ? (ctx.fnRow.get(fn.fid) as { tests: string; gaps: string } | undefined) : undefined;
-  const out: Expanded = { ...flow, fid: fn.fid, app: appOf(ctx.apps, fn.path)?.name ?? "", gaps: row ? JSON.parse(row.gaps) : [], tests: row ? JSON.parse(row.tests).length : 0 };
+  const out: Expanded = {
+    ...flow, fid: fn.fid, app: appOf(ctx.apps, fn.path)?.name ?? "", gaps: row ? JSON.parse(row.gaps) : [], tests: row ? JSON.parse(row.tests).length : 0,
+    summary: fn.fid ? current(ctx.db, "summary", fn.fid)?.text : undefined,
+  };
+  const labels = fn.fid ? branchLabels(ctx.db, fn.fid) : new Map<number, string>();
   ctx.budget -= countLines(flow.steps) + 1;
   if (fn.fid) ctx.seen.add(fn.fid);
   const inner = new Set(ancestors);
@@ -237,6 +243,7 @@ function expand(
       }
       if (targets.length) (s as Step & { targets?: Target[] }).targets = targets;
       Object.defineProperty(s, "path", { value: fn.path, enumerable: false }); // for the health overlay
+      if ((s.k === "if" || s.k === "switch") && labels.has(s.line)) (s as Step & { label?: string }).label = labels.get(s.line); // inferred
       for (const b of bodiesOf(s)) visit(b);
     }
   };
@@ -313,6 +320,10 @@ function hooksFor(overlay?: Overlay): Parameters<typeof renderWith>[0] {
       const shown = targetsOf(s).filter((t) => t.state !== "expanded").map((t) => self.label(s, t.call));
       return (shown.length ? `   ${shown.join("  ")}` : "") + health;
     },
+    cond(s: Step) {
+      const label = (s as Step & { label?: string }).label;
+      return label ? `   “${label}”` : "";
+    },
     arm(s: Step, which: number | "then" | "else") {
       return overlay && pathOf(s) ? overlay.armMark(pathOf(s)!, s, which) : "";
     },
@@ -322,7 +333,7 @@ function hooksFor(overlay?: Overlay): Parameters<typeof renderWith>[0] {
       expanded.forEach((t, i) => {
         const last = i === expanded.length - 1;
         const f = t.flow!;
-        out.push(`${prefix}${last ? "└" : "├"}▾ ${f.name}()  ${health(f)}`);
+        out.push(`${prefix}${last ? "└" : "├"}▾ ${f.name}()  ${health(f)}${f.summary ? `  “${f.summary.length > 70 ? f.summary.slice(0, 69) + "…" : f.summary}”` : ""}`);
         out.push(...renderWith(self, f.steps, prefix + (last ? "   " : "│  ")));
       });
       return out;
@@ -339,6 +350,7 @@ export function renderE2E(e: E2E): string {
       ? `${e.root.name}()`
       : `${e.entry.label} → ${e.root.name === e.entry.label ? "inline handler" : `${e.root.name}()`}`;
   const lines = [`${head}   ${health(e.root)}`];
+  if (e.root.summary) lines.push(`“${e.root.summary}” (inferred)`);
   if (e.overlay) {
     const note = (f: Expanded) => {
       e.overlay!.noteDecisions(f.path, f.steps);

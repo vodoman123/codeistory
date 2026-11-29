@@ -1,0 +1,14 @@
+{
+  "name": "codeistory",
+  "description": "codeistory: a per-function map of your codebase, with flows, PR cards and an AI layer that runs in your own Claude Code session.",
+  "owner": {
+    "name": "codeistory contributors"
+  },
+  "plugins": [
+    {
+      "name": "codeistory",
+      "source": "./plugin",
+      "description": "Index, flows, PR cards and AI review for the current repo, through an MCP server."
+    }
+  ]
+}
