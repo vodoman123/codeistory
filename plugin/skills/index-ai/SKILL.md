@@ -43,6 +43,20 @@ Then, with whatever budget is left:
 3. Record each one separately: `kind: "branch"`, `target: "<item target>@<line>"`, the label as `text`, and a
    citation of that decision's line.
 
+## Features and modules
+
+When summaries are done (or the budget allows), group the app so the map reads by feature:
+
+1. `pending_inferences` with `kind: "feature"`: for each file, name its product feature in one to three
+   lowercase words, reusing names in `context.existing` when they fit. Record with `kind: "feature"`, the file
+   path as `target`, and a citation of a line that shows it.
+2. `pending_inferences` with `kind: "module"`: for each folder, two or three sentences on what it's for and how
+   its files fit, built from the file summaries and features in its context. Record with `kind: "module"`, the
+   folder path as `target`, citing a line in each file you mention.
+
+Each pending response includes an `estimate` (targets and approximate tokens). Before a large first pass, tell
+the user the estimate and ask whether to continue.
+
 ## Finish
 
 Say how many summaries and labels you stored, how many were rejected and why, and how many are still pending.

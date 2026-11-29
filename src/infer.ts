@@ -11,12 +11,13 @@
  * them as inferred (docs/DESIGN.md).
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DB } from "./store.ts";
 import { UserError } from "./store.ts";
 
-export type Kind = "summary" | "branch" | "finding";
+export type Kind = "summary" | "branch" | "finding" | "feature" | "module";
 
 /** Instructions per kind, versioned: changing the words makes a new version, so old inferences don't pass as new. */
 export const PROMPTS: Record<Kind, { version: string; instructions: string }> = {
@@ -32,6 +33,19 @@ export const PROMPTS: Record<Kind, { version: string; instructions: string }> = 
     instructions:
       "For each decision listed, write a short plain-language label for the condition (under 8 words), e.g. " +
       "`!verifySignature(req)` → \"signature is invalid\". Describe the condition, not the action. Cite the decision's line.",
+  },
+  feature: {
+    version: "feature-1",
+    instructions:
+      "Name the product feature this file belongs to, in one to three lowercase words a teammate would use " +
+      "(\"payments\", \"auth\", \"event sync\"). Reuse a name already given to other files in the app when it fits, " +
+      "listed in context.existing. Cite the lines that show it.",
+  },
+  module: {
+    version: "module-1",
+    instructions:
+      "Explain in two or three plain sentences what this folder is for and how its files fit together, for someone new " +
+      "to the codebase. Build it from the file summaries and features given; cite a line in each file you mention.",
   },
   finding: {
     version: "finding-1",
@@ -60,6 +74,39 @@ export interface RecordInput {
 
 const squash = (s: string) => s.replace(/\s+/g, "");
 
+/** What an inference is about, and the hash of the content it was made for. */
+interface Target {
+  hash: string;
+  name: string;
+  scope: "function" | "file" | "folder";
+  path?: string; // function and file targets
+  start?: number;
+  end?: number;
+  files?: string[]; // folder targets: the source files under it
+}
+
+/** A folder's content hash: its source files and their blobs, so editing any file retires the summary. */
+function folderFiles(db: DB, dir: string): { files: string[]; hash: string } {
+  const prefix = dir.replace(/\/+$/, "");
+  const rows = db
+    .prepare("SELECT f.path, c.blob FROM files f JOIN file_cache c USING (path) WHERE f.is_test = 0 AND (f.path LIKE ? || '/%') ORDER BY f.path")
+    .all(prefix) as { path: string; blob: string }[];
+  return { files: rows.map((r) => r.path), hash: createHash("sha1").update(rows.map((r) => `${r.path}:${r.blob}`).join("\n")).digest("hex").slice(0, 16) };
+}
+
+function targetOf(db: DB, kind: Kind, target: string): Target | null {
+  if (kind === "feature") {
+    const row = db.prepare("SELECT c.blob FROM file_cache c JOIN files f USING (path) WHERE c.path = ? AND f.is_test = 0").get(target) as { blob: string } | undefined;
+    return row ? { hash: row.blob.slice(0, 16), name: target, scope: "file", path: target } : null;
+  }
+  if (kind === "module") {
+    const { files, hash } = folderFiles(db, target);
+    return files.length ? { hash, name: target, scope: "folder", files } : null;
+  }
+  const fn = functionRow(db, target.replace(/@\d+$/, ""));
+  return fn ? { hash: fn.body_hash, name: `${fn.name}()`, scope: "function", path: fn.path, start: fn.start, end: fn.end } : null;
+}
+
 function functionRow(db: DB, fid: string) {
   return db.prepare("SELECT id, path, name, start, end, body_hash, signature, tests, callees, gaps FROM functions WHERE id = ?").get(fid) as
     | { id: string; path: string; name: string; start: number; end: number; body_hash: string; signature: string; tests: string; callees: string; gaps: string }
@@ -76,9 +123,9 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
   const errors: string[] = [];
   const kind = input.kind;
   if (!PROMPTS[kind]) return { ok: false, errors: [`unknown kind '${kind}'`] };
-  const [fid, lineStr] = kind === "branch" ? [input.target.replace(/@\d+$/, ""), /@(\d+)$/.exec(input.target)?.[1]] : [input.target, undefined];
-  const fn = functionRow(db, fid);
-  if (!fn) return { ok: false, errors: [`no function '${fid}' in the index (re-run \`cis index\`?)`] };
+  const lineStr = kind === "branch" ? /@(\d+)$/.exec(input.target)?.[1] : undefined;
+  const t = targetOf(db, kind, input.target);
+  if (!t) return { ok: false, errors: [`no ${kind === "feature" ? "source file" : kind === "module" ? "folder with source files" : "function"} '${input.target}' in the index (re-run \`cis index\`?)`] };
   if (kind === "branch" && !lineStr) errors.push("a branch label's target is '<function id>@<line>'");
   if (!input.text.trim()) errors.push("text is empty");
   if (!input.citations?.length) errors.push("at least one citation is required");
@@ -94,9 +141,11 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
       errors.push(`citation ${c.path}:${c.start}-${c.end}: outside the file (1-${lines.length})`);
       continue;
     }
-    if (kind !== "finding" && (c.path !== fn.path || c.start < fn.start || c.end > fn.end)) {
-      errors.push(`citation ${c.path}:${c.start}-${c.end}: outside ${fn.name}() (${fn.path}:${fn.start}-${fn.end})`);
+    if (t.scope === "function" && kind !== "finding" && (c.path !== t.path || c.start < t.start! || c.end > t.end!)) {
+      errors.push(`citation ${c.path}:${c.start}-${c.end}: outside ${t.name} (${t.path}:${t.start}-${t.end})`);
     }
+    if (t.scope === "file" && c.path !== t.path) errors.push(`citation ${c.path}: a feature's citations are in ${t.path}`);
+    if (t.scope === "folder" && !t.files!.includes(c.path)) errors.push(`citation ${c.path}: not a source file under ${t.name}`);
     if (c.quote && !squash(lines.slice(c.start - 1, c.end).join("\n")).includes(squash(c.quote))) {
       errors.push(`citation ${c.path}:${c.start}-${c.end}: the quoted text isn't in those lines`);
     }
@@ -106,21 +155,20 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
   }
   if (errors.length) return { ok: false, errors };
   const version = input.promptVersion ?? PROMPTS[kind].version;
-  db.prepare("DELETE FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? AND prompt_version = ?").run(kind, input.target, fn.body_hash, version);
+  db.prepare("DELETE FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? AND prompt_version = ?").run(kind, input.target, t.hash, version);
   const res = db
     .prepare("INSERT INTO inferences (kind, target, content_hash, prompt_version, model, text, citations, confidence, created_at) VALUES (?,?,?,?,?,?,?,?,?)")
-    .run(kind, input.target, fn.body_hash, version, input.model ?? "unknown", input.text.trim(), JSON.stringify(input.citations), input.confidence ?? null, Math.floor(Date.now() / 1000));
+    .run(kind, input.target, t.hash, version, input.model ?? "unknown", input.text.trim(), JSON.stringify(input.citations), input.confidence ?? null, Math.floor(Date.now() / 1000));
   return { ok: true, id: Number(res.lastInsertRowid) };
 }
 
 /** The current inference of a kind for a target: only if it was made for the code as it is now. */
 export function current(db: DB, kind: Kind, target: string): { text: string; model: string; citations: Citation[] } | null {
-  const fid = target.replace(/@\d+$/, "");
-  const fn = functionRow(db, fid);
-  if (!fn) return null;
+  const t = targetOf(db, kind, target);
+  if (!t) return null;
   const row = db
     .prepare("SELECT text, model, citations FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? ORDER BY created_at DESC, id DESC LIMIT 1")
-    .get(kind, target, fn.body_hash) as { text: string; model: string; citations: string } | undefined;
+    .get(kind, target, t.hash) as { text: string; model: string; citations: string } | undefined;
   return row ? { text: row.text, model: row.model, citations: JSON.parse(row.citations) } : null;
 }
 
@@ -145,8 +193,9 @@ export interface PendingItem {
 }
 
 /** Work a model should do next: targets with no inference for their current content, most-used first. */
-export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; limit?: number; decisions?: (fid: string) => { line: number; condition: string }[] } = {}): { instructions: string; promptVersion: string; items: PendingItem[]; remaining: number } {
+export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; limit?: number; decisions?: (fid: string) => { line: number; condition: string }[] } = {}): { instructions: string; promptVersion: string; items: PendingItem[]; remaining: number; estimate: { targets: number; tokensApprox: number } } {
   if (kind === "finding") throw new UserError("findings come from a review (`/codeistory:review`), not from pending work");
+  if (kind === "feature" || kind === "module") return pendingFiles(db, repo, kind, opts);
   const limit = opts.limit ?? 20;
   let rows = db
     .prepare(
@@ -195,5 +244,76 @@ export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; 
       decisions,
     });
   }
-  return { instructions: PROMPTS[kind].instructions, promptVersion: PROMPTS[kind].version, items, remaining };
+  return { instructions: PROMPTS[kind].instructions, promptVersion: PROMPTS[kind].version, items, remaining, estimate: estimate(items, remaining) };
+}
+
+/** A rough cost before a first pass: about 4 characters a token, plus a short answer per item. */
+function estimate(items: PendingItem[], remaining: number) {
+  const per = items.length ? items.reduce((s, i) => s + i.code.length / 4 + JSON.stringify(i.context).length / 4 + 150, 0) / items.length : 0;
+  const total = items.length + remaining;
+  return { targets: total, tokensApprox: Math.round(per * total) };
+}
+
+function appDir(db: DB, app?: string): string | null {
+  if (!app) return null;
+  const row = db.prepare("SELECT dir FROM apps WHERE name = ?").get(app) as { dir: string } | undefined;
+  if (!row) throw new UserError(`no app named '${app}'`);
+  return row.dir;
+}
+
+/** Features (per file) and module summaries (per folder), with the function summaries already written as context. */
+function pendingFiles(db: DB, repo: string, kind: "feature" | "module", opts: { app?: string; limit?: number }) {
+  const limit = opts.limit ?? 20;
+  const dir = appDir(db, opts.app);
+  const inApp = (p: string) => dir === null || dir === "" || p === dir || p.startsWith(dir + "/");
+  const files = (db.prepare("SELECT path FROM files WHERE is_test = 0 ORDER BY path").all() as { path: string }[]).map((r) => r.path).filter(inApp);
+  const summaries = (path: string) =>
+    (db.prepare("SELECT id, name, start FROM functions WHERE path = ? ORDER BY start").all(path) as { id: string; name: string; start: number }[]).map((f) => ({
+      function: f.name,
+      line: f.start,
+      summary: current(db, "summary", f.id)?.text ?? null,
+    }));
+  const items: PendingItem[] = [];
+  let remaining = 0;
+  if (kind === "feature") {
+    const existing = [...new Set((db.prepare("SELECT text FROM inferences WHERE kind = 'feature'").all() as { text: string }[]).map((r) => r.text))].sort();
+    for (const path of files) {
+      if (current(db, "feature", path)) continue;
+      if (items.length >= limit) {
+        remaining++;
+        continue;
+      }
+      const lines = readLines(repo, path) ?? [];
+      const head = lines.slice(0, 60).map((l, i) => `${String(i + 1).padStart(5)}  ${l}`).join("\n");
+      items.push({ kind, target: path, path, lines: [1, lines.length], code: head, context: { functions: summaries(path), existing } });
+    }
+  } else {
+    const folders = new Map<string, number>();
+    for (const p of files) {
+      const parts = p.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        const d = parts.slice(0, i).join("/");
+        folders.set(d, (folders.get(d) ?? 0) + 1);
+      }
+    }
+    for (const [d, n] of [...folders].sort((a, b) => b[1] - a[1])) {
+      if (n < 2 || current(db, "module", d)) continue;
+      if (items.length >= limit) {
+        remaining++;
+        continue;
+      }
+      const under = files.filter((p) => p.startsWith(d + "/"));
+      items.push({
+        kind,
+        target: d,
+        path: d,
+        lines: [1, 1],
+        code: "",
+        context: {
+          files: under.slice(0, 40).map((p) => ({ path: p, feature: current(db, "feature", p)?.text ?? null, functions: summaries(p).slice(0, 8) })),
+        },
+      });
+    }
+  }
+  return { instructions: PROMPTS[kind].instructions, promptVersion: PROMPTS[kind].version, items, remaining, estimate: estimate(items, remaining) };
 }

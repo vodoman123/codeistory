@@ -37,7 +37,7 @@ Commands:
   show <function|file> [--all]     everything known about one function
   status                           what the index holds
   mcp                              run as an MCP server (Claude Code plugin; see plugin/)
-  infer pending --kind summary|branch [--app A] [--limit N]
+  infer pending --kind summary|branch|feature|module [--app A] [--limit N]
                                    AI work to do, as JSON (the plugin's pending_inferences)
   infer record <file.json|->       store inferences [{kind,target,text,citations,model}], citations checked
 
@@ -224,7 +224,7 @@ export async function main(argv: string[]): Promise<number> {
       const db = connect(repo);
       if (rest[0] === "pending") {
         await initParsers();
-        const kind = (values.kind ?? "summary") as "summary" | "branch";
+        const kind = (values.kind ?? "summary") as "summary" | "branch" | "feature" | "module";
         const decisions = (fid: string) => {
           const r = db.prepare("SELECT path, name, start, end FROM functions WHERE id = ?").get(fid) as any;
           const f = r ? flowOf(r.path, readFileSync(join(repo, r.path), "utf8"), r.name, r.start, r.end) : null;

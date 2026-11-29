@@ -27,6 +27,7 @@ export interface FileRow {
   lastCommit: string;
   owners: string[];
   topAuthors: [string, number][];
+  feature: string | null; // inferred (#37): the product feature this file belongs to
 }
 
 /**
@@ -164,6 +165,7 @@ export function fileRows(db: DB, prefix = "", app?: string): FileRow[] {
       lastCommit: date(f.last_commit_time),
       owners: JSON.parse(f.owners),
       topAuthors: JSON.parse(f.top_authors),
+      feature: current(db, "feature", f.path)?.text ?? null,
     };
   });
   return rows.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
@@ -242,6 +244,7 @@ export function functionDetail(db: DB, row: any) {
     gaps: JSON.parse(row.gaps) as string[],
     history: historySummary(db, row.id),
     summary: current(db, "summary", row.id), // inferred (#37); null until a model has written one for this code
+    feature: current(db, "feature", row.path)?.text ?? null,
   };
 }
 
@@ -256,6 +259,7 @@ export function renderFunction(d: FunctionDetail): string {
   const out = [
     `${d.path} :: ${d.name}`,
     ...(d.summary ? [`  “${d.summary.text}” (inferred, ${d.summary.model})`] : []),
+    ...(d.feature ? [`  feature: ${d.feature} (inferred)`] : []),
     "  " + [d.kind, d.exported ? "exported" : "internal", `lines ${d.start}–${d.end}`].join(" · "),
   ];
   const row = (label: string, value: string) => out.push(`  ${label.padEnd(10)} ${value}`);
