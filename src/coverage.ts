@@ -1,0 +1,89 @@
+/**
+ * Read line coverage from LCOV and Cobertura reports.
+ *
+ * Result: path → (line → hits). Only lines the report lists as executable appear, so a
+ * missing line means "not executable", not "missed".
+ */
+
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, join, relative } from "node:path";
+
+export type Coverage = Map<string, Map<number, number>>;
+
+export const DEFAULT_REPORTS = [
+  "coverage/lcov.info",
+  "lcov.info",
+  "coverage.xml",
+  "coverage/cobertura-coverage.xml",
+  "cobertura.xml",
+];
+
+export const findReports = (repo: string) => DEFAULT_REPORTS.map((p) => join(repo, p)).filter((p) => existsSync(p));
+
+function relativize(path: string, repo: string, known: Set<string>): string | null {
+  path = path.replaceAll("\\", "/");
+  if (isAbsolute(path)) path = relative(repo, path);
+  while (path.startsWith("./")) path = path.slice(2);
+  if (known.has(path)) return path;
+  // Reports often hold paths relative to a sub-package; match on suffix.
+  for (const k of known) if (k.endsWith("/" + path) || path.endsWith("/" + k)) return k;
+  return null;
+}
+
+function add(result: Coverage, path: string, line: number, hits: number) {
+  let lines = result.get(path);
+  if (!lines) result.set(path, (lines = new Map()));
+  lines.set(line, (lines.get(line) ?? 0) + hits);
+}
+
+export function readLcov(text: string, repo: string, known: Set<string>): Coverage {
+  const result: Coverage = new Map();
+  let current: string | null = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("SF:")) {
+      current = relativize(line.slice(3), repo, known);
+      if (current && !result.has(current)) result.set(current, new Map());
+    } else if (line.startsWith("DA:") && current) {
+      const [n, hits] = line.slice(3).split(",");
+      const ln = Number.parseInt(n, 10);
+      const h = Math.trunc(Number(hits));
+      if (Number.isFinite(ln) && Number.isFinite(h)) add(result, current, ln, h);
+    } else if (line === "end_of_record") {
+      current = null;
+    }
+  }
+  return result;
+}
+
+const attr = (tag: string, name: string) => new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1];
+
+/** Cobertura is regular enough that a tag scan beats pulling in an XML parser. */
+export function readCobertura(xml: string, repo: string, known: Set<string>): Coverage {
+  const result: Coverage = new Map();
+  const sources = [...xml.matchAll(/<source>([^<]*)<\/source>/g)].map((m) => m[1].trim());
+  const classRe = /<class\b[^>]*>([\s\S]*?)<\/class>/g;
+  for (const m of xml.matchAll(classRe)) {
+    const open = m[0].slice(0, m[0].indexOf(">") + 1);
+    const filename = attr(open, "filename") ?? "";
+    let rel: string | null = null;
+    for (const src of sources.length ? sources : [""]) {
+      rel = relativize(src ? join(src, filename) : filename, repo, known);
+      if (rel) break;
+    }
+    rel ??= relativize(filename, repo, known);
+    if (!rel) continue;
+    if (!result.has(rel)) result.set(rel, new Map());
+    for (const l of m[1].matchAll(/<line\b[^>]*>/g)) {
+      const n = Number(attr(l[0], "number"));
+      const h = Number(attr(l[0], "hits") ?? "0");
+      if (Number.isFinite(n) && Number.isFinite(h)) add(result, rel, n, h);
+    }
+  }
+  return result;
+}
+
+export function readReport(report: string, repo: string, known: Set<string>): Coverage {
+  const text = readFileSync(report, "utf8");
+  return text.trimStart().startsWith("<") ? readCobertura(text, repo, known) : readLcov(text, repo, known);
+}

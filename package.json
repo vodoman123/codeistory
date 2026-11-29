@@ -1,0 +1,44 @@
+{
+  "name": "codeistory",
+  "version": "0.0.1",
+  "description": "Code is story: a per-function map of tests, docs, coverage and history, kept current per change.",
+  "type": "module",
+  "bin": {
+    "codeistory": "dist/cli.js",
+    "cis": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
+    "cis": "node --disable-warning=ExperimentalWarning src/cli.ts"
+  },
+  "dependencies": {
+    "tree-sitter-python": "^0.25.0",
+    "tree-sitter-typescript": "^0.23.2",
+    "web-tree-sitter": "^0.27.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vodoman123/codeistory.git"
+  },
+  "keywords": [
+    "code-review",
+    "code-health",
+    "tree-sitter",
+    "coverage",
+    "git",
+    "cli"
+  ]
+}

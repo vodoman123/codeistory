@@ -1,0 +1,193 @@
+/** Read-side queries and plain-text rendering. Every view has a --json twin for agents. */
+
+import type { DB } from "./store.ts";
+import { getMeta } from "./store.ts";
+
+const GAP_WEIGHT: Record<string, number> = { "no-tests": 2, "low-coverage": 2, "no-doc": 1 };
+const GAP_LABEL: Record<string, string> = { "no-tests": "no tests", "low-coverage": "low coverage", "no-doc": "no doc" };
+
+const date = (ts: number | null | undefined) => (ts ? new Date(ts * 1000).toISOString().slice(0, 10) : "—");
+
+function age(ts: number): string {
+  const days = Math.floor((Date.now() / 1000 - ts) / 86400);
+  return days < 60 ? `${days}d` : `${Math.floor(days / 30)}mo`;
+}
+
+export interface FileRow {
+  path: string;
+  score: number;
+  functions: number;
+  untested: number;
+  undocumented: number;
+  lowCoverage: number;
+  coverage: number | null;
+  commits: number;
+  fixCommits: number;
+  lastCommit: string;
+  owners: string[];
+  topAuthors: [string, number][];
+}
+
+/**
+ * Source files ranked worst first.
+ *
+ * Score (v0, guessed weights; the replay backtest is what will set them): weighted gaps across the
+ * file's functions + 1.5 per fix commit (max 5) + 0.2 per commit (max 20).
+ */
+export function fileRows(db: DB, prefix = ""): FileRow[] {
+  const files = db.prepare("SELECT * FROM files WHERE is_test = 0 AND path LIKE ? || '%'").all(prefix) as any[];
+  const agg = new Map(files.map((f) => [f.path, { functions: 0, untested: 0, undocumented: 0, lowCoverage: 0, gapScore: 0 }]));
+  for (const r of db.prepare("SELECT path, gaps FROM functions WHERE path LIKE ? || '%'").all(prefix) as any[]) {
+    const a = agg.get(r.path);
+    if (!a) continue;
+    const gaps: string[] = JSON.parse(r.gaps);
+    a.functions++;
+    a.untested += +gaps.includes("no-tests");
+    a.undocumented += +gaps.includes("no-doc");
+    a.lowCoverage += +gaps.includes("low-coverage");
+    a.gapScore += gaps.reduce((s, g) => s + GAP_WEIGHT[g], 0);
+  }
+  const rows = files.map((f): FileRow => {
+    const a = agg.get(f.path)!;
+    const score = a.gapScore + 1.5 * Math.min(f.fix_commits, 5) + 0.2 * Math.min(f.commits, 20);
+    return {
+      path: f.path,
+      score: Math.round(score * 10) / 10,
+      functions: a.functions,
+      untested: a.untested,
+      undocumented: a.undocumented,
+      lowCoverage: a.lowCoverage,
+      coverage: f.cov_lines ? Math.round((100 * f.cov_hit) / f.cov_lines) : null,
+      commits: f.commits,
+      fixCommits: f.fix_commits,
+      lastCommit: date(f.last_commit_time),
+      owners: JSON.parse(f.owners),
+      topAuthors: JSON.parse(f.top_authors),
+    };
+  });
+  return rows.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+}
+
+export function renderMap(rows: FileRow[], limit: number): string {
+  if (!rows.length) return "No source files match.";
+  const hasCov = rows.some((r) => r.coverage !== null);
+  const shown = rows.slice(0, limit);
+  const width = Math.min(Math.max(...shown.map((r) => r.path.length)), 60);
+  let head = `${"file".padEnd(width)}  ${"score".padStart(5)}  ${"fns".padStart(4)}  ${"untested".padStart(8)}  ${"no doc".padStart(6)}`;
+  if (hasCov) head += `  ${"cov".padStart(4)}`;
+  head += `  ${"commits".padStart(7)}  ${"fixes".padStart(5)}  last change`;
+  const out = [head, "─".repeat(head.length)];
+  for (const r of shown) {
+    const path = r.path.length <= width ? r.path : "…" + r.path.slice(-(width - 1));
+    let line = `${path.padEnd(width)}  ${String(r.score).padStart(5)}  ${String(r.functions).padStart(4)}  ${String(r.untested).padStart(8)}  ${String(r.undocumented).padStart(6)}`;
+    if (hasCov) line += `  ${(r.coverage !== null ? `${r.coverage}%` : "—").padStart(4)}`;
+    line += `  ${String(r.commits).padStart(7)}  ${String(r.fixCommits).padStart(5)}  ${r.lastCommit}`;
+    out.push(line);
+  }
+  if (rows.length > limit) out.push(`… ${rows.length - limit} more files (--limit to show more)`);
+  const sum = (k: "functions" | "untested" | "undocumented") => rows.reduce((s, r) => s + r[k], 0);
+  out.push(
+    "",
+    `${rows.length} files · ${sum("functions")} functions · ${sum("untested")} public functions with no tests · ${sum("undocumented")} with no doc`,
+  );
+  if (!hasCov) out.push("No coverage report found. Pass --coverage <lcov.info|coverage.xml> to `cis index`.");
+  return out.join("\n");
+}
+
+/** Match an exact id, a file path, path:name, qualified name, bare name, then a substring. */
+export function findFunctions(db: DB, query: string): any[] {
+  const q = query.replace("::", ":");
+  const tries: [string, string][] = [
+    ["SELECT * FROM functions WHERE id = ?", query],
+    ["SELECT * FROM functions WHERE path = ?", query],
+    ["SELECT * FROM functions WHERE path || ':' || name = ?", q],
+    ["SELECT * FROM functions WHERE name = ?", query],
+    ["SELECT * FROM functions WHERE short = ?", query],
+    ["SELECT * FROM functions WHERE name LIKE '%' || ? || '%'", query],
+  ];
+  for (const [sql, arg] of tries) {
+    const rows = db.prepare(sql + " ORDER BY path, start").all(arg);
+    if (rows.length) return rows;
+  }
+  return [];
+}
+
+export function functionDetail(db: DB, row: any) {
+  const callers = (db.prepare("SELECT id, callees FROM functions WHERE callees LIKE ?").all(`%"${row.id}"%`) as any[])
+    .filter((r) => JSON.parse(r.callees).includes(row.id))
+    .map((r) => r.id as string);
+  const file = db.prepare("SELECT owners FROM files WHERE path = ?").get(row.path) as any;
+  return {
+    id: row.id as string,
+    path: row.path as string,
+    name: row.name as string,
+    kind: row.kind as string,
+    start: row.start as number,
+    end: row.end as number,
+    signature: row.signature as string,
+    exported: !!row.exported,
+    hasDoc: !!row.has_doc,
+    tests: JSON.parse(row.tests) as string[],
+    coverage: row.cov_lines === null ? null : { lines: row.cov_lines as number, hit: row.cov_hit as number },
+    commits: row.commits as number,
+    fixCommits: row.fix_commits as number,
+    lastChanged: date(row.last_changed),
+    firstSeen: date(row.first_seen),
+    uncommittedLines: row.uncommitted_lines as number,
+    topAuthors: JSON.parse(row.top_authors) as [string, number][],
+    owners: file ? (JSON.parse(file.owners) as string[]) : [],
+    callees: JSON.parse(row.callees) as string[],
+    callers,
+    gaps: JSON.parse(row.gaps) as string[],
+  };
+}
+
+export type FunctionDetail = ReturnType<typeof functionDetail>;
+
+function shortList(ids: string[]): string {
+  const names = ids.slice(0, 8).map((c) => c.split("::")[1]);
+  return names.length ? names.join(", ") + (ids.length > 8 ? " …" : "") : "—";
+}
+
+export function renderFunction(d: FunctionDetail): string {
+  const out = [
+    `${d.path} :: ${d.name}`,
+    "  " + [d.kind, d.exported ? "exported" : "internal", `lines ${d.start}–${d.end}`].join(" · "),
+  ];
+  const row = (label: string, value: string) => out.push(`  ${label.padEnd(10)} ${value}`);
+  row("signature", d.signature || "—");
+  row("tests", d.tests.length ? d.tests.join(", ") : "none found");
+  if (!d.coverage) row("coverage", "no report");
+  else if (!d.coverage.lines) row("coverage", "no executable lines in report");
+  else row("coverage", `${Math.round((100 * d.coverage.hit) / d.coverage.lines)}% of ${d.coverage.lines} lines`);
+  row("doc", d.hasDoc ? "yes" : "no");
+  let hist = `${d.commits} commit${d.commits === 1 ? "" : "s"}`;
+  if (d.fixCommits) hist += ` (${d.fixCommits} look like fixes)`;
+  hist += ` · last changed ${d.lastChanged} · first seen ${d.firstSeen}`;
+  if (d.uncommittedLines) hist += ` · ${d.uncommittedLines} uncommitted lines`;
+  row("history", hist);
+  row("authors", d.topAuthors.map(([a, n]) => `${a} (${n} lines)`).join(", ") || "—");
+  row("owners", d.owners.join(", ") || "— (no CODEOWNERS rule)");
+  row("calls", shortList(d.callees));
+  row("called by", shortList(d.callers));
+  row("gaps", d.gaps.map((g) => GAP_LABEL[g]).join(", ") || "none");
+  return out.join("\n");
+}
+
+export function status(db: DB) {
+  const meta = getMeta(db);
+  const one = (sql: string) => Object.values(db.prepare(sql).get() as object)[0] as number;
+  const at = meta.indexed_at ? Number(meta.indexed_at) : null;
+  return {
+    repo: meta.repo ?? null,
+    head: meta.head ?? null,
+    indexed: at ? `${date(at)} (${age(at)} ago)` : null,
+    sourceFiles: one("SELECT COUNT(*) FROM files WHERE is_test = 0"),
+    testFiles: one("SELECT COUNT(*) FROM files WHERE is_test = 1"),
+    functions: one("SELECT COUNT(*) FROM functions"),
+    functionsWithTests: one("SELECT COUNT(*) FROM functions WHERE tests != '[]'"),
+    functionsWithGaps: one("SELECT COUNT(*) FROM functions WHERE gaps != '[]'"),
+    coverageReports: JSON.parse(meta.coverage_reports ?? "[]") as string[],
+    codeowners: meta.codeowners === "yes",
+  };
+}
