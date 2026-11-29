@@ -278,3 +278,9 @@ test("apps: workspaces, subpath exports mapped from dist to src, scope with depe
   assert.equal(appOf(ws.apps, "scripts/build.ts")!.name, "root");
   assert.equal(appOf(ws.apps, "packages/core/src/http/index.ts")!.name, "@acme/core");
 });
+
+test("fix detection: bugs count, cosmetic fixes don't (#6)", async () => {
+  const { isFix } = await import("../src/gitlog.ts");
+  for (const s of ["fix: off by one in pagination", "fix(router): match trailing slash", "Fixes crash on empty input", "revert: bad cache key", "hotfix for login"]) assert.ok(isFix(s), s);
+  for (const s of ["fix typo in README", "fix(docs): broken link", "Fix lint errors", "fix formatting", "chore(deps): bump", "fix some typos", "feat: add retries"]) assert.ok(!isFix(s), s);
+});

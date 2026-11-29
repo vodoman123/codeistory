@@ -9,7 +9,10 @@ const MAX_BUFFER = 1 << 30;
 const FIX_MSG =
   /^(fix|hotfix|bugfix|revert)(\(.+?\))?!?:|\b(fix(e[sd])?|bug(fix)?|hotfix|revert(ed)?|regression|crash(es|ed)?|broken)\b/i;
 
-export const isFix = (subject: string) => FIX_MSG.test(subject);
+// "fix typo", "fix lint", fix(docs): cosmetic fixes, not bugs in the code (#6)
+const COSMETIC = /^(fix|chore|style)\((docs?|readme|typos?|lint|format(ting)?|ci|deps?|style)\)!?:|\bfix(e[sd])?\s+(a\s+|the\s+|some\s+)?(typos?|spelling|lint(ing)?|formatting|whitespace|indentation|comments?|docs?|documentation|readme|links?|ci|build|tests?\s+names?)\b/i;
+
+export const isFix = (subject: string) => FIX_MSG.test(subject) && !COSMETIC.test(subject);
 
 export interface Commit {
   sha: string;
