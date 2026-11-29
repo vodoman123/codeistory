@@ -32,8 +32,36 @@ cis map app/                              # only under a path
 cis show parseInvoice                     # one function: tests, coverage, history, callers, gaps
 cis show lib/billing.ts                   # every function in a file
 cis history parseInvoice                  # every change to one function, oldest first
+cis card                                  # what this branch (and uncommitted work) does, vs the default branch
+cis card main..feature                    # or any range; A...B compares from the merge-base
 cis status
 ```
+
+### The card
+
+`cis card` shows what a change does to the codebase: functions added, changed, renamed and removed, and the
+gaps each change opened or closed. With no range it compares your branch and working tree with where the
+branch left the default branch, so it's useful before you push.
+
+```text
+feature + working tree vs main (3f2a1c9)
+2 files · 3 functions: 1 added, 2 changed
+
+Changed
+  + src/retry.ts  retry()   new · no tests
+  ~ src/pay.ts    pay()     changed · lost tests
+  ~ src/pay.ts    refund()  changed · 1 test file · 1 past fix
+
+Fix before review
+  ✗ retry() has no tests
+  ✗ pay() lost tests: src/pay.test.ts
+  … 1 more (--all)
+```
+
+It keeps to about ten lines with at most three items per list; `--all` shows everything and `--json` gives
+the full card to agents and CI. "Past fixes" come from the change map when there is one. Changes are worked
+out by the same step the replay uses, so a rename on the card means the same as a rename in history. Review
+lanes and "where to look" come next (#3).
 
 ### How it reads code
 

@@ -13,8 +13,10 @@
  * commits hold it, and a re-run continues from the last replayed commit instead of starting over.
  */
 
+import { createHash } from "node:crypto";
 import * as gitlog from "./gitlog.ts";
 import { LinkIndex } from "./links.ts";
+import { applyStep, gapsOf, snapOf as snapAt, sourceIds, type FileChange, type Snap } from "./step.ts";
 import { isSourcePath, isTestPath, langFor, parseFile, type FileFacts } from "./parse.ts";
 import { getMeta, setMeta, type DB } from "./store.ts";
 
@@ -30,44 +32,10 @@ export interface ReplayStats {
   seconds: number;
 }
 
-interface Snap {
-  lid: number;
-  fid: string;
-  kind: string;
-  signature: string;
-  bodyHash: string;
-  implHash: string;
-  lines: number;
-  hasDoc: boolean;
-  exported: boolean;
-  nested: boolean;
-  tests: string[];
-}
-
 type Stored = Omit<FileFacts, "path" | "isTest">;
 
-export function gapsOf(s: Pick<Snap, "exported" | "nested" | "tests" | "hasDoc" | "kind">): string[] {
-  const isPublic = s.exported && !s.nested;
-  const gaps: string[] = [];
-  if (isPublic && !s.tests.length) gaps.push("no-tests");
-  if (isPublic && !s.hasDoc && s.kind !== "component") gaps.push("no-doc");
-  return gaps;
-}
-
-function diff(a: Snap, b: Snap): string[] {
-  const out: string[] = [];
-  if (a.bodyHash !== b.bodyHash) out.push("body");
-  if (a.signature !== b.signature) out.push("signature");
-  if (a.hasDoc !== b.hasDoc) out.push(b.hasDoc ? "doc-added" : "doc-removed");
-  if (a.exported !== b.exported) out.push(b.exported ? "exported" : "unexported");
-  const before = new Set(a.tests);
-  const after = new Set(b.tests);
-  if (b.tests.some((t) => !before.has(t))) out.push("tests-added");
-  if (a.tests.some((t) => !after.has(t))) out.push("tests-lost");
-  return out;
-}
-
-class FactsCache {
+/** Parse results by blob, in memory and in the database, so a file version is parsed once. */
+export class FactsCache {
   private mem = new Map<string, Stored>();
   parsed = 0;
   private get: ReturnType<DB["prepare"]>;
@@ -114,6 +82,27 @@ class FactsCache {
     }
   }
 
+  /** Parse content that isn't in git yet (the working tree) and cache it under its blob hash. */
+  loadContent(path: string, data: Buffer): string {
+    const blob = createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
+    const key = this.key(path, blob);
+    if (this.mem.has(key)) return blob;
+    const row = this.get.get(key) as { facts: string } | undefined;
+    if (row) {
+      this.mem.set(key, JSON.parse(row.facts));
+      return blob;
+    }
+    let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [] };
+    if (data.length <= MAX_BLOB_BYTES) {
+      const ff = parseFile(path, data.toString("utf8"));
+      if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports };
+      this.parsed++;
+    }
+    this.mem.set(key, stored);
+    this.put.run(key, JSON.stringify(stored));
+    return blob;
+  }
+
   facts(path: string, blob: string): FileFacts {
     const stored = this.mem.get(this.key(path, blob));
     if (!stored) throw new Error(`facts for ${path}@${blob} were not loaded`);
@@ -121,7 +110,7 @@ class FactsCache {
   }
 }
 
-const wantedChange = (path: string | undefined, mode: string) => !!path && isSourcePath(path) && gitlog.isFileMode(mode);
+export const wantedChange = (path: string | undefined, mode: string) => !!path && isSourcePath(path) && gitlog.isFileMode(mode);
 
 export function replay(
   repo: string,
@@ -150,7 +139,9 @@ function replayInner(
   const stats: ReplayStats = { commits: 0, events: 0, parsed: 0, resumed: false, since: sinceLabel, seconds: 0 };
   const done = () => ({ ...stats, seconds: Math.round((Date.now() - t0) / 10) / 100 });
 
-  const head = gitlog.head(repo);
+  // Follow the default branch, not whatever is checked out: a feature branch's commits aren't history yet.
+  const ref = gitlog.mainRef(repo) ?? "HEAD";
+  const head = gitlog.revParse(repo, ref);
   if (!head) return done();
   let resumeFrom: string | null = null;
   if (meta.replay_since === sinceLabel && meta.replay_head) {
@@ -170,14 +161,7 @@ function replayInner(
   const endLineage = db.prepare("UPDATE lineages SET alive = 0 WHERE lid = ?");
   const insEvent = db.prepare("INSERT OR REPLACE INTO fn_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
 
-  const snapOf = (fid: string, lid: number): Snap => {
-    const { fn } = links.entry(fid)!;
-    return {
-      lid, fid, kind: fn.kind, signature: fn.signature, bodyHash: fn.bodyHash, implHash: fn.implHash,
-      lines: fn.end - fn.start + 1, hasDoc: fn.hasDoc, exported: fn.exported, nested: fn.nested,
-      tests: links.testedBy(fid),
-    };
-  };
+  const snapOf = (fid: string, lid: number): Snap => snapAt(links, fid, lid);
   const event = (s: Snap, changes: string[], renamedFrom: string | null = null) => {
     insEvent.run(
       s.lid, idx, s.fid, JSON.stringify(changes), renamedFrom, s.kind, s.signature, s.bodyHash, s.implHash, s.lines,
@@ -191,7 +175,7 @@ function replayInner(
     for (const [p, [blob]] of tree) links.set(p, cache.facts(p, blob));
     links.flush();
   };
-  const allIds = () => [...links.paths()].flatMap((p) => (links.facts(p)!.isTest ? [] : links.idsOf(p)));
+  const allIds = () => sourceIds(links);
 
   db.exec("BEGIN");
   let log: gitlog.LoggedCommit[];
@@ -246,83 +230,37 @@ function replayInner(
 
   for (const c of log!) {
     idx++;
-    const affected = new Set<string>();
-    const before = new Map<string, string[]>();
-    const touch = (p: string) => {
-      if (!before.has(p)) before.set(p, links.facts(p) && !links.facts(p)!.isTest ? links.idsOf(p) : []);
-      affected.add(p);
-    };
+    const changes: FileChange[] = [];
     for (const ch of c.changes) {
-      if (ch.status === "R" && ch.from && isSourcePath(ch.from)) {
-        touch(ch.from);
-        links.set(ch.from, null);
+      const from = ch.status === "R" && ch.from && isSourcePath(ch.from) ? ch.from : undefined;
+      if (!isSourcePath(ch.path)) {
+        if (from) changes.push({ path: from, facts: null }); // renamed to something we don't index
+        continue;
       }
-      if (!isSourcePath(ch.path)) continue;
-      touch(ch.path);
-      if (ch.status === "D" || !gitlog.isFileMode(ch.mode)) links.set(ch.path, null);
-      else links.set(ch.path, cache.facts(ch.path, ch.blob));
+      const gone = ch.status === "D" || !gitlog.isFileMode(ch.mode);
+      changes.push({ path: ch.path, from, facts: gone ? null : cache.facts(ch.path, ch.blob) });
     }
-    const testsChanged = links.flush();
-
-    const oldIds = new Set([...before.values()].flat());
-    const newIds = new Set(
-      [...affected].flatMap((p) => (links.facts(p) && !links.facts(p)!.isTest ? links.idsOf(p) : [])),
-    );
-    const removed = [...oldIds].filter((id) => !newIds.has(id));
-    const added = [...newIds].filter((id) => !oldIds.has(id));
-
-    // A function removed and one added with the same body, in the same commit, is a rename or move.
-    const byImpl = (ids: string[], impl: (id: string) => string) => {
-      const m = new Map<string, string[]>();
-      for (const id of ids) m.set(impl(id), [...(m.get(impl(id)) ?? []), id]);
-      return m;
-    };
-    const goneByImpl = byImpl(removed, (id) => snaps.get(id)!.implHash);
-    const newByImpl = byImpl(added, (id) => links.entry(id)!.fn.implHash);
-    const paired = new Set<string>();
-    for (const [impl, gone] of goneByImpl) {
-      const fresh = newByImpl.get(impl);
-      if (gone.length !== 1 || fresh?.length !== 1) continue;
-      const [from, to] = [gone[0], fresh[0]];
-      const old = snaps.get(from)!;
-      const s = snapOf(to, old.lid);
-      const changes = ["renamed", ...diff(old, s).filter((x) => x !== "body" && x !== "signature")];
-      event(s, changes, from);
-      moveLineage.run(to, old.lid);
-      snaps.delete(from);
-      snaps.set(to, s);
-      paired.add(from).add(to);
+    const { events, files } = applyStep(links, snaps, changes, () => nextLid++);
+    for (const e of events) {
+      if (e.kind === "added") {
+        insLineage.run(e.after.lid, e.after.fid);
+        event(e.after, e.changes);
+      } else if (e.kind === "removed") {
+        event(e.before, e.changes);
+        endLineage.run(e.before.lid);
+      } else if (e.kind === "renamed") {
+        event(e.after, e.changes, e.before.fid);
+        moveLineage.run(e.after.fid, e.after.lid);
+      } else {
+        event(e.after, e.changes);
+      }
     }
-    for (const id of removed) {
-      if (paired.has(id)) continue;
-      const s = snaps.get(id)!;
-      event(s, ["removed"]);
-      endLineage.run(s.lid);
-      snaps.delete(id);
-    }
-    for (const id of added) {
-      if (paired.has(id)) continue;
-      const s = snapOf(id, nextLid++);
-      insLineage.run(s.lid, id);
-      snaps.set(id, s);
-      event(s, ["added"]);
-    }
-    const kept = new Set([...newIds].filter((id) => oldIds.has(id)));
-    for (const id of testsChanged) if (snaps.has(id) && !paired.has(id) && !added.includes(id)) kept.add(id);
-    for (const id of kept) {
-      const old = snaps.get(id)!;
-      const s = snapOf(id, old.lid);
-      const changes = diff(old, s);
-      if (!changes.length) continue;
-      event(s, changes);
-      snaps.set(id, s);
-    }
-    insCommit.run(idx, c.sha, c.time, c.author, c.subject, gitlog.isFix(c.subject) ? 1 : 0, c.parents.length > 1 ? 1 : 0, affected.size);
+    insCommit.run(idx, c.sha, c.time, c.author, c.subject, gitlog.isFix(c.subject) ? 1 : 0, c.parents.length > 1 ? 1 : 0, files);
     stats.commits++;
   }
 
   stats.parsed = cache.parsed;
-  setMeta(db, { replay_head: head, replay_since: sinceLabel });
+  setMeta(db, { replay_head: head, replay_since: sinceLabel, replay_ref: ref });
   db.exec("COMMIT");
   return done();
 }

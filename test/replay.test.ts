@@ -184,6 +184,6 @@ test("index is current code only until the change map is asked for, then keeps i
   assert.ok(next.history!.resumed, "a plain index keeps an existing change map current");
   assert.equal(next.history!.commits, 1);
   db = connect(r);
-  assert.match(views.status(db).changeMap, /^3 commits \(all history/);
+  assert.match(views.status(db).changeMap, /^3 commits on main \(all history/);
   db.close();
 });

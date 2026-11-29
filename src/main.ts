@@ -3,6 +3,7 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import * as gitlog from "./gitlog.ts";
+import { buildCard, renderCard, resolveRange } from "./card.ts";
 import { build } from "./indexer.ts";
 import { connect, NoIndexError } from "./store.ts";
 import * as views from "./views.ts";
@@ -17,6 +18,8 @@ Commands:
         [--since <date>]           build the change map from this date only (implies --history)
                                    Once a change map exists, plain \`index\` keeps it current cheaply.
   history <function>               every change to one function, oldest first
+  card [A..B | A...B] [--all]      what a change does: functions changed, gaps opened and closed
+                                   (default: this branch and working tree vs the default branch)
   map [path] [--limit N]           files ranked worst first
   show <function|file> [--all]     everything known about one function
   status                           what the index holds
@@ -116,6 +119,12 @@ export async function main(argv: string[]): Promise<number> {
       const details = matches.map((m) => views.functionDetail(db, m));
       if (values.json) printJson(all ? details : details[0]);
       else print(details.map(views.renderFunction).join("\n\n"));
+      return 0;
+    }
+    case "card": {
+      const card = await buildCard(repo, resolveRange(repo, rest[0]));
+      if (values.json) printJson(card);
+      else print(renderCard(card, values.all));
       return 0;
     }
     case "history": {

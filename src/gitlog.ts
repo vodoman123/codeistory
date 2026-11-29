@@ -134,6 +134,21 @@ function unquote(p: string): string {
   return Buffer.from(bytes).toString("utf8");
 }
 
+/** Parse `--raw` diff lines (":100644 100644 <old> <new> M\tpath"). A new blob of all zeros means "in the working tree". */
+function parseRaw(lines: string[]): Change[] {
+  const changes: Change[] = [];
+  for (const line of lines) {
+    if (!line.startsWith(":")) continue;
+    const tab = line.indexOf("\t");
+    const [, mode, , blob, status] = line.slice(1, tab).split(" ");
+    const paths = line.slice(tab + 1).split("\t").map(unquote);
+    const s = status[0];
+    if (s === "R" || s === "C") changes.push({ status: s, from: paths[0], path: paths[1], blob, mode });
+    else changes.push({ status: s, path: paths[0], blob, mode });
+  }
+  return changes;
+}
+
 /**
  * Commits on the first-parent chain (oldest first), each with its diff against its first parent.
  * On a branch that merges PRs, each entry is one PR's whole change.
@@ -151,16 +166,7 @@ export function firstParentLog(repo: string, range: string[], since?: string): L
     if (!chunk.trim()) continue;
     const [header, ...lines] = chunk.split("\n");
     const [sha, parents, author, at, ...rest] = header.split("\x1f");
-    const changes: Change[] = [];
-    for (const line of lines) {
-      if (!line.startsWith(":")) continue;
-      const tab = line.indexOf("\t");
-      const [, mode, , blob, status] = line.slice(1, tab).split(" ");
-      const paths = line.slice(tab + 1).split("\t").map(unquote);
-      const s = status[0];
-      if (s === "R" || s === "C") changes.push({ status: s, from: paths[0], path: paths[1], blob, mode });
-      else changes.push({ status: s, path: paths[0], blob, mode });
-    }
+    const changes = parseRaw(lines);
     commits.push({ sha, parents: parents ? parents.split(" ") : [], author, time: Number(at), subject: rest.join("\x1f"), changes });
   }
   return commits;
@@ -218,4 +224,45 @@ export function isAncestor(repo: string, a: string, b: string): boolean {
 export function commitInfo(repo: string, sha: string): Commit {
   const [s, author, at, ...rest] = git(repo, ["log", "-1", "--format=%H%x1f%an%x1f%at%x1f%s", sha]).trim().split("\x1f");
   return { sha: s, author, time: Number(at), subject: rest.join("\x1f") };
+}
+
+/** Files changed from `base` to `head`, or to the working tree (tracked files only) when `head` is null. */
+export function diffRaw(repo: string, base: string, head: string | null): Change[] {
+  const args = ["-c", "core.quotePath=false", "diff", "--raw", "--no-abbrev", "-M", base];
+  if (head) args.push(head);
+  return parseRaw(git(repo, args).split("\n"));
+}
+
+export function untrackedFiles(repo: string): string[] {
+  return git(repo, ["ls-files", "-z", "--others", "--exclude-standard"]).split("\0").filter(Boolean);
+}
+
+export const revParse = (repo: string, rev: string): string | null =>
+  git(repo, ["rev-parse", "--verify", "-q", `${rev}^{commit}`], false).trim() || null;
+
+export const mergeBase = (repo: string, a: string, b: string): string | null =>
+  git(repo, ["merge-base", a, b], false).trim() || null;
+
+export const currentBranch = (repo: string): string | null => {
+  const b = git(repo, ["rev-parse", "--abbrev-ref", "HEAD"], false).trim();
+  return b && b !== "HEAD" ? b : null;
+};
+
+/**
+ * The ref the change map follows and branches are compared with: the local copy of the default branch if
+ * there is one (it may hold commits not pushed yet), else origin's, else null (use HEAD).
+ */
+export function mainRef(repo: string): string | null {
+  const def = defaultBranch(repo);
+  if (!def) return null;
+  const local = def.replace(/^origin\//, "");
+  return revParse(repo, local) ? local : def;
+}
+
+/** The branch PRs merge into: origin's HEAD if known, else a local main or master. */
+export function defaultBranch(repo: string): string | null {
+  const remote = git(repo, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"], false).trim();
+  if (remote) return remote;
+  for (const b of ["main", "master"]) if (revParse(repo, b)) return b;
+  return null;
 }

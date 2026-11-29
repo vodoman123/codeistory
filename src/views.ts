@@ -189,7 +189,7 @@ function changeMap(db: DB, meta: Record<string, string>): string {
   const c = db.prepare("SELECT COUNT(*) AS n, MIN(time) AS lo FROM commits WHERE idx > 0").get() as { n: number; lo: number };
   const e = db.prepare("SELECT COUNT(*) AS n FROM fn_events").get() as { n: number };
   const scope = meta.replay_since === "all" ? "all history" : `since ${meta.replay_since}`;
-  return `${c.n} commits (${scope}, first ${date(c.lo)}) · ${e.n} function events`;
+  return `${c.n} commits on ${meta.replay_ref ?? "HEAD"} (${scope}, first ${date(c.lo)}) · ${e.n} function events`;
 }
 
 export function status(db: DB) {

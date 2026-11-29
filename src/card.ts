@@ -1,0 +1,267 @@
+/**
+ * `cis card`: what a change does to the codebase.
+ *
+ * Compares a base (by default, where the current branch left the default branch) with a head (by default,
+ * the working tree, so the card is useful before you push), runs the same step the replay uses, and reports
+ * functions added, changed, renamed and removed, with the gaps each change opened or closed.
+ *
+ * The card follows an information budget: about ten lines, at most three items per list, exceptions only.
+ * Everything else is one flag (--all) or --json away. Review lanes and "where to look" come in #3.
+ */
+
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import * as gitlog from "./gitlog.ts";
+import { LinkIndex } from "./links.ts";
+import { initParsers, isSourcePath } from "./parse.ts";
+import { FactsCache, wantedChange } from "./replay.ts";
+import { applyStep, gapsOf, snapOf, sourceIds, type FileChange, type Snap, type StepEvent } from "./step.ts";
+import { connect, type DB } from "./store.ts";
+
+const GAP_TEXT: Record<string, string> = { "no-tests": "no tests", "no-doc": "no doc" };
+
+export interface CardItem {
+  id: string;
+  path: string;
+  name: string;
+  kind: StepEvent["kind"];
+  changes: string[];
+  renamedFrom?: string;
+  lines: number;
+  public: boolean; // exported and not nested: only public functions have gaps
+  tests: string[];
+  lostTests: string[];
+  gapsOpened: string[];
+  gapsClosed: string[];
+  gaps: string[]; // after the change ([] for removed)
+  pastFixes: number | null; // commits that looked like fixes and changed this function before; null if unknown
+}
+
+export interface Card {
+  base: { ref: string; sha: string };
+  head: { ref: string; sha: string | null }; // sha null = working tree
+  files: number; // source files changed
+  counts: { added: number; changed: number; renamed: number; removed: number };
+  items: CardItem[]; // functions whose code changed, most notable first
+  fixBeforeReview: { id: string; name: string; problem: string }[];
+  closed: { id: string; name: string; what: string }[];
+}
+
+export interface CardRange {
+  base: string;
+  head: string | null;
+  baseRef: string;
+  headRef: string;
+}
+
+/** Work out what to compare. "A..B" and "A...B" (merge-base) as in git; nothing = branch vs default branch. */
+export function resolveRange(repo: string, spec?: string): CardRange {
+  if (spec) {
+    const three = spec.includes("...");
+    const [a, b] = spec.split(three ? "..." : "..");
+    const headRef = b || "HEAD";
+    const head = gitlog.revParse(repo, headRef);
+    const baseSha = gitlog.revParse(repo, a || "HEAD");
+    if (!head || !baseSha) throw new Error(`can't resolve '${spec}'`);
+    const base = three ? gitlog.mergeBase(repo, baseSha, head) : baseSha;
+    if (!base) throw new Error(`no merge-base for '${spec}'`);
+    return { base, head, baseRef: a || "HEAD", headRef };
+  }
+  const head = gitlog.head(repo);
+  if (!head) throw new Error("the repository has no commits yet");
+  const def = gitlog.mainRef(repo);
+  const branch = gitlog.currentBranch(repo) ?? "HEAD";
+  // On the default branch itself (or with none), the card covers uncommitted work only.
+  const onDefault = !def || branch === def || branch === def.replace(/^origin\//, "");
+  const base = onDefault ? head : (gitlog.mergeBase(repo, head, def!) ?? head);
+  return { base, head: null, baseRef: onDefault ? branch : def!, headRef: `${branch} + working tree` };
+}
+
+function pastFixes(db: DB, fid: string): number | null {
+  const hasMap = db.prepare("SELECT 1 FROM meta WHERE key = 'replay_head'").get();
+  if (hasMap) {
+    const lin = db.prepare("SELECT lid FROM lineages WHERE fid = ? ORDER BY alive DESC LIMIT 1").get(fid) as
+      | { lid: number }
+      | undefined;
+    if (!lin) return 0;
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM fn_events e JOIN commits c USING (idx)
+         WHERE e.lid = ? AND c.is_fix = 1 AND (e.changes LIKE '%"body"%' OR e.changes LIKE '%"signature"%')`,
+      )
+      .get(lin.lid) as { n: number };
+    return row.n;
+  }
+  const row = db.prepare("SELECT fix_commits FROM functions WHERE id = ?").get(fid) as { fix_commits: number } | undefined;
+  return row ? row.fix_commits : null; // blame-based, from `cis index`
+}
+
+/** Most notable first: gaps opened, then lost tests, then past fixes, then size. v0 order until lanes (#3). */
+function notability(i: CardItem): number {
+  return i.gapsOpened.length * 3 + (i.lostTests.length ? 3 : 0) + Math.min(i.pastFixes ?? 0, 5) + (i.kind === "added" ? 1 : 0);
+}
+
+export async function buildCard(repo: string, range: CardRange): Promise<Card> {
+  await initParsers();
+  const db = connect(repo, true);
+  const cache = new FactsCache(repo, db);
+
+  // The base, as the replay would see it.
+  const links = new LinkIndex();
+  const tree = [...gitlog.lsTree(repo, range.base)].filter(([p, [, mode]]) => wantedChange(p, mode));
+  cache.load(tree.map(([p, [blob]]) => [p, blob]));
+  for (const [p, [blob]] of tree) links.set(p, cache.facts(p, blob));
+  links.flush();
+  let lid = 0;
+  const snaps = new Map<string, Snap>(sourceIds(links).map((id) => [id, snapOf(links, id, ++lid)]));
+
+  // What changed, with facts for each new file version (from git, or from disk for the working tree).
+  const raw = gitlog.diffRaw(repo, range.base, range.head);
+  if (range.head === null) {
+    for (const p of gitlog.untrackedFiles(repo)) raw.push({ status: "A", path: p, blob: "0".repeat(40), mode: "100644" });
+  }
+  const fromGit = raw.filter((c) => c.status !== "D" && !/^0+$/.test(c.blob) && wantedChange(c.path, c.mode));
+  cache.load(fromGit.map((c) => [c.path, c.blob]));
+  const changes: FileChange[] = [];
+  for (const c of raw) {
+    const from = c.status === "R" && c.from && isSourcePath(c.from) ? c.from : undefined;
+    if (!isSourcePath(c.path)) {
+      if (from) changes.push({ path: from, facts: null });
+      continue;
+    }
+    let facts = null;
+    if (c.status !== "D" && gitlog.isFileMode(c.mode)) {
+      let blob = c.blob;
+      if (/^0+$/.test(blob)) {
+        const full = join(repo, c.path);
+        if (!existsSync(full) || !statSync(full).isFile()) continue;
+        blob = cache.loadContent(c.path, readFileSync(full));
+      }
+      facts = cache.facts(c.path, blob);
+    }
+    changes.push({ path: c.path, from, facts });
+  }
+
+  const { events, files } = applyStep(links, snaps, changes, () => ++lid);
+  const items: CardItem[] = [];
+  const closed: Card["closed"] = [];
+  for (const e of events) {
+    const before = e.kind === "added" ? null : e.before;
+    const after = e.kind === "removed" ? null : e.after;
+    const now = (after ?? before)!;
+    const name = now.fid.split("::")[1].replace(/@\d+$/, "");
+    const gapsBefore = before ? gapsOf(before) : [];
+    const gapsAfter = after ? gapsOf(after) : [];
+    const lostTests = before && after ? before.tests.filter((t) => !after.tests.includes(t)) : [];
+    const opened = after ? gapsAfter.filter((g) => !gapsBefore.includes(g)) : [];
+    const closedGaps = after && before ? gapsBefore.filter((g) => !gapsAfter.includes(g)) : [];
+    for (const g of closedGaps) closed.push({ id: now.fid, name, what: g === "no-tests" ? "gained tests" : "gained a doc" });
+    // Functions whose own code didn't change (only their tests did) aren't "changed" items.
+    const codeChanged = e.kind !== "changed" || e.changes.some((c) => !c.startsWith("tests-"));
+    if (!codeChanged && !lostTests.length) continue;
+    items.push({
+      id: now.fid,
+      path: now.fid.split("::")[0],
+      name,
+      kind: e.kind,
+      changes: e.changes,
+      renamedFrom: e.kind === "renamed" ? e.before.fid : undefined,
+      lines: now.lines,
+      public: now.exported && !now.nested,
+      tests: after?.tests ?? [],
+      lostTests,
+      gapsOpened: opened,
+      gapsClosed: closedGaps,
+      gaps: gapsAfter,
+      pastFixes: before ? pastFixes(db, before.fid) : null, // a function new in this change has no past
+    });
+  }
+  db.close();
+  items.sort((a, b) => notability(b) - notability(a) || b.lines - a.lines || a.id.localeCompare(b.id));
+
+  const fixBeforeReview: Card["fixBeforeReview"] = [];
+  for (const i of items) {
+    for (const g of i.gapsOpened) fixBeforeReview.push({ id: i.id, name: i.name, problem: GAP_TEXT[g] });
+    if (i.lostTests.length) fixBeforeReview.push({ id: i.id, name: i.name, problem: `lost tests: ${i.lostTests.join(", ")}` });
+  }
+  const count = (k: StepEvent["kind"]) => items.filter((i) => i.kind === k).length;
+  return {
+    base: { ref: range.baseRef, sha: range.base },
+    head: { ref: range.headRef, sha: range.head },
+    files,
+    counts: { added: count("added"), changed: count("changed"), renamed: count("renamed"), removed: count("removed") },
+    items,
+    fixBeforeReview,
+    closed,
+  };
+}
+
+// ---------------------------------------------------------------- rendering
+
+const MARK: Record<StepEvent["kind"], string> = { added: "+", changed: "~", renamed: "→", removed: "−" };
+
+function describe(i: CardItem): string {
+  const parts: string[] = [];
+  if (i.kind === "added") parts.push("new");
+  else if (i.kind === "removed") parts.push("removed");
+  else if (i.kind === "renamed") parts.push(`was ${i.renamedFrom!.split("::")[1]}`);
+  else if (i.changes.includes("signature")) parts.push("signature changed");
+  else if (i.changes.includes("body")) parts.push("changed");
+  else parts.push(i.changes.filter((c) => !c.startsWith("tests-")).join(", ") || "tests changed");
+  if (i.kind !== "removed") {
+    if (i.lostTests.length) parts.push("lost tests");
+    else if (i.tests.length) parts.push(`${i.tests.length} test file${i.tests.length === 1 ? "" : "s"}`);
+    else parts.push(i.public ? "no tests" : "internal"); // internal helpers are tested through their callers
+  }
+  if (i.pastFixes) parts.push(`${i.pastFixes} past fix${i.pastFixes === 1 ? "" : "es"}`);
+  return parts.join(" · ");
+}
+
+export function renderCard(card: Card, all = false): string {
+  const short = (s: string | null) => (s ? s.slice(0, 7) : "");
+  // Bare names unless two functions on the card share one; then say which file.
+  const seen = new Map<string, Set<string>>();
+  for (const x of [...card.items, ...card.closed]) seen.set(x.name, (seen.get(x.name) ?? new Set()).add(x.id));
+  const label = (x: { id: string; name: string }) =>
+    seen.get(x.name)!.size > 1 ? `${x.id.split("::")[0]}:${x.name}()` : `${x.name}()`;
+  const out = [
+    `${card.head.ref} vs ${card.base.ref} (${short(card.base.sha)})`,
+  ];
+  if (!card.items.length && !card.closed.length) {
+    out.push("No function changes.");
+    return out.join("\n");
+  }
+  const c = card.counts;
+  const summary = [
+    c.added && `${c.added} added`,
+    c.changed && `${c.changed} changed`,
+    c.renamed && `${c.renamed} renamed`,
+    c.removed && `${c.removed} removed`,
+  ].filter(Boolean);
+  out.push(`${card.files} file${card.files === 1 ? "" : "s"} · ${card.items.length} function${card.items.length === 1 ? "" : "s"}${summary.length ? ": " + summary.join(", ") : ""}`);
+
+  const cap = all ? Infinity : 3;
+  const more = (n: number) => (n > cap ? [`  … ${n - cap} more (--all)`] : []);
+  if (card.items.length) {
+    const shown = card.items.slice(0, cap);
+    const pw = Math.min(Math.max(...shown.map((i) => i.path.length)), 40);
+    const nw = Math.min(Math.max(...shown.map((i) => i.name.length + 2)), 32);
+    out.push("", "Changed");
+    for (const i of shown) {
+      const path = i.path.length <= pw ? i.path : "…" + i.path.slice(-(pw - 1));
+      out.push(`  ${MARK[i.kind]} ${path.padEnd(pw)}  ${(i.name + "()").padEnd(nw)}  ${describe(i)}`);
+    }
+    out.push(...more(card.items.length));
+  }
+  if (card.fixBeforeReview.length) {
+    out.push("", "Fix before review");
+    for (const f of card.fixBeforeReview.slice(0, cap)) out.push(`  ✗ ${label(f)} ${f.problem.startsWith("no ") ? "has " + f.problem : f.problem}`);
+    out.push(...more(card.fixBeforeReview.length));
+  }
+  if (card.closed.length) {
+    out.push("", "Closed");
+    for (const f of card.closed.slice(0, cap)) out.push(`  ✓ ${label(f)} ${f.what}`);
+    out.push(...more(card.closed.length));
+  }
+  return out.join("\n");
+}
