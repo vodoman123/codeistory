@@ -84,7 +84,7 @@ export interface BacktestReport {
 
 export async function backtest(
   repo: string,
-  opts: { since?: string; windowDays?: number; progress?: (msg: string) => void } = {},
+  opts: { since?: string; windowDays?: number; progress?: (msg: string) => void; lanes?: number } = {},
 ): Promise<BacktestReport> {
   const t0 = Date.now();
   const say = opts.progress ?? (() => {});
@@ -128,7 +128,7 @@ export async function backtest(
     for (const [n, c] of inWindow.entries()) {
       if (n && n % every === 0) say(`  ${n}/${inWindow.length} (${Math.round((Date.now() - t0) / 1000)}s)`);
       const base = headSha; // the previous commit on the chain: where the state is now
-      const card = cardStep(state, { base, head: c.sha, baseRef: base.slice(0, 7), headRef: c.sha.slice(0, 7) });
+      const card = cardStep(state, { base, head: c.sha, baseRef: base.slice(0, 7), headRef: c.sha.slice(0, 7) }, { lanes: opts.lanes });
       headSha = c.sha;
       const edited = editedAt.all(c.idx) as { lid: number; fid: string }[];
       if (!card.lane.inputs.codeChanged || !edited.length) {
@@ -159,7 +159,7 @@ export async function backtest(
         whereToLookHit: fixedFunctions.length ? fixedFunctions.some((f) => look.includes(f)) : null,
       });
     }
-    return summarize(repo, rows, skipped, { since, windowDays, seconds: (Date.now() - t0) / 1000 });
+    return summarize(repo, rows, skipped, { since, windowDays, seconds: (Date.now() - t0) / 1000, laneVersion: opts.lanes ?? LANE_VERSION });
   } finally {
     db.close();
   }
@@ -181,7 +181,7 @@ export function summarize(
   repo: string,
   rows: BacktestRow[],
   skipped: number,
-  meta: { since: string; windowDays: number; seconds: number },
+  meta: { since: string; windowDays: number; seconds: number; laneVersion?: number },
 ): BacktestReport {
   const laneIn = (pool: BacktestRow[], l: Lane): LaneStats => {
     const r = pool.filter((x) => x.lane === l);
@@ -221,7 +221,7 @@ export function summarize(
     : null;
   return {
     repo,
-    laneVersion: LANE_VERSION,
+    laneVersion: meta.laneVersion ?? LANE_VERSION,
     windowDays: meta.windowDays,
     since: meta.since,
     changes: rows.length,

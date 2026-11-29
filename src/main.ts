@@ -87,6 +87,7 @@ export async function main(argv: string[]): Promise<number> {
       kind: { type: "string" },
       every: { type: "string" },
       depth: { type: "string" },
+      lanes: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -162,6 +163,7 @@ export async function main(argv: string[]): Promise<number> {
     case "backtest": {
       const say = values.json ? undefined : (m: string) => process.stderr.write(`  ${m}\n`);
       const report = await backtest(repo, {
+        lanes: values.lanes !== undefined ? Number(values.lanes) : undefined,
         since: values.since,
         windowDays: values.window ? Number(values.window) : undefined,
         progress: say,
@@ -172,7 +174,7 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "card": {
-      const card = await buildCard(repo, resolveRange(repo, rest[0]));
+      const card = await buildCard(repo, resolveRange(repo, rest[0]), { lanes: values.lanes !== undefined ? Number(values.lanes) : undefined });
       if (values.json) printJson(card);
       else print(renderCard(card, values.all));
       return 0;

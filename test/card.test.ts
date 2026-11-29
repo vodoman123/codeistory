@@ -173,3 +173,21 @@ test("AI review findings show on the card, marked inferred, and never move the l
   assert.equal(after.lane.lane, before.lane.lane, "findings don't change the lane");
   assert.match(renderCard(after), /Review findings \(inferred\)\n {2}\? {2}pay\(\) Multiplies by 100 .*\(src\/pay\.ts:3 · 70%\)/);
 });
+
+test("lane v1 follows docs/LANES.md version 1: the riskiest functions, size and spread capped at one point", async () => {
+  const { laneOfV1 } = await import("../src/lanes.ts");
+  const base = { codeChanged: true, sourceLines: 0, maxPastFixes: 0, untested: 0, maxCallers: 0, ownerGroups: 1 };
+  const fn = (name: string, pastFixes = 0, untestedOrLost = false, callers = 0) => ({ name, pastFixes, untestedOrLost, callers });
+  assert.equal(laneOfV1([fn("a")], base).lane, "quick");
+  // one fragile function in a small change: careful (riskiest 3 + risky 1): 3 fixes and no tests = 8
+  const fragile = laneOfV1([fn("pay", 3, true, 2)], { ...base, sourceLines: 12 });
+  assert.equal(laneOfV1([fn("hot", 3, false, 2)], { ...base, sourceLines: 12 }).lane, "normal", "a tested hotspot alone is normal (tuning change 1)");
+  assert.deepEqual(fragile.factors, { riskiest: 3, risky: 1, size: 0, spread: 0 });
+  assert.equal(fragile.lane, "careful");
+  assert.equal(fragile.riskiest!.name, "pay");
+  // a broad mechanical change: many safe functions, big and spread: normal, not careful
+  const sweep = laneOfV1(Array.from({ length: 40 }, (_, i) => fn(`f${i}`)), { ...base, sourceLines: 5000, ownerGroups: 9 });
+  assert.deepEqual(sweep.factors, { riskiest: 0, risky: 0, size: 1, spread: 1 });
+  assert.equal(sweep.lane, "normal");
+  assert.equal(laneOfV1([fn("x", 9, true, 99)], { ...base, codeChanged: false }).lane, "quick", "no code changed");
+});

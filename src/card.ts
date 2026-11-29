@@ -16,7 +16,7 @@ import { LinkIndex } from "./links.ts";
 import { loadWorkspace } from "./apps.ts";
 import { findings as findingsOf, type Finding } from "./infer.ts";
 import { describeStale, staleDocRows } from "./docs.ts";
-import { laneOf, laneReasons, lookRisk, type LaneResult } from "./lanes.ts";
+import { laneOf, laneOfV1, laneReasons, lookRisk, type LaneResult } from "./lanes.ts";
 import * as owners from "./owners.ts";
 import { initParsers, isSourcePath, isTestPath } from "./parse.ts";
 import { FactsCache, wantedChange } from "./replay.ts";
@@ -142,18 +142,18 @@ export function loadState(repo: string, db: DB, base: string): CardState {
   return { repo, db, cache, links, snaps, lid };
 }
 
-export async function buildCard(repo: string, range: CardRange): Promise<Card> {
+export async function buildCard(repo: string, range: CardRange, opts: { lanes?: number } = {}): Promise<Card> {
   await initParsers();
   const db = connect(repo, true);
   try {
-    return cardStep(loadState(repo, db, range.base), range);
+    return cardStep(loadState(repo, db, range.base), range, opts);
   } finally {
     db.close();
   }
 }
 
 /** One card: from the state at `range.base` to `range.head`. Leaves `state` at the head. */
-export function cardStep(state: CardState, range: CardRange): Card {
+export function cardStep(state: CardState, range: CardRange, opts: { lanes?: number } = {}): Card {
   const { repo, db, cache, links, snaps } = state;
   // Where the base sits in the change map, so past fixes stop there. Before the first commit there is no past.
   const asOf =
@@ -252,14 +252,21 @@ export function cardStep(state: CardState, range: CardRange): Card {
   // "Changed" in docs/LANES.md means the function's own code changed; a function whose tests moved didn't.
   // Untested is the exception: it also counts functions that lost tests, code changed or not.
   const codeItems = items.filter((i) => i.kind !== "changed" || i.changes.some((c) => !c.startsWith("tests-")));
-  const lane = laneOf({
+  const laneInputs = {
     codeChanged: codeItems.length > 0,
     sourceLines,
     maxPastFixes: Math.max(0, ...codeItems.map((i) => i.pastFixes ?? 0)),
     untested: live.filter((i) => (i.public && !i.tests.length) || i.lostTests.length).length,
     maxCallers: Math.max(0, ...codeItems.filter((i) => i.kind !== "removed").map((i) => i.callers)),
     ownerGroups: Math.max(1, groups.size),
-  });
+  };
+  const lane =
+    opts.lanes === 1
+      ? laneOfV1(
+          codeItems.filter((i) => i.kind !== "removed").map((i) => ({ name: i.name, pastFixes: i.pastFixes ?? 0, untestedOrLost: (i.public && !i.tests.length) || i.lostTests.length > 0, callers: i.callers })),
+          laneInputs,
+        )
+      : laneOf(laneInputs);
   const whereToLook = codeItems
     .filter((i) => i.kind !== "removed")
     .map((i) => {

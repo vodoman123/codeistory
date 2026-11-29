@@ -20,8 +20,10 @@ export interface LaneResult {
   version: number;
   lane: Lane;
   points: number;
-  factors: { size: number; hotspot: number; untested: number; reach: number; spread: number };
+  factors: Record<string, number>; // v0: size, hotspot, untested, reach, spread · v1: riskiest, risky, size, spread
   inputs: LaneInputs;
+  riskiest?: { name: string; risk: number; why: string[] }; // v1
+  riskyCount?: number; // v1
 }
 
 const band = (n: number, cuts: number[]) => cuts.filter((c) => n >= c).length;
@@ -39,8 +41,52 @@ export function laneOf(inputs: LaneInputs): LaneResult {
   return { version: LANE_VERSION, lane, points, factors, inputs };
 }
 
+/** Per changed function, for lanes v1. */
+export interface FnRisk {
+  name: string;
+  pastFixes: number;
+  untestedOrLost: boolean; // public with no tests after the change, or lost tests
+  callers: number;
+}
+
+/** Lanes v1 (docs/LANES.md, "version 1"): from the riskiest functions, with size and spread capped at 1. */
+export function laneOfV1(fns: FnRisk[], inputs: LaneInputs): LaneResult {
+  const scored = fns.map((f) => {
+    const why: string[] = [];
+    let risk = 2 * Math.min(f.pastFixes, 3);
+    if (f.pastFixes) why.push(`${f.pastFixes} past fix${f.pastFixes === 1 ? "" : "es"}`);
+    if (f.untestedOrLost) {
+      risk += 2;
+      why.push("no tests");
+    }
+    const reach = band(f.callers, [5, 20]);
+    risk += reach;
+    if (reach) why.push(`${f.callers} callers`);
+    return { name: f.name, risk, why };
+  });
+  const top = scored.sort((a, b) => b.risk - a.risk || a.name.localeCompare(b.name))[0];
+  const risky = scored.filter((s) => s.risk >= 4).length;
+  const factors = {
+    riskiest: band(top?.risk ?? 0, [2, 4, 7]), // tuning change 1 (docs/LANES.md): the top band needs two kinds of risk
+    risky: band(risky, [1, 3]),
+    size: band(inputs.sourceLines, [300]),
+    spread: band(inputs.ownerGroups, [3]),
+  };
+  const points = Object.values(factors).reduce((a, b) => a + b, 0);
+  const lane: Lane = !inputs.codeChanged || points <= 1 ? "quick" : points <= 3 ? "normal" : "careful";
+  return { version: 1, lane, points, factors, inputs, riskiest: top, riskyCount: risky };
+}
+
 /** The factors that put a change in its lane, in words, largest first. */
 export function laneReasons(r: LaneResult): string[] {
+  if (r.version === 1) {
+    const out: [number, string][] = [];
+    if (r.riskiest && r.factors.riskiest) out.push([r.factors.riskiest, `riskiest: ${r.riskiest.name}() (${r.riskiest.why.join(", ")})`]);
+    if (r.factors.risky) out.push([r.factors.risky, `${r.riskyCount} risky function${r.riskyCount === 1 ? "" : "s"}`]);
+    if (r.factors.size) out.push([r.factors.size, `${r.inputs.sourceLines} lines`]);
+    if (r.factors.spread) out.push([r.factors.spread, `${r.inputs.ownerGroups} owner groups`]);
+    return out.sort((a, b) => b[0] - a[0]).map(([, w]) => w);
+  }
   const i = r.inputs;
   const words: [number, string][] = [
     [r.factors.size, `${i.sourceLines} lines`],
