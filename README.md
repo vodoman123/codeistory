@@ -82,7 +82,8 @@ changes (#24).
 Code builds the map; AI reads only what the map points to. Parsing, git and test reports map every file
 exactly and cheaply, with the same result every run. Meaning (what a function is for, whether a change does
 what its ticket asked) is left to a model that reads only the two or three functions that matter on a PR.
-There are no model calls in the index. [docs/DESIGN.md](docs/DESIGN.md) explains the split and the rules
+Facts and AI inferences are separate layers of the index: AI runs in your own Claude Code session through
+the codeistory plugin, or with an API key, and every inference is cached, cited and labelled. [docs/DESIGN.md](docs/DESIGN.md) explains the split and the rules
 that follow from it.
 
 ### Two ways to index
@@ -146,14 +147,18 @@ Work is tracked in [GitHub Issues](https://github.com/vodoman123/codeistory/issu
   branches on the flow (#33), and the visual map (#27) and flow view (#34) in `cis view`.
 - **Known limits** of the current index: issues labelled
   [`limitation`](https://github.com/vodoman123/codeistory/labels/limitation).
+- **AI, through Claude Code:** codeistory ships as a Claude Code plugin (#35), so AI runs in your own Claude
+  Code session on your own plan, with an API key as the fallback (#36). It adds an AI layer to the index
+  (#37: summaries, branch labels, features), a review on every PR (#38), an AI backtest scored only where the
+  model can't have seen the answer (#39), and `cis hunt` for bugs confirmed by a failing test (#40).
 - **After the visualizer:** lanes v1 (#24), and trends over time: time series (#25), sparklines in `cis map` (#26)
   and a time slider (#28).
 - **Doc staleness (#17):** flags docs whose functions changed after them, with no AI. Can ship before the backtest.
-- **After stage 2 passes its backtest:** issues labelled [`later`](https://github.com/vodoman123/codeistory/labels/later):
-  GitHub Action, MCP server, why records, interactive terminal view, editor extensions, incident learning.
-- **AI steps:** issues labelled [`ai`](https://github.com/vodoman123/codeistory/labels/ai), all built on one
-  shared reader (#16) and evaluated before they reach the card (#23). How they fit together is in
-  [docs/DESIGN.md](docs/DESIGN.md#how-we-close-the-gaps).
+- **Later:** issues labelled [`later`](https://github.com/vodoman123/codeistory/labels/later): GitHub Action,
+  why records, interactive terminal view, editor extensions, incident learning.
+- **All AI work:** issues labelled [`ai`](https://github.com/vodoman123/codeistory/labels/ai), all running
+  through the plugin (#35) or an API key (#36) and evaluated before they change the card (#23, #39). How they
+  fit together is in [docs/DESIGN.md](docs/DESIGN.md#where-the-ai-runs).
 
 ## License
 
