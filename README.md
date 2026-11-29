@@ -139,12 +139,15 @@ Work is tracked in [GitHub Issues](https://github.com/vodoman123/codeistory/issu
 
 - **Stage 1, the index:** done. What it records, the design decisions and why are in the first commit's message.
 - **Stage 2, replay and PR cards:** done. Replay (#1), `cis card` (#2), lanes v0 (#3) and the backtest (#4, #5)
-  are in; v0 passed. Next is lanes v1 (#24).
+  are in; v0 passed.
+- **Stage 3, the visualizer (next):** the [Stage 3 milestone](https://github.com/vodoman123/codeistory/milestone/2).
+  See how the code works as branching logic, end to end, one app at a time: apps and packages in a monorepo
+  (#29), control flow inside a function (#30), entry points (#31), end-to-end flows (#32), untested and new
+  branches on the flow (#33), and the visual map (#27) and flow view (#34) in `cis view`.
 - **Known limits** of the current index: issues labelled
   [`limitation`](https://github.com/vodoman123/codeistory/labels/limitation).
-- **Seeing the codebase:** issues labelled [`visualization`](https://github.com/vodoman123/codeistory/labels/visualization):
-  time series from the change map (#25), trends in `cis map` (#26), a local visual map, `cis view` (#27), and a
-  time slider to watch the codebase evolve (#28). No AI; all views over facts the index already has.
+- **After the visualizer:** lanes v1 (#24), and trends over time: time series (#25), sparklines in `cis map` (#26)
+  and a time slider (#28).
 - **Doc staleness (#17):** flags docs whose functions changed after them, with no AI. Can ship before the backtest.
 - **After stage 2 passes its backtest:** issues labelled [`later`](https://github.com/vodoman123/codeistory/labels/later):
   GitHub Action, MCP server, why records, interactive terminal view, editor extensions, incident learning.
