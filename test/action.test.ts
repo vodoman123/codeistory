@@ -67,7 +67,7 @@ test("pull_request: one card comment, edited on the next push; careful lane labe
   const out = join(r, "..", `out-${Date.now()}.txt`);
   writeFileSync(summary, "");
   writeFileSync(out, "");
-  Object.assign(process.env, { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event, GITHUB_REPOSITORY: "acme/shop", GITHUB_TOKEN: "t", GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: out, GITHUB_API_URL: "https://api.github.com" });
+  Object.assign(process.env, { INPUT_LANES: "0", GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event, GITHUB_REPOSITORY: "acme/shop", GITHUB_TOKEN: "t", GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: out, GITHUB_API_URL: "https://api.github.com" });
 
   const gh = fakeGitHub();
   const first = await runAction(r, { fetch: gh.fetch as any, say: () => {} });

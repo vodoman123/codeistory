@@ -11,6 +11,9 @@ inputs:
   comment:
     description: Post (and keep editing) the card as a PR comment. Set to "false" for the job summary only.
     default: "true"
+  lanes:
+    description: Lane formula version (docs/LANES.md). Empty means the current default.
+    default: ""
   since:
     description: On pushes to the default branch, how far back the change map reaches on its first build (e.g. "2 years ago"). Empty means all history.
     default: ""
@@ -35,5 +38,6 @@ runs:
       env:
         GITHUB_TOKEN: ${{ inputs.token }}
         INPUT_SINCE: ${{ inputs.since }}
+        INPUT_LANES: ${{ inputs.lanes }}
       run: |
         npx -y "github:${{ github.action_repository || 'vodoman123/codeistory' }}#${{ github.action_ref || 'main' }}" action ${{ inputs.comment == 'false' && '--no-comment' || '' }}

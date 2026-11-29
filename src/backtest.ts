@@ -16,7 +16,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cardStep, loadState, type Card } from "./card.ts";
 import { EMPTY_TREE } from "./gitlog.ts";
-import { LANE_VERSION, type Lane } from "./lanes.ts";
+import { DEFAULT_LANES, type Lane } from "./lanes.ts";
 import { initParsers } from "./parse.ts";
 import { UserError, connect, getMeta } from "./store.ts";
 
@@ -128,7 +128,7 @@ export async function backtest(
     for (const [n, c] of inWindow.entries()) {
       if (n && n % every === 0) say(`  ${n}/${inWindow.length} (${Math.round((Date.now() - t0) / 1000)}s)`);
       const base = headSha; // the previous commit on the chain: where the state is now
-      const card = cardStep(state, { base, head: c.sha, baseRef: base.slice(0, 7), headRef: c.sha.slice(0, 7) }, { lanes: opts.lanes });
+      const card = cardStep(state, { base, head: c.sha, baseRef: base.slice(0, 7), headRef: c.sha.slice(0, 7) }, { lanes: opts.lanes ?? DEFAULT_LANES });
       headSha = c.sha;
       const edited = editedAt.all(c.idx) as { lid: number; fid: string }[];
       if (!card.lane.inputs.codeChanged || !edited.length) {
@@ -159,7 +159,7 @@ export async function backtest(
         whereToLookHit: fixedFunctions.length ? fixedFunctions.some((f) => look.includes(f)) : null,
       });
     }
-    return summarize(repo, rows, skipped, { since, windowDays, seconds: (Date.now() - t0) / 1000, laneVersion: opts.lanes ?? LANE_VERSION });
+    return summarize(repo, rows, skipped, { since, windowDays, seconds: (Date.now() - t0) / 1000, laneVersion: opts.lanes ?? DEFAULT_LANES });
   } finally {
     db.close();
   }
@@ -221,7 +221,7 @@ export function summarize(
     : null;
   return {
     repo,
-    laneVersion: meta.laneVersion ?? LANE_VERSION,
+    laneVersion: meta.laneVersion ?? DEFAULT_LANES,
     windowDays: meta.windowDays,
     since: meta.since,
     changes: rows.length,

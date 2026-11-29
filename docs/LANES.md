@@ -86,7 +86,10 @@ risk = 2 × min(past fixes, 3)
 | **Size** (source lines) | < 300 | ≥ 300 | | |
 | **Spread** (owner groups) | < 3 | ≥ 3 | | |
 
-0–1 **quick** · 2–3 **normal** · 4 or more **careful**. No code change is quick, as in v0. Where to look is
+0–1 **quick** · 2–3 **normal** · 4 or more **careful**. No code change is quick, as in v0.
+
+**Status: the default since it was scored on the held-out repos** ([BACKTEST.md](BACKTEST.md#lanes-v1-24)).
+`--lanes 0` selects v0. Where to look is
 unchanged from v0.
 
 **Process.** Tune only on hono, trpc and poetry; any change to the numbers above is recorded below, with why,

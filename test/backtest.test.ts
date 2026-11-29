@@ -48,7 +48,7 @@ test("labels come from later fixes only, and past fixes stop at the change", asy
   commit(r, "add h", 200); // outside the window: hasn't had 90 days yet
 
   await build(r, { history: true });
-  const report = await backtest(r, { since: "all", windowDays: 90 });
+  const report = await backtest(r, { since: "all", windowDays: 90, lanes: 0 }); // pins v0's factors
   const by = Object.fromEntries(report.rows.map((x) => [x.subject, x]));
   assert.deepEqual(Object.keys(by), ["add f and g", "feat: f adds one", "fix: f was off by one", "feat: change f and g"]);
 

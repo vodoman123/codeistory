@@ -287,8 +287,9 @@ re-review skips functions already reviewed as they are, and they never move the 
 a say in the lane is for the AI backtest (#39) to show.
 
 The **lane** (quick, normal, careful) and **where to look** follow a fixed formula, written down in
-[docs/LANES.md](docs/LANES.md) before the backtest runs: change size, past fixes in the changed functions,
-untested changes, callers, and how many owner groups the change touches. On hono's last 60 merges it gives
+[docs/LANES.md](docs/LANES.md) before the backtest runs. The default, v1, takes the lane from the riskiest
+functions a change touches (past fixes, missing or lost tests, callers), with change size and spread counting
+for at most one point each; v0 (`--lanes 0`) weighs size and spread more. On hono's last 60 merges it gives
 28 quick, 31 normal and 1 careful.
 
 **Does it work?** `cis backtest` rebuilds the card for every past change and checks whether a later fix

@@ -3,7 +3,9 @@
  * more. Weights are frozen until the backtest (#4) has run: change them only with a new version of the doc.
  */
 
-export const LANE_VERSION = 0;
+export const LANE_VERSION = 0; // the version laneOf() implements
+/** The lane formula cards use unless asked otherwise: v1 since it beat v0 on the held-out repos (docs/BACKTEST.md). */
+export const DEFAULT_LANES = 1;
 
 export type Lane = "quick" | "normal" | "careful";
 

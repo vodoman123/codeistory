@@ -88,3 +88,35 @@ hasn't shown it adds much yet.
 2. **Separate medium-sized changes,** where v0 has no signal.
 3. **Judge where to look against chance,** and only on changes with more than three changed functions.
 4. **Tune on hono, trpc and poetry; score on zod and pydantic.** Write v1 down in LANES.md before scoring.
+
+---
+
+# Lanes v1 (#24)
+
+v1 ([LANES.md](LANES.md#review-lanes-version-1-24)) builds the lane from the riskiest functions a change touches
+and caps size and spread at one point each. It was written down before scoring, tuned once on the tuning repos
+(the top "riskiest function" band moved from 6 to 7 so careful needs two kinds of risk; recorded in LANES.md),
+then frozen and scored once on the held-out repos. Same method, label and change maps as v0 (two years each).
+
+**Tuning repos (hono, trpc, poetry), after the one tuning change:** quick 17%, normal 44%, careful 63% needed a
+later fix (3.7×); careful is 7% of changes, against 31% before the change.
+
+**Held out (zod, pydantic), scored once:**
+
+| | Quick | Normal | Careful | Careful ÷ quick |
+|---|---|---|---|---|
+| v0 | 23% of 182 | 46% of 115 | 65% of 31 | 2.9× |
+| **v1** | **21% of 220** | **57% of 76** | **75% of 32** | **3.5×** |
+
+Per repo, v1 beats v0 on both: zod 2.9× (v0 2.5×), pydantic 4.5× (v0 4.1×).
+
+**Medium changes (4–9 functions), held out:** v1 orders the lanes the right way, quick 50% (34–66%), normal 65%
+(43–82%), careful 67% (39–86%), where v0 was inverted (62%, 59%, 45%). The samples are small and the intervals
+overlap, so this is weak evidence, not proof.
+
+**Still not fixed:** per changed function, held-out careful-lane functions (13.7%) are no likelier to be fixed
+than quick ones (13.5%); normal is highest (27.1%). Careful still partly reflects change size, mostly on zod.
+
+**Decision:** v1 is the default (it passed both conditions LANES.md set: the 2× bar on held-out repos and a lane
+difference in the 4–9 band, the second only weakly). v0 stays available with `--lanes 0`. The per-function gap
+is the next thing to work on; incident data (#14) and AI review (#39) are the planned sources of better signals.

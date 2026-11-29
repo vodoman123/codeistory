@@ -16,7 +16,7 @@ import { LinkIndex } from "./links.ts";
 import { loadWorkspace } from "./apps.ts";
 import { findings as findingsOf, type Finding } from "./infer.ts";
 import { describeStale, staleDocRows } from "./docs.ts";
-import { laneOf, laneOfV1, laneReasons, lookRisk, type LaneResult } from "./lanes.ts";
+import { DEFAULT_LANES, laneOf, laneOfV1, laneReasons, lookRisk, type LaneResult } from "./lanes.ts";
 import * as owners from "./owners.ts";
 import { initParsers, isSourcePath, isTestPath } from "./parse.ts";
 import { FactsCache, wantedChange } from "./replay.ts";
@@ -261,7 +261,7 @@ export function cardStep(state: CardState, range: CardRange, opts: { lanes?: num
     ownerGroups: Math.max(1, groups.size),
   };
   const lane =
-    opts.lanes === 1
+    (opts.lanes ?? DEFAULT_LANES) === 1
       ? laneOfV1(
           codeItems.filter((i) => i.kind !== "removed").map((i) => ({ name: i.name, pastFixes: i.pastFixes ?? 0, untestedOrLost: (i.public && !i.tests.length) || i.lostTests.length > 0, callers: i.callers })),
           laneInputs,

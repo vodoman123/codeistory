@@ -175,7 +175,8 @@ export async function runAction(repo: string, opts: { comment?: boolean; fetch?:
   const mb = gitlog.mergeBase(repo, base, head);
   if (!mb) throw new Error("no merge-base between base and head: check out with `fetch-depth: 0`");
   await build(repo, { progress: say });
-  const card = await buildCard(repo, { base: mb, head, baseRef: "base", headRef: "head" });
+  const lanes = process.env.INPUT_LANES ? Number(process.env.INPUT_LANES) : undefined;
+  const card = await buildCard(repo, { base: mb, head, baseRef: "base", headRef: "head" }, { lanes });
   const md = cardMarkdown(card);
   summary(md);
   output("lane", card.lane.lane);

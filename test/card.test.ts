@@ -39,7 +39,8 @@ function makeRepo(): string {
   return r;
 }
 
-const card = async (r: string, spec?: string) => buildCard(r, resolveRange(r, spec));
+// These tests pin lanes v0's factors; v1 has its own test below.
+const card = async (r: string, spec?: string) => buildCard(r, resolveRange(r, spec), { lanes: 0 });
 
 test("a branch with uncommitted work: added, changed, lost tests, gaps opened", async () => {
   const r = makeRepo();
