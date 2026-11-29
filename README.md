@@ -65,6 +65,7 @@ cis show lib/billing.ts                   # every function in a file
 cis history parseInvoice                  # every change to one function, oldest first
 cis flow serveStatic                      # how a function runs: branches, loops, early exits, calls
 cis view                                  # the codebase as a picture: map and flows, one local HTML page
+cis hunt                                  # where bugs are most likely, with the facts behind each target
 cis entries --app api                     # where execution starts: routes, screens, handlers, CLIs, jobs
 cis flow "POST /checkout" --app api       # end to end from an entry point, 3 calls deep (--depth N)
 cis card                                  # what this branch (and uncommitted work) does, vs the default branch

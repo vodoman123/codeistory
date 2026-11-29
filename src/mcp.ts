@@ -125,6 +125,19 @@ export async function serveMcp(repo: string): Promise<void> {
     }),
   );
 
+  server.registerTool(
+    "hunt_targets",
+    {
+      title: "Where bugs are most likely",
+      description: "Functions ranked by facts that predict bugs: past fixes, branch outcomes no test takes, public functions with no tests, callers, recent changes. Each comes with its reasons. A ranking, not a verdict: prove each suspicion with a failing test.",
+      inputSchema: { app: z.string().optional(), limit: z.number().int().optional() },
+    },
+    guard(async (a: { app?: string; limit?: number }) => {
+      const { huntTargets } = await import("./hunt.ts");
+      return json(huntTargets(db(), { app: a.app, limit: a.limit }));
+    }),
+  );
+
   // ---- the AI layer: work out, verified results in
   server.registerTool(
     "pending_inferences",

@@ -37,6 +37,7 @@ Commands:
   show <function|file> [--all]     everything known about one function
   status                           what the index holds
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
+  hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   mcp                              run as an MCP server (Claude Code plugin; see plugin/)
   infer pending --kind summary|branch|feature|module [--app A] [--limit N]
                                    AI work to do, as JSON (the plugin's pending_inferences)
@@ -248,6 +249,13 @@ export async function main(argv: string[]): Promise<number> {
         return stored === items.length ? 0 : 1;
       }
       fail("usage: cis infer pending --kind summary|branch [--app A] | cis infer record <file.json|->", 2);
+    }
+    case "hunt": {
+      const { huntTargets, renderHunt } = await import("./hunt.ts");
+      const t = huntTargets(connect(repo), { app: values.app, limit: limit ?? 10 });
+      if (values.json) printJson(t);
+      else print(renderHunt(t));
+      return 0;
     }
     case "view": {
       const { buildView, writeView } = await import("./viewer.ts");

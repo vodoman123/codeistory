@@ -9,9 +9,10 @@ You are looking for real bugs, not opinions. A finding counts only when a failin
 
 ## Pick targets from the index
 
-1. Call `index`, then `map` (with the app if the user named one) for the riskiest files.
-2. For the top files, call `show` on their functions and pick up to `--limit` (default 5) targets that combine:
-   past fixes (history), branches no test takes (`flow` shows ✗ marks), recent changes, many callers.
+1. Call `index`, then `hunt_targets` (with the app if the user named one, `limit` 10). Each target comes with
+   the facts that ranked it: past fixes, branch outcomes no test takes, no tests, callers, recent changes.
+2. Pick up to `--limit` (default 5), preferring targets with several reasons. Call `show` and `flow` (depth 1)
+   on each to see its history and exactly which branches are untested.
 3. Say which targets you picked and why, in one line each.
 
 ## For each target
