@@ -95,4 +95,12 @@ default until v1 beats it there on the 2× bar *and* shows a lane difference wit
 
 ## v1 tuning notes
 
-(none yet)
+**Change 1 (tuning repos only).** As registered, v1 made 31% of changes careful on the tuning set (44% on hono),
+and normal barely differed from quick (23% vs 17% needed a later fix). The cause: 3+ past fixes alone gave a
+function risk 6, the top "riskiest" band, so any change to a hotspot was careful even when well tested. Moving
+the threshold didn't help (careful at 5+ points shrank it to 4%, with one careful change on poetry). So the top
+band moves from 6 to **7**: careful needs two kinds of risk in one function (a hotspot that also lacks tests or
+has many callers), and a tested hotspot is normal.
+
+| Riskiest function | 0–1 → 0 | 2–3 → 1 | 4–6 → 2 | ≥ 7 → 3 |
+|---|---|---|---|---|
