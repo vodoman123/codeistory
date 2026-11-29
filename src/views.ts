@@ -1,7 +1,7 @@
 /** Read-side queries and plain-text rendering. Every view has a --json twin for agents. */
 
 import type { DB } from "./store.ts";
-import { getMeta } from "./store.ts";
+import { getMeta, UserError } from "./store.ts";
 
 const GAP_WEIGHT: Record<string, number> = { "no-tests": 2, "low-coverage": 2, "no-doc": 1 };
 const GAP_LABEL: Record<string, string> = { "no-tests": "no tests", "low-coverage": "low coverage", "no-doc": "no doc" };
@@ -64,7 +64,7 @@ export function pathInApp(apps: AppRow[], app: AppRow, path: string): boolean {
 export function findApp(db: DB, name: string): { app: AppRow; apps: AppRow[] } {
   const apps = appRows(db);
   const app = apps.find((a) => a.name === name) ?? apps.find((a) => a.dir === name.replace(/\/+$/, ""));
-  if (!app) throw new Error(`no app named '${name}'. Apps: ${apps.map((a) => a.name).join(", ") || "none (run cis index)"}`);
+  if (!app) throw new UserError(`no app named '${name}'. Apps: ${apps.map((a) => a.name).join(", ") || "none (run cis index)"}`);
   return { app, apps };
 }
 

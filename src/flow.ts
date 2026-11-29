@@ -14,9 +14,9 @@ import { langFor, parseTree } from "./parse.ts";
 
 export type Step =
   | { k: "do"; line: number; calls: string[]; stmts: number } // plain statements folded together
-  | { k: "if"; line: number; cond: string; then: Step[]; else?: Step[] }
-  | { k: "switch"; line: number; subject: string; cases: { label: string; body: Step[] }[] }
-  | { k: "loop"; line: number; head: string; body: Step[] }
+  | { k: "if"; line: number; cond: string; calls: string[]; then: Step[]; else?: Step[] }
+  | { k: "switch"; line: number; subject: string; calls: string[]; cases: { label: string; body: Step[] }[] }
+  | { k: "loop"; line: number; head: string; calls: string[]; body: Step[] }
   | { k: "try"; line: number; body: Step[]; catch?: { param: string; body: Step[] }; finally?: Step[] }
   | { k: "return"; line: number; value: string; calls: string[] }
   | { k: "returnsFn"; line: number; head: string; body: Step[] } // a factory: the returned function's own flow
@@ -29,6 +29,32 @@ export interface Flow {
   start: number;
   end: number;
   steps: Step[];
+  /** Names the function declares itself (parameters, locals): calls to them are callbacks, not unknown code. */
+  locals: string[];
+}
+
+const DECLARES = new Set(["variable_declarator", "required_parameter", "optional_parameter", "rest_pattern", "assignment_pattern", "shorthand_property_identifier_pattern", "catch_clause", "for_in_statement", "typed_parameter", "default_parameter", "typed_default_parameter", "assignment", "for_statement", "lambda_parameters", "parameters", "formal_parameters", "pattern_list", "list_splat_pattern", "dictionary_splat_pattern"]);
+
+function localsOf(fnNode: Node): string[] {
+  const out = new Set<string>();
+  const params = field(fnNode, "parameters") ?? field(fnNode, "parameter");
+  if (params) for (const id of params.descendantsOfType(["identifier", "shorthand_property_identifier_pattern"])) if (id) out.add(id.text);
+  if (params?.type === "identifier") out.add(params.text);
+  const body = field(fnNode, "body");
+  // parameters of inline callbacks: new Promise((resolve) => …), items.map((item) => …)
+  for (const inner of body ? body.descendantsOfType(["arrow_function", "function_expression", "lambda"]) : []) {
+    const p = inner ? (field(inner, "parameters") ?? field(inner, "parameter")) : null;
+    if (p?.type === "identifier") out.add(p.text);
+    else if (p) for (const id of p.descendantsOfType(["identifier", "shorthand_property_identifier_pattern"])) if (id) out.add(id.text);
+  }
+  for (const n of body ? body.descendantsOfType(["variable_declarator", "assignment", "for_in_statement", "for_statement", "catch_clause"]) : []) {
+    if (!n) continue;
+    const target = field(n, "name") ?? field(n, "left") ?? field(n, "parameter");
+    if (!target) continue;
+    if (target.type === "identifier") out.add(target.text);
+    else for (const id of target.descendantsOfType(["identifier", "shorthand_property_identifier_pattern"])) if (id) out.add(id.text);
+  }
+  return [...out];
 }
 
 const one = (s: string, max = 48) => {
@@ -97,16 +123,18 @@ function build(nodes: Node[], lang: string): Step[] {
         if (last?.k === "jump" && last.word === "break") body.pop(); // the break that ends a case is noise
         return { label: c.type === "switch_default" ? "default" : one(field(c, "value")?.text ?? "", 32), body };
       });
-      push({ k: "switch", line: lineOf(n), subject: one(strip(field(n, "value")?.text ?? "")), cases });
+      push({ k: "switch", line: lineOf(n), subject: one(strip(field(n, "value")?.text ?? "")), calls: callsIn(field(n, "value"), lang), cases });
     } else if (t === "match_statement") {
       const cases = kids(field(n, "body") ?? n)
         .filter((c) => c.type === "case_clause")
         .map((c) => ({ label: one(kids(c).filter((x) => x.type === "case_pattern").map((x) => x.text).join(", ") || "_", 32), body: build(statementsOf(field(c, "consequence")), lang) }));
-      push({ k: "switch", line: lineOf(n), subject: one(kids(n).find((x) => x.type !== "block" && x.type !== "case_clause")?.text ?? ""), cases });
+      const subj = kids(n).find((x) => x.type !== "block" && x.type !== "case_clause") ?? null;
+      push({ k: "switch", line: lineOf(n), subject: one(subj?.text ?? ""), calls: callsIn(subj, lang), cases });
     } else if (["for_statement", "for_in_statement", "while_statement", "do_statement"].includes(t)) {
       const body = field(n, "body");
       const head = n.text.slice(0, body ? body.startIndex - n.startIndex : 40).replace(/[:{]\s*$/, "");
-      push({ k: "loop", line: lineOf(n), head: one(head), body: build(statementsOf(body), lang) });
+      const headCalls = kids(n).filter((x) => x !== body).flatMap((x) => callsIn(x, lang));
+      push({ k: "loop", line: lineOf(n), head: one(head), calls: [...new Set(headCalls)], body: build(statementsOf(body), lang) });
     } else if (t === "try_statement") {
       const body = build(statementsOf(field(n, "body")), lang);
       let catchPart: { param: string; body: Step[] } | undefined;
@@ -162,9 +190,9 @@ function ifStep(n: Node, lang: string): Step {
       const a = alts[i];
       if (!a) return undefined;
       if (a.type === "else_clause") return build(statementsOf(field(a, "body") ?? kids(a).find((x) => x.type === "block") ?? null), lang);
-      return [{ k: "if", line: lineOf(a), cond: one(strip(field(a, "condition")?.text ?? "")), then: build(statementsOf(field(a, "consequence")), lang), else: chain(i + 1) }];
+      return [{ k: "if", line: lineOf(a), cond: one(strip(field(a, "condition")?.text ?? "")), calls: callsIn(field(a, "condition"), lang), then: build(statementsOf(field(a, "consequence")), lang), else: chain(i + 1) }];
     };
-    return { k: "if", line: lineOf(n), cond, then, else: chain(0) };
+    return { k: "if", line: lineOf(n), cond, calls: callsIn(field(n, "condition"), lang), then, else: chain(0) };
   }
   const alt = field(n, "alternative");
   let elseSteps: Step[] | undefined;
@@ -172,7 +200,7 @@ function ifStep(n: Node, lang: string): Step {
     const inner = kids(alt)[0];
     elseSteps = inner?.type === "if_statement" ? [ifStep(inner, lang)] : build(statementsOf(inner ?? null), lang);
   }
-  return { k: "if", line: lineOf(n), cond, then, else: elseSteps };
+  return { k: "if", line: lineOf(n), cond, calls: callsIn(field(n, "condition"), lang), then, else: elseSteps };
 }
 
 /** Find the function node whose span starts at `start` (1-based) and build its flow. */
@@ -198,7 +226,22 @@ export function flowOf(path: string, source: string, name: string, start: number
     const steps = BLOCKS.has(body.type)
       ? build(statementsOf(body), lang)
       : [{ k: "return", line: lineOf(body), value: one(body.text, 40), calls: callsIn(body, lang) } as Step];
-    return { name, path, start, end, steps };
+    return { name, path, start, end, steps, locals: localsOf(fnNode) };
+  } finally {
+    tree.delete();
+  }
+}
+
+/** A script's top level as a flow (bin entries, `__main__` blocks run as files). */
+export function flowOfModule(path: string, source: string, name: string, start = 1, end?: number): Flow | null {
+  const lang = langFor(path);
+  if (!lang) return null;
+  const tree = parseTree(path, source);
+  if (!tree) return null;
+  try {
+    const last = end ?? tree.rootNode.endPosition.row + 1;
+    const nodes = kids(tree.rootNode).filter((n) => n.startPosition.row + 1 >= start && n.endPosition.row + 1 <= last && !/^(import_statement|import_from_statement|comment)$/.test(n.type));
+    return { name, path, start, end: last, steps: build(nodes, lang), locals: [] };
   } finally {
     tree.delete();
   }
@@ -206,15 +249,29 @@ export function flowOf(path: string, source: string, name: string, start: number
 
 // ---------------------------------------------------------------- rendering
 
+/** Hooks for end-to-end flows (e2e.ts): mark calls, and show an expanded call's own flow under its step. */
+export interface RenderHooks {
+  label(step: Step, call: string): string; // "parseEvent()" → "▾ parseEvent()" / "db.query() ⇢ database"
+  children(step: Step, prefix: string): string[]; // lines for the flows this step expands into
+  open(step: Step): boolean; // true when the step has something to show beneath it
+  suffix(step: Step): string; // marks for calls inside a return, throw or condition, whose text is shown as written
+}
+
+let hooks: RenderHooks | null = null;
+const callText = (s: Step, c: string) => (hooks ? hooks.label(s, c) : `${c}()`);
+const marks = (s: Step) => (hooks ? hooks.suffix(s) : "");
+const CALL_CAP = () => (hooks ? 8 : 4);
+
 /** Short inline form of a path's steps, for "→ a() → b() → return x" on one line. */
 function inline(steps: Step[]): string | null {
   if (steps.length > 2 || steps.some((s) => !["do", "return", "throw", "jump"].includes(s.k))) return null;
+  if (hooks && steps.some((s) => hooks!.open(s))) return null;
   if (steps.length === 2 && steps[0].k === "do" && steps[0].calls.length > 2) return null;
   const parts: string[] = [];
   for (const s of steps) {
-    if (s.k === "do") parts.push(...(s.calls.length ? s.calls.slice(0, 3).map((c) => `${c}()`) : ["(sets values)"]), ...(s.calls.length > 3 ? ["…"] : []));
-    else if (s.k === "return") parts.push(s.value ? `return ${s.value}` : "return");
-    else if (s.k === "throw") parts.push(`throw ${s.value}`);
+    if (s.k === "do") parts.push(...(s.calls.length ? s.calls.slice(0, 3).map((c) => callText(s, c)) : ["(sets values)"]), ...(s.calls.length > 3 ? ["…"] : []));
+    else if (s.k === "return") parts.push((s.value ? `return ${s.value}` : "return") + marks(s));
+    else if (s.k === "throw") parts.push(`throw ${s.value}` + marks(s));
     else if (s.k === "jump") parts.push(s.word);
   }
   return parts.length ? parts.join(" → ") : "(nothing)";
@@ -226,6 +283,14 @@ export function renderSteps(steps: Step[], prefix = ""): string[] {
     const lastStep = i === steps.length - 1;
     const branch = prefix + (lastStep ? "└─ " : "├─ ");
     const child = prefix + (lastStep ? "   " : "│  ");
+    const before = out.length;
+    renderOne(s, i, lastStep, branch, child);
+    // Expanded calls hang under the line that makes them (only when that line was printed).
+    if (hooks && out.length > before) out.push(...hooks.children(s, child));
+  });
+  return out;
+
+  function renderOne(s: Step, i: number, lastStep: boolean, branch: string, child: string) {
     const sub = (label: string, body: Step[], isLast: boolean) => {
       const b = child + (isLast ? "└─ " : "├─ ");
       const c = child + (isLast ? "   " : "│  ");
@@ -237,19 +302,19 @@ export function renderSteps(steps: Step[], prefix = ""): string[] {
       }
     };
     if (s.k === "do") {
-      if (s.calls.length) out.push(`${branch}${s.calls.slice(0, 4).map((c) => `${c}()`).join(" → ")}${s.calls.length > 4 ? " → …" : ""}`);
+      if (s.calls.length) out.push(`${branch}${s.calls.slice(0, CALL_CAP()).map((c) => callText(s, c)).join(" → ")}${s.calls.length > CALL_CAP() ? " → …" : ""}`);
       else if (i === steps.length - 1 || steps.length === 1) out.push(`${branch}(sets values)`);
       else return; // assignments between branches: skip them, the branches are the story
     }
-    else if (s.k === "return") out.push(`${branch}return ${s.value}`.trimEnd());
-    else if (s.k === "throw") out.push(`${branch}throw ${s.value}`);
+    else if (s.k === "return") out.push(`${branch}return ${s.value}`.trimEnd() + marks(s));
+    else if (s.k === "throw") out.push(`${branch}throw ${s.value}` + marks(s));
     else if (s.k === "jump") out.push(`${branch}${s.word}`);
     else if (s.k === "returnsFn") {
       out.push(`${branch}returns ${s.head} =>`);
       out.push(...renderSteps(s.body, child));
     } else if (s.k === "if") {
       const short = inline(s.then);
-      if (!s.else && short !== null) out.push(`${branch}${("if " + s.cond).padEnd(25)} → ${short}`);
+      if (!s.else && short !== null) out.push(`${branch}${("if " + s.cond).padEnd(25)} → ${short}` + marks(s));
       else {
         // else-if chains read as one decision with several arms
         const arms: { label: string; body: Step[] }[] = [{ label: `if ${s.cond}`, body: s.then }];
@@ -260,21 +325,21 @@ export function renderSteps(steps: Step[], prefix = ""): string[] {
         }
         if (e) arms.push({ label: "else", body: e });
         if (arms.length === 1) {
-          out.push(`${branch}if ${s.cond}`);
+          out.push(`${branch}if ${s.cond}` + marks(s));
           out.push(...renderSteps(s.then, child));
         } else {
-          out.push(`${branch}decide`);
+          out.push(`${branch}decide` + marks(s));
           arms.forEach((a, j) => sub(a.label, a.body, j === arms.length - 1));
         }
       }
     } else if (s.k === "switch") {
-      out.push(`${branch}switch ${s.subject}`);
+      out.push(`${branch}switch ${s.subject}` + marks(s));
       s.cases.forEach((c, j) => sub(c.label === "default" ? "default" : `case ${c.label}`, c.body, j === s.cases.length - 1));
     } else if (s.k === "loop") {
       const short = inline(s.body);
-      if (short !== null) out.push(`${branch}${s.head.padEnd(25)} ↻ ${short}`);
+      if (short !== null) out.push(`${branch}${s.head.padEnd(25)} ↻ ${short}` + marks(s));
       else {
-        out.push(`${branch}${s.head} ↻`);
+        out.push(`${branch}${s.head} ↻` + marks(s));
         out.push(...renderSteps(s.body, child));
       }
     } else if (s.k === "try") {
@@ -284,8 +349,18 @@ export function renderSteps(steps: Step[], prefix = ""): string[] {
       out.push(`${branch}guarded`);
       arms.forEach((a, j) => sub(a.label, a.body, j === arms.length - 1));
     }
-  });
-  return out;
+  }
+}
+
+/** Render with hooks (end-to-end flows). */
+export function renderWith(h: RenderHooks, steps: Step[], prefix = ""): string[] {
+  const saved = hooks;
+  hooks = h;
+  try {
+    return renderSteps(steps, prefix);
+  } finally {
+    hooks = saved;
+  }
 }
 
 export function renderFlow(f: Flow): string {

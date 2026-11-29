@@ -18,7 +18,7 @@ import { cardStep, loadState, type Card } from "./card.ts";
 import { EMPTY_TREE } from "./gitlog.ts";
 import { LANE_VERSION, type Lane } from "./lanes.ts";
 import { initParsers } from "./parse.ts";
-import { connect, getMeta } from "./store.ts";
+import { UserError, connect, getMeta } from "./store.ts";
 
 const EDIT_EVENT = `(e.changes LIKE '%"added"%' OR e.changes LIKE '%"body"%' OR e.changes LIKE '%"signature"%' OR e.changes LIKE '%"renamed"%')`;
 const FIX_EVENT = `(e.changes LIKE '%"body"%' OR e.changes LIKE '%"signature"%')`;
@@ -93,7 +93,7 @@ export async function backtest(
   await initParsers();
   const db = connect(repo);
   try {
-    if (!getMeta(db).replay_head) throw new Error("the backtest needs the change map: run `cis index --history` first");
+    if (!getMeta(db).replay_head) throw new UserError("the backtest needs the change map: run `cis index --history` first");
     const commits = db.prepare("SELECT idx, sha, time, subject FROM commits ORDER BY idx").all() as {
       idx: number;
       sha: string;
@@ -108,7 +108,7 @@ export async function backtest(
     const lo = commits.findIndex((c) => c.idx > 0 && c.time >= from);
     const hi = commits.findLastIndex((c) => c.time <= until);
     const inWindow = lo >= 0 && hi >= lo ? commits.slice(lo, hi + 1) : [];
-    if (!inWindow.length) throw new Error("no changes in the window: widen --since or shorten --window");
+    if (!inWindow.length) throw new UserError("no changes in the window: widen --since or shorten --window");
     say(`backtesting ${inWindow.length} changes (${since}, fixes within ${windowDays} days)`);
 
     const editedAt = db.prepare(`SELECT e.lid, e.fid FROM fn_events e WHERE e.idx = ? AND ${EDIT_EVENT}`);
@@ -173,7 +173,7 @@ function sinceToTime(since: string, last: number): number {
   }
   if (since === "all") return 0;
   const t = Date.parse(since);
-  if (Number.isNaN(t)) throw new Error(`can't read --since '${since}' (try "1 year ago" or 2025-01-01)`);
+  if (Number.isNaN(t)) throw new UserError(`can't read --since '${since}' (try "1 year ago" or 2025-01-01)`);
   return Math.floor(t / 1000);
 }
 

@@ -37,6 +37,7 @@ cis show lib/billing.ts                   # every function in a file
 cis history parseInvoice                  # every change to one function, oldest first
 cis flow serveStatic                      # how a function runs: branches, loops, early exits, calls
 cis entries --app api                     # where execution starts: routes, screens, handlers, CLIs, jobs
+cis flow "POST /checkout" --app api       # end to end from an entry point, 3 calls deep (--depth N)
 cis card                                  # what this branch (and uncommitted work) does, vs the default branch
 cis card main..feature                    # or any range; A...B compares from the merge-base
 cis status
@@ -83,6 +84,38 @@ AI layer (#37). End-to-end flows across functions, from an entry point, are next
 
 Inline handlers are kept with their lines; a handler built by a factory (`createExpressMiddleware({...})`)
 starts at the factory, resolved across packages. An unknown framework falls back to exports, never to a guess.
+
+### End to end
+
+`cis flow "<entry>"` follows an entry point through the code, one app at a time. Each call it makes is marked:
+
+| Mark | Meaning |
+|---|---|
+| `▾ name()` | expanded: its own flow is shown underneath |
+| `▸ name()` | collapsed: past the depth or the ~40-line budget (`--depth N` to open) |
+| `↺ name()` | already shown above, or recursion |
+| `name() → @acme/ui` | a call into another workspace package: one box, not its code |
+| `name() ⇢ database` | where the flow leaves the code: `database`, `http`, `queue` or `sdk` |
+| `?name()` | a call that doesn't resolve: shown, never guessed |
+
+```text
+POST /checkout → inline handler   apps/api/src/server.ts:4
+├─ if !req.body              → return res.status(400).end()
+└─ ▾ checkout() → res.json()
+   └▾ checkout()  apps/api/src/checkout.ts:3 · no tests
+      ├─ ▾ validate() → done() → ▾ price() → db.query() ⇢ database → fetch() ⇢ http → ?mystery()
+      │  ├▾ validate()  apps/api/src/checkout.ts:12 · internal
+      │  │  └─ if !cart.items            → throw new Error('empty')
+      │  └▾ price()  apps/api/src/checkout.ts:13 · internal
+      │     └─ return discount(cart)   ▸ discount()
+      └─ return format(total)   format() → @shop/money
+```
+
+Boundaries come from imports: a call on a database, HTTP, queue or SDK client, or on a module of yours that
+wraps one. Method calls on local objects and calls to a function's own parameters aren't marked unknown;
+they're the noise that would bury the flow. Without type information (#7), a client passed in as a typed
+parameter isn't recognised as a boundary yet; following a flow into another service needs runtime traces
+(#14).
 
 ### Monorepos
 

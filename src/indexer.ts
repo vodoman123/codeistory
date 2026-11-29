@@ -17,7 +17,7 @@ import { LinkIndex } from "./links.ts";
 import * as owners from "./owners.ts";
 import { initParsers, isSourcePath, parseFile, type FileFacts } from "./parse.ts";
 import { replay, type ReplayStats } from "./replay.ts";
-import { connect, setMeta } from "./store.ts";
+import { UserError, connect, setMeta } from "./store.ts";
 
 const MAX_FILE_BYTES = 1_000_000;
 const BLAME_CONCURRENCY = 8;
@@ -87,7 +87,7 @@ export async function build(
   let inScope = (_p: string) => true;
   if (opts.app) {
     const dirs = scopeDirs(ws.apps, opts.app);
-    if (!dirs) throw new Error(`no app named '${opts.app}' (see \`cis apps\`)`);
+    if (!dirs) throw new UserError(`no app named '${opts.app}' (see \`cis apps\`)`);
     inScope = (p) => dirs.some((d) => d === "" ? appOf(ws.apps, p)?.dir === "" : p === d || p.startsWith(d + "/"));
   }
   const paths = allFiles.filter((p) => isSourcePath(p) && inScope(p));

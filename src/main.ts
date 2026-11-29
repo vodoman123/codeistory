@@ -5,12 +5,13 @@ import { parseArgs } from "node:util";
 import * as gitlog from "./gitlog.ts";
 import { backtest, renderBacktest, saveReport } from "./backtest.ts";
 import { buildCard, renderCard, resolveRange } from "./card.ts";
+import { e2eFlow, renderE2E, type FlowStart } from "./e2e.ts";
 import { flowOf, renderFlow } from "./flow.ts";
 import { build } from "./indexer.ts";
 import { initParsers } from "./parse.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { connect, NoIndexError } from "./store.ts";
+import { connect, UserError } from "./store.ts";
 import * as views from "./views.ts";
 
 const HELP = `cis — code is story: a per-function map of your codebase
@@ -24,7 +25,8 @@ Commands:
         [--app <name>]             index one app and the packages it uses (large monorepos)
                                    Once a change map exists, plain \`index\` keeps it current cheaply.
   history <function>               every change to one function, oldest first
-  flow <function>                  how a function runs: its branches, loops, early exits and calls
+  flow <function> [--depth N]      how a function runs: its branches, loops, early exits and calls
+  flow "<entry>" [--app A]         end to end from an entry point (see cis entries), 3 calls deep
   backtest [--since <when>] [--window <days>]
                                    do careful-lane changes need more fixes later? (needs --history)
   card [A..B | A...B] [--all]      what a change does: functions changed, gaps opened and closed
@@ -69,6 +71,7 @@ export async function main(argv: string[]): Promise<number> {
       history: { type: "boolean", default: false },
       window: { type: "string" },
       app: { type: "string" },
+      depth: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -157,12 +160,40 @@ export async function main(argv: string[]): Promise<number> {
       const query = rest[0];
       if (!query) fail("flow needs a function name, id or path:name", 2);
       const db = connect(repo);
+      const depth = values.depth !== undefined ? Number(values.depth) : undefined;
+      // An entry point by its label ("GET /users", "screen /cart"): end to end.
+      const entries = views.entryRows(db, values.app).filter((e) => e.label.toLowerCase() === query.toLowerCase());
+      if (entries.length) {
+        if (new Set(entries.map((e) => e.app)).size > 1 && !values.app) {
+          print(`'${query}' is an entry point in ${new Set(entries.map((e) => e.app)).size} apps; pick one with --app:`);
+          for (const e of entries.slice(0, 25)) print(`  --app ${e.app}   ${e.path}:${e.line}`);
+          return 2;
+        }
+        const flows = [];
+        for (const e of entries.slice(0, values.all ? entries.length : 1)) {
+          const f = await e2eFlow(repo, db, e as FlowStart, depth ?? 3, limit ?? 40);
+          if (f) flows.push(f);
+        }
+        if (values.json) printJson(flows.length === 1 ? flows[0] : flows);
+        else print(flows.map(renderE2E).join("\n\n") || "That entry has no function to follow (its handler isn't in this repo).");
+        if (entries.length > 1 && !values.all && !values.json) print(`(${entries.length} entries match in this app; --all shows each)`);
+        return 0;
+      }
       const matches = views.findFunctions(db, query);
       if (!matches.length) fail(`no function matches '${query}'`);
       if (matches.length > 1 && !values.all) {
         print(`${matches.length} functions match '${query}'; pick one by id or pass --all:`);
         for (const m of matches.slice(0, 25)) print(`  ${m.id}`);
         return 2;
+      }
+      if (depth) {
+        // a function, followed through its calls
+        const m = matches[0];
+        const app = views.appRows(db).find((a) => views.pathInApp(views.appRows(db), a, m.path))?.name ?? "";
+        const f = await e2eFlow(repo, db, { app, kind: "function", label: `${m.name}()`, path: m.path, line: m.start, targetId: m.id, span: null, module: false }, depth, limit ?? 40);
+        if (values.json) printJson(f);
+        else print(f ? renderE2E(f) : "No control flow found.");
+        return 0;
       }
       await initParsers();
       const flows = [];
@@ -223,6 +254,6 @@ export async function main(argv: string[]): Promise<number> {
 export function run() {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
-    (e) => fail(e instanceof NoIndexError ? e.message : (e?.stack ?? String(e))),
+    (e) => fail(e instanceof UserError ? e.message : (e?.stack ?? String(e))),
   );
 }

@@ -293,6 +293,15 @@ export class LinkIndex {
     for (const p of [...(this.importersBySeg.get(lastSegment(key)) ?? [])]) if (this.files.has(p)) this.computeImports(p);
   }
 
+  /** The module key an import specifier in `path` resolves to, if it resolves in the repo. */
+  importKeyOf(path: string, spec: string): string | undefined {
+    for (const c of importCandidates(path, spec, this.aliases)) {
+      const m = this.modules.match(c);
+      if (m.length === 1) return m[0];
+    }
+    return undefined;
+  }
+
   resolve(callerPath: string, name: string): Entry[] {
     let cands = this.byShort.get(name);
     if (!cands) return [];

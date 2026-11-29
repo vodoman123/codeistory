@@ -1,0 +1,327 @@
+/**
+ * End-to-end flows (#32): follow an entry point through the code, one app at a time.
+ *
+ * Each function's branch structure (flow.ts) is stitched to the next along the calls it makes, to a depth
+ * limit and a line budget, so a real app's flow stays readable (~40 lines by default). Every call on the
+ * way is one of:
+ *   ▾ expanded   its own flow is shown underneath
+ *   ▸ collapsed  resolvable, but past the depth or the budget (raise --depth to open it)
+ *   ↺ repeat     already shown above, or recursion
+ *   → package    a call into another workspace package: one box, not its code
+ *   ⇢ boundary   where the flow leaves the code: database, http, queue, or a third-party SDK
+ *   ? unknown    a function call that doesn't resolve, shown rather than guessed (docs/DESIGN.md rule 3)
+ * Method calls on local objects (`c.header()`, `items.map()`) aren't shown as unknown: they're the noise
+ * that would bury the flow. Resolution improves with types (#7); following a flow into another service
+ * needs runtime traces (#14).
+ */
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { appOf, loadWorkspace, type App } from "./apps.ts";
+import { flowOf, flowOfModule, renderWith, type Flow, type Step } from "./flow.ts";
+import * as gitlog from "./gitlog.ts";
+import { LinkIndex, moduleKey } from "./links.ts";
+import { initParsers, isSourcePath, type Binding, type FileFacts } from "./parse.ts";
+import type { DB } from "./store.ts";
+
+export type Boundary = "database" | "http" | "queue" | "sdk";
+
+/** Packages that mean the flow leaves the code. Matched on the import specifier. */
+const BOUNDARIES: [RegExp, Boundary][] = [
+  [/^(@prisma\/client|prisma|drizzle-orm|knex|kysely|mongoose|mongodb|sequelize|typeorm|pg|postgres|mysql2?|sqlite3|better-sqlite3|@supabase\/supabase-js|@supabase\/ssr|redis|ioredis|@upstash\/redis|firebase\/firestore|@planetscale\/database|@neondatabase\/serverless|sqlalchemy|psycopg2?|asyncpg|pymongo|motor|peewee|django\.db|redis\.asyncio|sqlmodel)(\/|\.|$)/, "database"],
+  [/^(axios|node-fetch|got|ky|undici|superagent|cross-fetch|ofetch|requests|httpx|aiohttp|urllib3|urllib\.request)(\/|\.|$)/, "http"],
+  [/^(bullmq|bull|bee-queue|amqplib|kafkajs|@aws-sdk\/client-sqs|@google-cloud\/pubsub|celery|pika|kombu|rq|nats)(\/|\.|$)/, "queue"],
+  [/^(stripe|@aws-sdk\/|aws-sdk|boto3|openai|@anthropic-ai\/sdk|anthropic|firebase|firebase-admin|twilio|@sendgrid\/mail|resend|nodemailer|@slack\/|googleapis|expo-(?:notifications|location|camera|file-system|secure-store|web-browser|auth-session|apple-authentication|contacts|calendar|media-library|sensors|sms|mail-composer))(\/|\.|$)/, "sdk"],
+];
+const GLOBAL_BOUNDARIES: Record<string, Boundary> = { fetch: "http", XMLHttpRequest: "http" };
+const BUILTINS = new Set(
+  "console JSON Math Object Array Promise String Number Boolean Date Map Set WeakMap Symbol Error TypeError RegExp parseInt parseFloat isNaN setTimeout clearTimeout setInterval clearInterval queueMicrotask structuredClone encodeURIComponent decodeURIComponent encodeURI decodeURI require Buffer URL URLSearchParams Response Request Headers FormData Blob AbortController TextEncoder TextDecoder crypto process globalThis Reflect Proxy BigInt print len range str int float dict list set tuple isinstance getattr setattr hasattr super open sorted enumerate zip map filter any all min max sum abs round type iter next repr format vars id hash".split(" "),
+);
+
+export interface Target {
+  call: string;
+  kind: "fn" | "package" | "boundary" | "unknown";
+  fid?: string;
+  path?: string;
+  pkg?: string;
+  boundary?: Boundary;
+  state?: "expanded" | "collapsed" | "repeat";
+  flow?: Expanded;
+}
+
+export interface Expanded extends Flow {
+  fid?: string;
+  app: string;
+  gaps: string[];
+  tests: number;
+}
+
+export interface E2E {
+  entry: { app: string; kind: string; label: string; path: string; line: number };
+  root: Expanded;
+  depth: number;
+  shown: number; // functions expanded
+  collapsed: number;
+  unknown: string[];
+  boundaries: Boundary[];
+}
+
+interface Ctx {
+  repo: string;
+  db: DB;
+  links: LinkIndex;
+  facts: Map<string, FileFacts>;
+  apps: App[];
+  app: string;
+  maxDepth: number;
+  budget: number; // lines left
+  seen: Set<string>;
+  files: Map<string, string>;
+  fnRow: ReturnType<DB["prepare"]>;
+  stats: { shown: number; collapsed: number; unknown: Set<string>; boundaries: Set<Boundary> };
+}
+
+const boundaryOf = (spec: string): Boundary | undefined => BOUNDARIES.find(([rx]) => rx.test(spec))?.[1];
+const isRelative = (spec: string) => spec.startsWith(".") || spec.startsWith("@/") || spec.startsWith("~/");
+
+/** The current code's facts and links, from the index. */
+export function loadLinks(repo: string, db: DB): { links: LinkIndex; facts: Map<string, FileFacts>; apps: App[] } {
+  const ws = loadWorkspace(repo, gitlog.listFiles(repo), isSourcePath);
+  const links = new LinkIndex(ws.aliases);
+  const facts = new Map<string, FileFacts>();
+  for (const r of db.prepare("SELECT path, facts FROM file_cache").all() as { path: string; facts: string }[]) {
+    const ff = JSON.parse(r.facts) as FileFacts;
+    facts.set(r.path, ff);
+    links.set(r.path, ff);
+  }
+  links.flush();
+  return { links, facts, apps: ws.apps };
+}
+
+function source(ctx: Ctx, path: string): string {
+  let s = ctx.files.get(path);
+  if (s === undefined) {
+    s = readFileSync(join(ctx.repo, path), "utf8");
+    ctx.files.set(path, s);
+  }
+  return s;
+}
+
+/** What a call in `path` reaches. null = a method on a local object: not worth a box. */
+function resolveCall(ctx: Ctx, path: string, call: string, locals: Set<string> = new Set()): Target | null {
+  const ff = ctx.facts.get(path);
+  const bindings: Binding[] = ff?.bindings ?? [];
+  const parts = call.split(".");
+  const root = parts[0];
+  const prop = parts.at(-1)!;
+  if (root === "…" || root === "this" || root === "self" || root === "super") return null;
+  if (locals.has(root)) return null; // a parameter or local: a callback passed in, or a value built here
+  if (parts.length > 1 && BUILTINS.has(root) && !bindings.some((b) => b.name === root)) return null; // console.log, JSON.parse
+
+  const binding = bindings.find((b) => b.name === root);
+  if (binding && !isRelative(binding.spec)) {
+    const kind = boundaryOf(binding.spec);
+    // a workspace package (resolves in the repo) or an external one
+    const hits = ctx.links.resolve(path, parts.length === 1 ? (binding.imported === "default" || binding.imported === "*" ? root : binding.imported) : prop);
+    if (hits.length === 1 && !kind) return fnTarget(ctx, call, hits[0].id, hits[0].path);
+    if (kind) return { call, kind: "boundary", boundary: kind, pkg: binding.spec };
+    // Other external libraries (react, lodash, a router) aren't worth a box; workspace packages resolve above.
+    return null;
+  }
+  if (parts.length === 1) {
+    if (GLOBAL_BOUNDARIES[root]) return { call, kind: "boundary", boundary: GLOBAL_BOUNDARIES[root] };
+    const hits = ctx.links.resolve(path, root);
+    if (hits.length === 1) return fnTarget(ctx, call, hits[0].id, hits[0].path);
+    if (BUILTINS.has(root)) return null; // len(), parseInt(): only once nothing in the repo or an import claims the name
+    // Capitalised names are constructors (`new TRPCError()`, `new ReadableStream()`): types, not unknown code.
+    return /^[a-z_$][\w$]*$/.test(root) ? { call, kind: "unknown" } : null;
+  }
+  // obj.method(): only when obj is something we know, an import of a repo module or a class
+  if (binding) {
+    const hits = ctx.links.resolve(path, prop);
+    if (hits.length === 1) return fnTarget(ctx, call, hits[0].id, hits[0].path);
+    // `supabase.from()` where supabase comes from a module that wraps a database client
+    const key = [...ctx.links.paths()].find((p) => moduleKey(p) === ctx.links.importKeyOf(path, binding.spec));
+    const wrapped = key ? (ctx.facts.get(key)?.imports ?? []).map(boundaryOf).find(Boolean) : undefined;
+    if (wrapped) return { call, kind: "boundary", boundary: wrapped, pkg: binding.spec };
+    return null;
+  }
+  // `supabase.from()` inside the module that creates the client: a module-level value built from a boundary package
+  if (/^[a-z_$][\w$]*$/.test(root)) {
+    const kinds = (ff?.imports ?? []).map(boundaryOf).filter(Boolean) as Boundary[];
+    if (kinds.length && new RegExp(`^(?:export\\s+)?(?:const|let|var)\\s+${root}\\b|^${root}\\s*=`, "m").test(source(ctx, path))) {
+      return { call, kind: "boundary", boundary: kinds[0] };
+    }
+  }
+  if (/^[A-Z]/.test(root) && parts.length === 2) {
+    const hits = ctx.links.resolve(path, prop).filter((h) => h.fn.name.startsWith(root + "."));
+    if (hits.length === 1) return fnTarget(ctx, call, hits[0].id, hits[0].path);
+  }
+  return null;
+}
+
+function fnTarget(ctx: Ctx, call: string, fid: string, path: string): Target {
+  const app = appOf(ctx.apps, path);
+  if (app && app.name !== ctx.app && app.kind === "library" && ctx.app !== "") return { call, kind: "package", pkg: app.name, fid, path };
+  return { call, kind: "fn", fid, path };
+}
+
+const callsOf = (s: Step): string[] => ("calls" in s ? s.calls : []);
+const bodiesOf = (s: Step): Step[][] => {
+  switch (s.k) {
+    case "if":
+      return [s.then, ...(s.else ? [s.else] : [])];
+    case "switch":
+      return s.cases.map((c) => c.body);
+    case "loop":
+      return [s.body];
+    case "try":
+      return [s.body, ...(s.catch ? [s.catch.body] : []), ...(s.finally ? [s.finally] : [])];
+    case "returnsFn":
+      return [s.body];
+    default:
+      return [];
+  }
+};
+
+function countLines(steps: Step[]): number {
+  return steps.reduce((n, s) => n + 1 + bodiesOf(s).reduce((m, b) => m + countLines(b), 0), 0);
+}
+
+function expand(ctx: Ctx, fn: { fid?: string; path: string; name: string; start: number; end: number; module?: boolean }, depth: number, ancestors: Set<string>): Expanded | null {
+  const src = source(ctx, fn.path);
+  const flow = fn.module ? flowOfModule(fn.path, src, fn.name, fn.start, fn.end) : flowOf(fn.path, src, fn.name, fn.start, fn.end);
+  if (!flow) return null;
+  const row = fn.fid ? (ctx.fnRow.get(fn.fid) as { tests: string; gaps: string } | undefined) : undefined;
+  const out: Expanded = { ...flow, fid: fn.fid, app: appOf(ctx.apps, fn.path)?.name ?? "", gaps: row ? JSON.parse(row.gaps) : [], tests: row ? JSON.parse(row.tests).length : 0 };
+  ctx.budget -= countLines(flow.steps) + 1;
+  if (fn.fid) ctx.seen.add(fn.fid);
+  const inner = new Set(ancestors);
+  if (fn.fid) inner.add(fn.fid);
+  const locals = new Set(flow.locals);
+
+  const visit = (steps: Step[]) => {
+    for (const s of steps) {
+      const targets: Target[] = [];
+      for (const c of callsOf(s)) {
+        const t = resolveCall(ctx, fn.path, c, locals);
+        if (!t) continue;
+        if (t.kind === "unknown") ctx.stats.unknown.add(c);
+        if (t.kind === "boundary") ctx.stats.boundaries.add(t.boundary!);
+        if (t.kind === "fn" && t.fid) {
+          if (inner.has(t.fid) || ctx.seen.has(t.fid)) t.state = "repeat";
+          else if (depth < ctx.maxDepth && ctx.budget > 0) {
+            const row = ctx.db.prepare("SELECT name, path, start, end FROM functions WHERE id = ?").get(t.fid) as { name: string; path: string; start: number; end: number } | undefined;
+            const child = row ? expand(ctx, { fid: t.fid, ...row }, depth + 1, inner) : null;
+            if (child) {
+              t.state = "expanded";
+              t.flow = child;
+              ctx.stats.shown++;
+            } else t.state = "collapsed";
+          } else {
+            t.state = "collapsed";
+            ctx.stats.collapsed++;
+          }
+        }
+        targets.push(t);
+      }
+      if (targets.length) (s as Step & { targets?: Target[] }).targets = targets;
+      for (const b of bodiesOf(s)) visit(b);
+    }
+  };
+  visit(out.steps);
+  return out;
+}
+
+export interface FlowStart {
+  app: string;
+  kind: string;
+  label: string;
+  path: string;
+  line: number;
+  targetId: string | null;
+  span: [number, number] | null;
+  module: boolean;
+}
+
+export async function e2eFlow(repo: string, db: DB, start: FlowStart, maxDepth = 3, budget = 40): Promise<E2E | null> {
+  await initParsers();
+  const { links, facts, apps } = loadLinks(repo, db);
+  const ctx: Ctx = {
+    repo, db, links, facts, apps, app: start.app, maxDepth, budget, seen: new Set(), files: new Map(),
+    fnRow: db.prepare("SELECT tests, gaps FROM functions WHERE id = ?"),
+    stats: { shown: 0, collapsed: 0, unknown: new Set(), boundaries: new Set() },
+  };
+  let fn: { fid?: string; path: string; name: string; start: number; end: number; module?: boolean } | null = null;
+  if (start.targetId) {
+    const r = db.prepare("SELECT name, path, start, end FROM functions WHERE id = ?").get(start.targetId) as { name: string; path: string; start: number; end: number } | undefined;
+    if (r) fn = { fid: start.targetId, ...r };
+  }
+  if (!fn && start.span) fn = { path: start.path, name: start.label, start: start.span[0], end: start.span[1], module: start.module };
+  if (!fn) return null;
+  const root = expand(ctx, fn, 0, new Set());
+  if (!root) return null;
+  return {
+    entry: { app: start.app, kind: start.kind, label: start.label, path: start.path, line: start.line },
+    root,
+    depth: maxDepth,
+    shown: ctx.stats.shown,
+    collapsed: ctx.stats.collapsed,
+    unknown: [...ctx.stats.unknown].sort(),
+    boundaries: [...ctx.stats.boundaries].sort(),
+  };
+}
+
+// ---------------------------------------------------------------- rendering
+
+function health(f: Expanded): string {
+  const parts = [`${f.path}:${f.start}`];
+  if (f.fid) parts.push(f.tests ? `${f.tests} test file${f.tests === 1 ? "" : "s"}` : f.gaps.includes("no-tests") ? "no tests" : "internal");
+  return parts.join(" · ");
+}
+
+function hooksFor(): Parameters<typeof renderWith>[0] {
+  const targetsOf = (s: Step) => (s as Step & { targets?: Target[] }).targets ?? [];
+  const self = {
+    label(s: Step, call: string) {
+      const t = targetsOf(s).find((x) => x.call === call);
+      if (!t) return `${call}()`;
+      if (t.kind === "boundary") return `${call}() ⇢ ${t.boundary}`;
+      if (t.kind === "package") return `${call}() → ${t.pkg}`;
+      if (t.kind === "unknown") return `?${call}()`;
+      return `${t.state === "expanded" ? "▾" : t.state === "repeat" ? "↺" : "▸"} ${call}()`;
+    },
+    open(s: Step) {
+      return targetsOf(s).some((t) => t.state === "expanded");
+    },
+    suffix(s: Step) {
+      if (s.k === "do") return ""; // a do-line already shows every call with its mark
+      const shown = targetsOf(s).filter((t) => t.state !== "expanded").map((t) => self.label(s, t.call));
+      return shown.length ? `   ${shown.join("  ")}` : "";
+    },
+    children(s: Step, prefix: string): string[] {
+      const out: string[] = [];
+      const expanded = targetsOf(s).filter((t) => t.state === "expanded" && t.flow);
+      expanded.forEach((t, i) => {
+        const last = i === expanded.length - 1;
+        const f = t.flow!;
+        out.push(`${prefix}${last ? "└" : "├"}▾ ${f.name}()  ${health(f)}`);
+        out.push(...renderWith(self, f.steps, prefix + (last ? "   " : "│  ")));
+      });
+      return out;
+    },
+  };
+  return self;
+}
+
+export function renderE2E(e: E2E): string {
+  const head = `${e.entry.label} → ${e.root.name === e.entry.label ? "inline handler" : `${e.root.name}()`}`;
+  const lines = [`${head}   ${health(e.root)}`];
+  lines.push(...renderWith(hooksFor(), e.root.steps));
+  const notes = [`${e.shown} call${e.shown === 1 ? "" : "s"} expanded (depth ${e.depth})`];
+  if (e.collapsed) notes.push(`${e.collapsed} collapsed (▸; --depth to open)`);
+  if (e.boundaries.length) notes.push(`leaves the code: ${e.boundaries.join(", ")}`);
+  if (e.unknown.length) notes.push(`${e.unknown.length} unresolved (?): ${e.unknown.slice(0, 6).join(", ")}${e.unknown.length > 6 ? ", …" : ""}`);
+  lines.push("", notes.join(" · "));
+  return lines.join("\n");
+}

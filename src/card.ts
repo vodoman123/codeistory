@@ -19,7 +19,7 @@ import * as owners from "./owners.ts";
 import { initParsers, isSourcePath, isTestPath } from "./parse.ts";
 import { FactsCache, wantedChange } from "./replay.ts";
 import { applyStep, gapsOf, snapOf, sourceIds, type FileChange, type Snap, type StepEvent } from "./step.ts";
-import { connect, type DB } from "./store.ts";
+import { UserError, connect, type DB } from "./store.ts";
 
 const GAP_TEXT: Record<string, string> = { "no-tests": "no tests", "no-doc": "no doc" };
 
@@ -69,13 +69,13 @@ export function resolveRange(repo: string, spec?: string): CardRange {
     const headRef = b || "HEAD";
     const head = gitlog.revParse(repo, headRef);
     const baseSha = gitlog.revParse(repo, a || "HEAD");
-    if (!head || !baseSha) throw new Error(`can't resolve '${spec}'`);
+    if (!head || !baseSha) throw new UserError(`can't resolve '${spec}'`);
     const base = three ? gitlog.mergeBase(repo, baseSha, head) : baseSha;
-    if (!base) throw new Error(`no merge-base for '${spec}'`);
+    if (!base) throw new UserError(`no merge-base for '${spec}'`);
     return { base, head, baseRef: a || "HEAD", headRef };
   }
   const head = gitlog.head(repo);
-  if (!head) throw new Error("the repository has no commits yet");
+  if (!head) throw new UserError("the repository has no commits yet");
   const def = gitlog.mainRef(repo);
   const branch = gitlog.currentBranch(repo) ?? "HEAD";
   // On the default branch itself (or with none), the card covers uncommitted work only.

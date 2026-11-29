@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 export type DB = DatabaseSync;
 
-const SCHEMA_VERSION = "9"; // bump whenever parse output or the schema changes, to drop stale cache
+const SCHEMA_VERSION = "10"; // bump whenever parse output or the schema changes, to drop stale cache
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -97,7 +97,9 @@ CREATE INDEX IF NOT EXISTS functions_short ON functions(short);
 
 export const dbPath = (repo: string) => join(repo, ".codeistory", "index.db");
 
-export class NoIndexError extends Error {}
+/** A mistake the user can fix (unknown app, missing index): printed as a message, never a stack trace. */
+export class UserError extends Error {}
+export class NoIndexError extends UserError {}
 
 export function connect(repo: string, create = false): DB {
   const path = dbPath(repo);

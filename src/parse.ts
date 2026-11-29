@@ -56,7 +56,61 @@ export interface FileFacts {
   imports: string[]; // import specifiers, used to break ties when resolving names
   reexports: string[]; // `export … from` specifiers (and a Python __init__'s imports): barrels pass these through
   entries: EntryFact[]; // where execution can start in this file (#31)
+  bindings: Binding[]; // local names imports introduce, so a flow knows what `db` in db.query() is (#32)
   defaultExport?: { name?: string; start: number; end: number; fetch?: boolean }; // file-route frameworks use it
+}
+
+/** A local name an import introduces: `import { supabase as db } from './lib'` → { name: "db", spec: "./lib", imported: "supabase" }. */
+export interface Binding {
+  name: string;
+  spec: string;
+  imported: string; // the exported name, "default", or "*" for a namespace
+}
+
+function importBindings(root: Node, lang: Lang): Binding[] {
+  const out: Binding[] = [];
+  for (const n of namedKids(root)) {
+    if (lang !== "python") {
+      if (n.type === "import_statement") {
+        const spec = text(field(n, "source")).replace(/^['"]|['"]$/g, "");
+        const clause = namedKids(n).find((c) => c.type === "import_clause");
+        for (const c of clause ? namedKids(clause) : []) {
+          if (c.type === "identifier") out.push({ name: c.text, spec, imported: "default" });
+          else if (c.type === "namespace_import") {
+            const id = namedKids(c).find((x) => x.type === "identifier");
+            if (id) out.push({ name: id.text, spec, imported: "*" });
+          } else if (c.type === "named_imports") {
+            for (const sp of namedKids(c).filter((x) => x.type === "import_specifier")) {
+              const name = text(field(sp, "name"));
+              out.push({ name: text(field(sp, "alias")) || name, spec, imported: name });
+            }
+          }
+        }
+      } else if (n.type === "lexical_declaration" || n.type === "variable_declaration") {
+        // const x = require('y') · const { a } = require('y')
+        for (const d of namedKids(n).filter((x) => x.type === "variable_declarator")) {
+          const v = field(d, "value");
+          if (v?.type !== "call_expression" || text(field(v, "function")) !== "require") continue;
+          const spec = (namedKids(field(v, "arguments") ?? v)[0]?.text ?? "").replace(/^['"`]|['"`]$/g, "");
+          const id = field(d, "name");
+          if (id?.type === "identifier") out.push({ name: id.text, spec, imported: "default" });
+          else if (id?.type === "object_pattern") for (const p of namedKids(id)) out.push({ name: p.text.split(":").at(-1)!.trim(), spec, imported: p.text.split(":")[0].trim() });
+        }
+      }
+    } else if (n.type === "import_statement") {
+      for (const c of namedKids(n)) {
+        if (c.type === "dotted_name") out.push({ name: c.text.split(".")[0], spec: c.text, imported: "*" });
+        else if (c.type === "aliased_import") out.push({ name: text(field(c, "alias")), spec: text(field(c, "name")), imported: "*" });
+      }
+    } else if (n.type === "import_from_statement") {
+      const spec = text(field(n, "module_name"));
+      for (const c of namedKids(n).filter((x) => x !== field(n, "module_name"))) {
+        if (c.type === "dotted_name") out.push({ name: c.text, spec, imported: c.text });
+        else if (c.type === "aliased_import") out.push({ name: text(field(c, "alias")), spec, imported: text(field(c, "name")) });
+      }
+    }
+  }
+  return out;
 }
 
 /** An entry point seen in the syntax: a route registration, a serve() call, a __main__ block, a CLI command. */
@@ -466,11 +520,12 @@ export function parseFile(path: string, source: string): FileFacts | null {
   // A package's __init__.py is its barrel: `from .client import Client` makes Client importable from the package.
   if (lang === "python" && /(^|\/)__init__\.py$/.test(path)) reexports.push(...imports);
   const { entries, defaultExport } = findEntries(tree.rootNode, lang);
+  const bindings = importBindings(tree.rootNode, lang);
   tree.delete(); // WASM memory isn't garbage-collected
   if (aliases.size) {
     const real = (c: string) => aliases.get(c) ?? c;
     for (const fn of functions) fn.calls = fn.calls.map(real);
-    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports, entries, defaultExport };
+    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports, entries, defaultExport, bindings };
   }
-  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports, entries, defaultExport };
+  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports, entries, defaultExport, bindings };
 }
