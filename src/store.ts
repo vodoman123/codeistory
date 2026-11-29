@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 export type DB = DatabaseSync;
 
-const SCHEMA_VERSION = "3"; // bump whenever parse output or the schema changes, to drop stale cache
+const SCHEMA_VERSION = "5"; // bump whenever parse output or the schema changes, to drop stale cache
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -46,6 +46,36 @@ CREATE TABLE IF NOT EXISTS functions (
   gaps TEXT                    -- json list of gap codes
 );
 CREATE INDEX IF NOT EXISTS functions_path ON functions(path);
+
+-- History, from replaying the default branch's first-parent chain (one row per PR merge or direct commit).
+-- Parse results keyed by content, shared across every commit that holds the same file version.
+CREATE TABLE IF NOT EXISTS blob_facts (key TEXT PRIMARY KEY, facts TEXT NOT NULL);  -- key = lang:blob
+
+CREATE TABLE IF NOT EXISTS commits (
+  idx INTEGER PRIMARY KEY,     -- 0 = the state before the replay window (baseline), then 1, 2, ... oldest first
+  sha TEXT UNIQUE, time INTEGER, author TEXT, subject TEXT,
+  is_fix INTEGER, is_merge INTEGER,
+  files_changed INTEGER        -- source files this commit changed
+);
+
+-- A lineage is one function across renames and moves; its id follows the function.
+CREATE TABLE IF NOT EXISTS lineages (lid INTEGER PRIMARY KEY, fid TEXT NOT NULL, alive INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS lineages_fid ON lineages(fid);
+
+-- One row each time something about a function changed: its facts after the change, and what changed.
+CREATE TABLE IF NOT EXISTS fn_events (
+  lid INTEGER, idx INTEGER,
+  fid TEXT,                    -- the function's id at that commit
+  changes TEXT,                -- json: baseline | added | removed | renamed | body | signature |
+                               --       doc-added | doc-removed | exported | unexported | tests-added | tests-lost
+  renamed_from TEXT,
+  kind TEXT, signature TEXT, body_hash TEXT, impl_hash TEXT, lines INTEGER,
+  has_doc INTEGER, exported INTEGER, nested INTEGER,
+  tests TEXT,                  -- json list of test files reaching it at that commit
+  gaps TEXT,                   -- json; coverage isn't known for past commits, so no-tests and no-doc only
+  PRIMARY KEY (lid, idx)
+);
+CREATE INDEX IF NOT EXISTS fn_events_idx ON fn_events(idx);
 CREATE INDEX IF NOT EXISTS functions_short ON functions(short);
 `;
 
@@ -63,7 +93,10 @@ export function connect(repo: string, create = false): DB {
   db.exec(SCHEMA);
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string } | undefined;
   if (row?.value !== SCHEMA_VERSION) {
-    db.exec("DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions;");
+    db.exec(
+      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; " +
+        "DELETE FROM commits; DELETE FROM lineages; DELETE FROM fn_events; DELETE FROM meta;",
+    );
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('schema', ?)").run(SCHEMA_VERSION);
   }
   return db;

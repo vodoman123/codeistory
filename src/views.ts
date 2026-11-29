@@ -139,6 +139,7 @@ export function functionDetail(db: DB, row: any) {
     callees: JSON.parse(row.callees) as string[],
     callers,
     gaps: JSON.parse(row.gaps) as string[],
+    history: historySummary(db, row.id),
   };
 }
 
@@ -161,11 +162,20 @@ export function renderFunction(d: FunctionDetail): string {
   else if (!d.coverage.lines) row("coverage", "no executable lines in report");
   else row("coverage", `${Math.round((100 * d.coverage.hit) / d.coverage.lines)}% of ${d.coverage.lines} lines`);
   row("doc", d.hasDoc ? "yes" : "no");
-  let hist = `${d.commits} commit${d.commits === 1 ? "" : "s"}`;
-  if (d.fixCommits) hist += ` (${d.fixCommits} look like fixes)`;
-  hist += ` · last changed ${d.lastChanged} · first seen ${d.firstSeen}`;
-  if (d.uncommittedLines) hist += ` · ${d.uncommittedLines} uncommitted lines`;
-  row("history", hist);
+  const h = d.history;
+  if (!h) row("history", "not replayed yet (run `cis index`)");
+  else if (!h.tracked) row("history", "not in committed history yet (new or uncommitted)");
+  else {
+    let line = `changed in ${h.changes} commit${h.changes === 1 ? "" : "s"} since ${h.since}`;
+    if (h.fixes) line += ` (${h.fixes} look like fixes)`;
+    if (h.renames) line += ` · renamed or moved ${h.renames}×`;
+    row("history", line + ` · \`cis history ${d.name}\``);
+  }
+  let blame = `from ${d.commits} commit${d.commits === 1 ? "" : "s"}`;
+  if (d.fixCommits) blame += ` (${d.fixCommits} look like fixes)`;
+  blame += ` · last changed ${d.lastChanged}`;
+  if (d.uncommittedLines) blame += ` · ${d.uncommittedLines} uncommitted lines`;
+  row("lines", blame);
   row("authors", d.topAuthors.map(([a, n]) => `${a} (${n} lines)`).join(", ") || "—");
   row("owners", d.owners.join(", ") || "— (no CODEOWNERS rule)");
   row("calls", shortList(d.callees));
@@ -190,4 +200,93 @@ export function status(db: DB) {
     coverageReports: JSON.parse(meta.coverage_reports ?? "[]") as string[],
     codeowners: meta.codeowners === "yes",
   };
+}
+
+// ---------------------------------------------------------------- history (from the replay)
+
+const CHANGE_LABEL: Record<string, string> = {
+  baseline: "existed",
+  added: "added",
+  removed: "removed",
+  renamed: "renamed",
+  body: "changed",
+  signature: "signature",
+  "doc-added": "doc added",
+  "doc-removed": "doc removed",
+  exported: "exported",
+  unexported: "unexported",
+  "tests-added": "tests +",
+  "tests-lost": "tests −",
+};
+const EDITS = new Set(["added", "body", "signature", "renamed"]);
+
+function lineageOf(db: DB, fid: string): number | null {
+  const row = db.prepare("SELECT lid FROM lineages WHERE fid = ? ORDER BY alive DESC, lid DESC LIMIT 1").get(fid) as
+    | { lid: number }
+    | undefined;
+  return row?.lid ?? null;
+}
+
+export function historyEvents(db: DB, fid: string) {
+  const lid = lineageOf(db, fid);
+  if (lid === null) return null;
+  return (
+    db
+      .prepare(
+        `SELECT e.idx, e.fid, e.changes, e.renamed_from, e.lines, e.tests, e.gaps, e.has_doc,
+                c.sha, c.time, c.author, c.subject, c.is_fix
+         FROM fn_events e JOIN commits c ON c.idx = e.idx WHERE e.lid = ? ORDER BY e.idx`,
+      )
+      .all(lid) as any[]
+  ).map((r) => ({
+    sha: r.sha as string,
+    date: date(r.time),
+    author: r.author as string,
+    subject: r.subject as string,
+    fix: !!r.is_fix,
+    fid: r.fid as string,
+    changes: JSON.parse(r.changes) as string[],
+    renamedFrom: (r.renamed_from as string | null) ?? undefined,
+    lines: r.lines as number,
+    tests: JSON.parse(r.tests) as string[],
+    gaps: JSON.parse(r.gaps) as string[],
+  }));
+}
+
+export type HistoryEvent = NonNullable<ReturnType<typeof historyEvents>>[number];
+
+function historySummary(db: DB, fid: string) {
+  const replayed = db.prepare("SELECT MIN(idx) AS lo, COUNT(*) AS n FROM commits").get() as { lo: number | null; n: number };
+  if (!replayed.n) return null;
+  const events = historyEvents(db, fid);
+  const first = db.prepare("SELECT time FROM commits ORDER BY idx LIMIT 1").get() as { time: number };
+  if (!events) return { tracked: false, changes: 0, fixes: 0, renames: 0, since: date(first.time) };
+  const edits = events.filter((e) => e.changes.some((c) => EDITS.has(c)));
+  return {
+    tracked: true,
+    changes: edits.length,
+    fixes: edits.filter((e) => e.fix).length,
+    renames: events.filter((e) => e.changes.includes("renamed")).length,
+    since: date(first.time),
+  };
+}
+
+export function renderHistory(fid: string, events: HistoryEvent[]): string {
+  const out = [`${fid}`];
+  const width = Math.min(Math.max(...events.map((e) => describe(e).length), 8), 34);
+  for (const e of events) {
+    const what = describe(e);
+    const subject = e.subject.length > 60 ? e.subject.slice(0, 59) + "…" : e.subject;
+    out.push(`  ${e.date}  ${e.sha.slice(0, 7)}  ${what.padEnd(width)}  ${e.fix ? "fix · " : ""}${subject}`);
+  }
+  const last = events.at(-1)!;
+  out.push("", `  now: ${last.lines} lines · ${last.tests.length} test file${last.tests.length === 1 ? "" : "s"} · gaps: ${last.gaps.map((g) => GAP_LABEL[g]).join(", ") || "none"}`);
+  return out.join("\n");
+}
+
+function describe(e: HistoryEvent): string {
+  const parts = e.changes.map((c) => CHANGE_LABEL[c] ?? c);
+  if (e.renamedFrom) parts[0] = `from ${e.renamedFrom.split("::")[1]}`;
+  if (e.renamedFrom && e.renamedFrom.split("::")[0] !== e.fid.split("::")[0]) parts[0] = `moved from ${e.renamedFrom}`;
+  return parts.join(", ");
 }

@@ -29,8 +29,16 @@ cis map                                   # files ranked worst first
 cis map app/                              # only under a path
 cis show parseInvoice                     # one function: tests, coverage, history, callers, gaps
 cis show lib/billing.ts                   # every function in a file
+cis history parseInvoice                  # every change to one function, oldest first
 cis status
 ```
+
+`cis index` also replays the default branch's history (the last year by default; `--since 2024-01-01` or
+`--since all` to change it, `--no-history` to skip). It walks the first-parent chain, so each step is one
+merged PR or direct commit, re-parses only the files that step changed, and records an event whenever a
+function was added, removed, renamed or moved, had its body or signature changed, gained or lost a doc, or
+gained or lost tests. A function keeps its history across renames and moves. Later runs continue from the
+last replayed commit. On hono (450 files), a year of merges replays in about 8 seconds.
 
 Every command takes `--json`. `cis` and `codeistory` are the same command.
 
@@ -59,7 +67,8 @@ npm run typecheck
 
 `src/cli.ts` is the entry point. It filters Node's experimental warnings for `node:sqlite`, then loads
 `src/main.ts`. Layout: `parse.ts` (tree-sitter), `gitlog.ts`, `coverage.ts`, `owners.ts`, `store.ts` (SQLite),
-`indexer.ts` (builds the index), `views.ts` (map, show, status).
+`links.ts` (incremental test and call resolution), `indexer.ts` (the current code), `replay.ts` (history),
+`views.ts` (map, show, history, status).
 
 ## Roadmap
 

@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { before, test } from "node:test";
 
-const { build, moduleKey, resolveImports } = await import("../src/indexer.ts");
+const { build } = await import("../src/indexer.ts");
+const { moduleKey, resolveImports } = await import("../src/links.ts");
 const { initParsers, parseFile } = await import("../src/parse.ts");
 const { patternToRegex } = await import("../src/owners.ts");
 const { readCobertura } = await import("../src/coverage.ts");
@@ -123,6 +124,13 @@ test("parses Python shapes", () => {
   assert.ok(by.public.hasDoc && by.public.exported);
   assert.ok(!by._private.exported);
   assert.equal(by["Store.get"].kind, "method");
+});
+
+test("aliased imports resolve to the original name", () => {
+  const ts = parseFile("a.test.ts", "import { serveStatic as base } from '.';\nit('x', () => base({}));\n")!;
+  assert.deepEqual(ts.fileCalls, ["it", "serveStatic"]);
+  const py = parseFile("test_a.py", "from pkg.mod import parse as p\n\ndef test_x():\n    p(1)\n")!;
+  assert.deepEqual(py.functions[0].calls, ["parse"]);
 });
 
 test("signature slicing survives non-ASCII text before the function", () => {

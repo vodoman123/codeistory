@@ -33,7 +33,8 @@ export interface Fn {
   start: number; // 1-based, inclusive
   end: number;
   signature: string;
-  bodyHash: string;
+  bodyHash: string; // whole definition, so a rename or signature change counts as a change
+  implHash: string; // body only, so a rename with the same body can be recognised as the same function
   hasDoc: boolean;
   exported: boolean;
   nested: boolean; // defined inside another function: not reachable from other files
@@ -55,6 +56,14 @@ export function langFor(path: string): Lang | null {
 }
 
 export const isTestPath = (path: string) => TEST_PATH.test(path);
+
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".expo", "vendor", "__pycache__", ".venv", "venv", "Pods"]);
+
+/** Files worth indexing: a supported language, not generated, not vendored. */
+export function isSourcePath(path: string): boolean {
+  if (!langFor(path) || path.endsWith(".d.ts") || /\.(min|bundle)\.js$/.test(path)) return false;
+  return !path.split("/").slice(0, -1).some((p) => SKIP_DIRS.has(p));
+}
 
 const parsers = new Map<Lang, Parser>();
 
@@ -157,13 +166,19 @@ function tsFnInfo(node: Node): [string, Node, Node | null] | null {
   return null;
 }
 
-function tsWalk(root: Node, functions: Fn[], fileCalls: string[], imports: string[]) {
+function tsWalk(root: Node, functions: Fn[], fileCalls: string[], imports: string[], aliases: Map<string, string>) {
   const stack: [Node, string, Fn | null][] = [[root, "", null]];
   while (stack.length) {
     const [node, prefix, current] = stack.pop()!;
     const t = node.type;
     if (t === "import_statement") {
       imports.push(text(field(node, "source")).replace(/^['"]|['"]$/g, ""));
+      // import { serveStatic as base } from '.': calls to base() are calls to serveStatic()
+      for (const spec of node.descendantsOfType("import_specifier")) {
+        const name = field(spec, "name");
+        const alias = field(spec, "alias");
+        if (name && alias) aliases.set(alias.text, name.text);
+      }
       continue;
     }
     const call = tsCallName(node);
@@ -193,6 +208,7 @@ function tsWalk(root: Node, functions: Fn[], fileCalls: string[], imports: strin
         end: measured.endPosition.row + 1,
         signature: signature(measured, body),
         bodyHash: bodyHash(measured.text),
+        implHash: bodyHash((body ?? measured).text),
         hasDoc: tsHasDoc(measured),
         exported: tsExported(measured),
         nested: current !== null,
@@ -223,7 +239,7 @@ function pyHasDoc(body: Node | null): boolean {
   return !!first && first.type === "expression_statement" && namedKids(first)[0]?.type === "string";
 }
 
-function pyWalk(root: Node, functions: Fn[], fileCalls: string[], imports: string[]) {
+function pyWalk(root: Node, functions: Fn[], fileCalls: string[], imports: string[], aliases: Map<string, string>) {
   const stack: [Node, string, Fn | null, boolean][] = [[root, "", null, false]];
   while (stack.length) {
     const [node, prefix, current, inClass] = stack.pop()!;
@@ -232,6 +248,13 @@ function pyWalk(root: Node, functions: Fn[], fileCalls: string[], imports: strin
       const mod = field(node, "module_name");
       if (mod) imports.push(mod.text);
       else for (const c of namedKids(node)) if (c.type === "dotted_name") imports.push(c.text);
+      // from x import parse as p: calls to p() are calls to parse()
+      for (const a of namedKids(node)) {
+        if (a.type !== "aliased_import") continue;
+        const name = field(a, "name")?.text.split(".").at(-1);
+        const alias = field(a, "alias")?.text;
+        if (name && alias) aliases.set(alias, name);
+      }
       continue;
     }
     const call = pyCallName(node);
@@ -255,6 +278,7 @@ function pyWalk(root: Node, functions: Fn[], fileCalls: string[], imports: strin
         end: measured.endPosition.row + 1,
         signature: signature(node, body),
         bodyHash: bodyHash(node.text),
+        implHash: bodyHash((body ?? node).text),
         hasDoc: pyHasDoc(body),
         exported: !name.startsWith("_") && current === null,
         nested: current !== null,
@@ -281,7 +305,13 @@ export function parseFile(path: string, source: string): FileFacts | null {
   const functions: Fn[] = [];
   const fileCalls: string[] = [];
   const imports: string[] = [];
-  (lang === "python" ? pyWalk : tsWalk)(tree.rootNode, functions, fileCalls, imports);
+  const aliases = new Map<string, string>();
+  (lang === "python" ? pyWalk : tsWalk)(tree.rootNode, functions, fileCalls, imports, aliases);
   tree.delete(); // WASM memory isn't garbage-collected
+  if (aliases.size) {
+    const real = (c: string) => aliases.get(c) ?? c;
+    for (const fn of functions) fn.calls = fn.calls.map(real);
+    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports };
+  }
   return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports };
 }

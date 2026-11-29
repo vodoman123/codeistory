@@ -99,3 +99,123 @@ export async function blame(repo: string, path: string): Promise<Blame> {
   }
   return { lines, meta };
 }
+
+// ---------------------------------------------------------------- replay plumbing
+
+export interface Change {
+  status: string; // A, M, D, T, R (rename), C (copy)
+  path: string; // new path (or the deleted path for D)
+  from?: string; // old path for R and C
+  blob: string; // new blob ("0"*40 for D)
+  mode: string; // new mode: 100644/100755 are files; 120000 symlinks and 160000 submodules are skipped
+}
+
+export interface LoggedCommit extends Commit {
+  parents: string[];
+  changes: Change[];
+}
+
+/** Strip git's C-style quoting from a path ("a\tb" or "caf\303\251"). */
+function unquote(p: string): string {
+  if (!p.startsWith('"')) return p;
+  const bytes: number[] = [];
+  const s = p.slice(1, -1);
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== "\\") {
+      bytes.push(...Buffer.from(s[i]));
+      continue;
+    }
+    const c = s[++i];
+    if (/[0-7]/.test(c)) {
+      bytes.push(parseInt(s.slice(i, i + 3), 8));
+      i += 2;
+    } else bytes.push(({ n: 10, t: 9, '"': 34, "\\": 92 } as Record<string, number>)[c] ?? c.charCodeAt(0));
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+/**
+ * Commits on the first-parent chain (oldest first), each with its diff against its first parent.
+ * On a branch that merges PRs, each entry is one PR's whole change.
+ */
+export function firstParentLog(repo: string, range: string[], since?: string): LoggedCommit[] {
+  const args = [
+    "-c", "core.quotePath=false",
+    "log", "--first-parent", "--reverse", "--diff-merges=first-parent", "--raw", "--no-abbrev", "-M",
+    "--format=%x00%H%x1f%P%x1f%an%x1f%at%x1f%s",
+  ];
+  if (since) args.push(`--since=${since}`);
+  const out = git(repo, [...args, ...range]);
+  const commits: LoggedCommit[] = [];
+  for (const chunk of out.split("\0")) {
+    if (!chunk.trim()) continue;
+    const [header, ...lines] = chunk.split("\n");
+    const [sha, parents, author, at, ...rest] = header.split("\x1f");
+    const changes: Change[] = [];
+    for (const line of lines) {
+      if (!line.startsWith(":")) continue;
+      const tab = line.indexOf("\t");
+      const [, mode, , blob, status] = line.slice(1, tab).split(" ");
+      const paths = line.slice(tab + 1).split("\t").map(unquote);
+      const s = status[0];
+      if (s === "R" || s === "C") changes.push({ status: s, from: paths[0], path: paths[1], blob, mode });
+      else changes.push({ status: s, path: paths[0], blob, mode });
+    }
+    commits.push({ sha, parents: parents ? parents.split(" ") : [], author, time: Number(at), subject: rest.join("\x1f"), changes });
+  }
+  return commits;
+}
+
+/** Every file at a commit: path → [blob, mode]. */
+export function lsTree(repo: string, commit: string): Map<string, [string, string]> {
+  const out = git(repo, ["ls-tree", "-r", "-z", commit]);
+  const files = new Map<string, [string, string]>();
+  for (const entry of out.split("\0")) {
+    if (!entry) continue;
+    const tab = entry.indexOf("\t");
+    const [mode, type, blob] = entry.slice(0, tab).split(" ");
+    if (type === "blob") files.set(entry.slice(tab + 1), [blob, mode]);
+  }
+  return files;
+}
+
+/** Read many blobs with one `git cat-file --batch` per chunk, instead of one process per file. */
+export function readBlobs(repo: string, blobs: string[], chunk = 1000): Map<string, Buffer> {
+  const result = new Map<string, Buffer>();
+  for (let i = 0; i < blobs.length; i += chunk) {
+    const part = blobs.slice(i, i + chunk);
+    const out = execFileSync("git", ["-C", repo, "cat-file", "--batch"], {
+      input: part.join("\n") + "\n",
+      maxBuffer: MAX_BUFFER,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let pos = 0;
+    while (pos < out.length) {
+      const nl = out.indexOf(10, pos);
+      const header = out.subarray(pos, nl).toString();
+      pos = nl + 1;
+      const [sha, type, size] = header.split(" ");
+      if (type === "missing" || size === undefined) continue;
+      const n = Number(size);
+      result.set(sha, out.subarray(pos, pos + n));
+      pos += n + 1; // content is followed by a newline
+    }
+  }
+  return result;
+}
+
+export const isFileMode = (mode: string) => mode === "100644" || mode === "100755";
+
+export function isAncestor(repo: string, a: string, b: string): boolean {
+  try {
+    execFileSync("git", ["-C", repo, "merge-base", "--is-ancestor", a, b], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function commitInfo(repo: string, sha: string): Commit {
+  const [s, author, at, ...rest] = git(repo, ["log", "-1", "--format=%H%x1f%an%x1f%at%x1f%s", sha]).trim().split("\x1f");
+  return { sha: s, author, time: Number(at), subject: rest.join("\x1f") };
+}

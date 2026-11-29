@@ -13,6 +13,9 @@ Usage: cis [-C <repo>] <command> [options]
 
 Commands:
   index [--coverage <report>]...   build or refresh the index (only changed files are redone)
+        [--since <when>|all]       how far back to replay history (default: 1 year ago)
+        [--no-history]             skip the replay
+  history <function>               every change to one function, oldest first
   map [path] [--limit N]           files ranked worst first
   show <function|file> [--all]     everything known about one function
   status                           what the index holds
@@ -47,6 +50,8 @@ export async function main(argv: string[]): Promise<number> {
       coverage: { type: "string", multiple: true },
       limit: { type: "string" },
       all: { type: "boolean", default: false },
+      since: { type: "string" },
+      "no-history": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -62,13 +67,27 @@ export async function main(argv: string[]): Promise<number> {
     case "index": {
       const say = values.json ? undefined : (m: string) => process.stderr.write(`  ${m}\n`);
       if (say) process.stderr.write(`Indexing ${repo}\n`);
-      const stats = await build(repo, { reports: values.coverage?.map((p) => resolve(p)), progress: say });
+      const stats = await build(repo, {
+        reports: values.coverage?.map((p) => resolve(p)),
+        progress: say,
+        history: !values["no-history"],
+        since: values.since,
+      });
       if (values.json) printJson(stats);
       else {
         print(
           `Indexed ${stats.functions} functions in ${stats.files} files (${stats.testFiles} test files) in ${stats.seconds}s. ` +
             `Coverage: ${stats.coverageReports.join(", ") || "none"}.`,
         );
+        const h = stats.history;
+        if (h) {
+          print(
+            h.commits
+              ? `History: ${h.resumed ? "added" : "replayed"} ${h.commits} commits, ${h.events} function events, ` +
+                  `${h.parsed} file versions parsed, in ${h.seconds}s.`
+              : "History: up to date.",
+          );
+        }
         print("Next: `cis map` for the worst files, `cis show <function>` for one function.");
       }
       return 0;
@@ -97,6 +116,24 @@ export async function main(argv: string[]): Promise<number> {
       const details = matches.map((m) => views.functionDetail(db, m));
       if (values.json) printJson(all ? details : details[0]);
       else print(details.map(views.renderFunction).join("\n\n"));
+      return 0;
+    }
+    case "history": {
+      const query = rest[0];
+      if (!query) fail("history needs a function name, id or file path", 2);
+      const db = connect(repo);
+      const matches = views.findFunctions(db, query);
+      // A function that no longer exists isn't in the current index; look it up by id in the history.
+      const ids = matches.length ? matches.map((m) => m.id as string) : [query];
+      if (ids.length > 1) {
+        print(`${ids.length} functions match '${query}'; pick one by id:`);
+        for (const id of ids.slice(0, 25)) print(`  ${id}`);
+        return 2;
+      }
+      const events = views.historyEvents(db, ids[0]);
+      if (!events) fail(`no history for '${ids[0]}' (new, uncommitted, or outside the replay window)`);
+      if (values.json) printJson({ id: ids[0], events });
+      else print(views.renderHistory(ids[0], events));
       return 0;
     }
     case "status": {

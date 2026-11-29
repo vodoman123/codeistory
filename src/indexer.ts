@@ -8,17 +8,17 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { join, posix, relative } from "node:path";
+import { join, relative } from "node:path";
 import * as coverage from "./coverage.ts";
 import * as gitlog from "./gitlog.ts";
+import { LinkIndex } from "./links.ts";
 import * as owners from "./owners.ts";
-import { initParsers, langFor, parseFile, type FileFacts, type Fn } from "./parse.ts";
+import { initParsers, isSourcePath, parseFile, type FileFacts } from "./parse.ts";
+import { replay, type ReplayStats } from "./replay.ts";
 import { connect, setMeta } from "./store.ts";
 
 const MAX_FILE_BYTES = 1_000_000;
 const BLAME_CONCURRENCY = 8;
-const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".expo", "vendor", "__pycache__", ".venv", "venv", "Pods"]);
-const STRIP_EXT = [".d.ts", ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".py"];
 
 export interface IndexStats {
   files: number;
@@ -28,56 +28,12 @@ export interface IndexStats {
   testFiles: number;
   coverageReports: string[];
   seconds: number;
+  history: ReplayStats | null; // null with history: false
 }
 
 const blobHash = (data: Buffer) =>
   createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
 
-function wanted(path: string): boolean {
-  if (!langFor(path) || path.endsWith(".d.ts") || /\.(min|bundle)\.js$/.test(path)) return false;
-  return !path.split("/").slice(0, -1).some((p) => SKIP_DIRS.has(p));
-}
-
-export function moduleKey(path: string): string {
-  for (const ext of STRIP_EXT) {
-    if (path.endsWith(ext)) {
-      path = path.slice(0, -ext.length);
-      break;
-    }
-  }
-  return path.replace(/\/(index|__init__)$/, "");
-}
-
-/** Map import specifiers to module keys of files in the repo (relative, '@/' alias, python dotted). */
-export function resolveImports(importer: string, specs: string[], keys: Set<string>): Set<string> {
-  const found = new Set<string>();
-  const base = posix.dirname(importer);
-  for (const spec of specs) {
-    const cands: string[] = [];
-    if (spec.startsWith(".")) {
-      if (spec.includes("/") || spec === "." || spec === "..") {
-        cands.push(posix.normalize(posix.join(base, spec)));
-      } else {
-        // python relative: .mod or ..pkg.mod
-        const dots = spec.length - spec.replace(/^\.+/, "").length;
-        let up = base;
-        for (let i = 0; i < dots - 1; i++) up = posix.dirname(up);
-        const rest = spec.replace(/^\.+/, "");
-        cands.push(rest ? posix.join(up, rest.replaceAll(".", "/")) : up);
-      }
-    } else if (spec.startsWith("@/") || spec.startsWith("~/")) {
-      cands.push(spec.slice(2), "src/" + spec.slice(2));
-    } else {
-      const p = spec.includes("/") ? spec : spec.replaceAll(".", "/");
-      cands.push(p, "src/" + p);
-    }
-    for (const c of cands.map(moduleKey)) {
-      if (keys.has(c)) found.add(c);
-      else for (const k of keys) if (k.endsWith("/" + c)) found.add(k); // monorepo or src-layout roots
-    }
-  }
-  return found;
-}
 
 function topAuthors(shas: string[], meta: Record<string, gitlog.Commit>): [string, number][] {
   const counts = new Map<string, number>();
@@ -107,16 +63,16 @@ interface CacheRow {
 
 export async function build(
   repoArg: string,
-  opts: { reports?: string[]; progress?: (msg: string) => void } = {},
+  opts: { reports?: string[]; progress?: (msg: string) => void; history?: boolean; since?: string } = {},
 ): Promise<IndexStats> {
   const t0 = Date.now();
   const say = opts.progress ?? (() => {});
   const repo = gitlog.repoRoot(repoArg);
   await initParsers();
   const db = connect(repo, true);
-  const stats: IndexStats = { files: 0, parsed: 0, blamed: 0, functions: 0, testFiles: 0, coverageReports: [], seconds: 0 };
+  const stats: IndexStats = { files: 0, parsed: 0, blamed: 0, functions: 0, testFiles: 0, coverageReports: [], seconds: 0, history: null };
 
-  const paths = gitlog.listFiles(repo).filter(wanted);
+  const paths = gitlog.listFiles(repo).filter(isSourcePath);
   say(`${paths.length} source files`);
   const { commits, byPath } = gitlog.fileHistory(repo);
   say(`${commits.size} commits in history`);
@@ -193,60 +149,29 @@ export async function build(
   }
   stats.coverageReports = reports.map((r) => relative(repo, r));
 
-  // ---- name and module resolution
-  const moduleOf = new Map([...facts.keys()].map((p) => [p, moduleKey(p)]));
-  const moduleKeys = new Set(moduleOf.values());
-  const importedModules = new Map([...facts].map(([p, ff]) => [p, resolveImports(p, ff.imports, moduleKeys)]));
-  const byShort = new Map<string, [string, Fn][]>();
-  for (const [p, ff] of facts) {
-    if (ff.isTest) continue;
-    for (const fn of ff.functions) {
-      let list = byShort.get(fn.short);
-      if (!list) byShort.set(fn.short, (list = []));
-      list.push([p, fn]);
-    }
-  }
-
-  function resolve(callerPath: string, name: string): [string, Fn][] {
-    let cands = byShort.get(name);
-    if (!cands) return [];
-    const same = cands.filter((c) => c[0] === callerPath);
-    if (same.length) return same;
-    cands = cands.filter((c) => !c[1].nested);
-    const imported = cands.filter((c) => importedModules.get(callerPath)!.has(moduleOf.get(c[0])!));
-    if (imported.length) return imported;
-    return cands.length === 1 ? cands : []; // ambiguous and not imported: don't guess
-  }
-
-  const testsOf = new Map<string, Set<string>>();
+  // ---- links: tests and calls
+  const links = new LinkIndex();
+  for (const [p, ff] of facts) links.set(p, ff);
+  links.flush();
   const callersOf = new Map<string, number>();
   const calleesOf = new Map<string, Set<string>>();
   for (const [p, ff] of facts) {
     if (ff.isTest) {
       stats.testFiles++;
-      const names = new Set(ff.fileCalls);
-      for (const fn of ff.functions) for (const c of fn.calls) names.add(c);
-      for (const name of names) {
-        for (const [tp, tfn] of resolve(p, name)) {
-          const id = `${tp}::${tfn.name}`;
-          if (!testsOf.has(id)) testsOf.set(id, new Set());
-          testsOf.get(id)!.add(p);
-        }
-      }
       continue;
     }
-    for (const fn of ff.functions) {
-      const fid = `${p}::${fn.name}`;
+    const ids = links.idsOf(p);
+    ff.functions.forEach((fn, i) => {
+      const fid = ids[i];
       for (const name of new Set(fn.calls)) {
-        for (const [tp, tfn] of resolve(p, name)) {
-          const tid = `${tp}::${tfn.name}`;
-          if (tid === fid || tid.startsWith(fid + ".")) continue;
+        for (const t of links.resolve(p, name)) {
+          if (t.id === fid || t.id.startsWith(fid + ".")) continue;
           if (!calleesOf.has(fid)) calleesOf.set(fid, new Set());
-          calleesOf.get(fid)!.add(tid);
-          if (tp !== p) callersOf.set(tid, (callersOf.get(tid) ?? 0) + 1);
+          calleesOf.get(fid)!.add(t.id);
+          if (t.path !== p) callersOf.set(t.id, (callersOf.get(t.id) ?? 0) + 1);
         }
       }
-    }
+    });
   }
 
   // ---- write the derived tables
@@ -278,11 +203,9 @@ export async function build(
       fileCov ? [...fileCov.values()].filter((h) => h > 0).length : null,
     );
     if (ff.isTest) continue;
-    const seen = new Set<string>();
-    for (const fn of ff.functions) {
-      let fid = `${p}::${fn.name}`;
-      if (seen.has(fid)) fid = `${fid}@${fn.start}`; // same name twice in one file (overloads, repeated handlers)
-      seen.add(fid);
+    const ids = links.idsOf(p);
+    for (const [i, fn] of ff.functions.entries()) {
+      const fid = ids[i];
       const span = lines.slice(fn.start - 1, fn.end);
       const real = [...new Set(span)].filter((s) => s && s !== gitlog.UNCOMMITTED && meta[s]);
       const times = real.map((s) => meta[s].time);
@@ -293,7 +216,7 @@ export async function build(
         covLines = inSpan.length;
         covHit = inSpan.filter((h) => h > 0).length;
       }
-      const tests = [...(testsOf.get(fid) ?? [])].sort();
+      const tests = links.testedBy(fid);
       const isPublic = fn.exported && !fn.nested; // internal helpers are covered through their callers
       const gaps: string[] = [];
       if (isPublic && !tests.length) gaps.push("no-tests");
@@ -323,6 +246,8 @@ export async function build(
     codeowners: rules.length ? "yes" : "no",
   });
   db.exec("COMMIT");
+  if (opts.history !== false) stats.history = replay(repo, db, { since: opts.since, progress: say });
   db.close();
+  stats.seconds = Math.round((Date.now() - t0) / 10) / 100;
   return stats;
 }
