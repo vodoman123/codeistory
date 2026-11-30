@@ -18,7 +18,7 @@ import type { DB } from "./store.ts";
 import { UserError } from "./store.ts";
 import * as gitlog from "./gitlog.ts";
 
-export type Kind = "summary" | "branch" | "finding" | "feature" | "module" | "why";
+export type Kind = "summary" | "branch" | "finding" | "feature" | "module" | "why" | "doc";
 
 /** Instructions per kind, versioned: changing the words makes a new version, so old inferences don't pass as new. */
 export const PROMPTS: Record<Kind, { version: string; instructions: string }> = {
@@ -47,6 +47,14 @@ export const PROMPTS: Record<Kind, { version: string; instructions: string }> = 
     instructions:
       "Explain in two or three plain sentences what this folder is for and how its files fit together, for someone new " +
       "to the codebase. Build it from the file summaries and features given; cite a line in each file you mention.",
+  },
+  doc: {
+    version: "doc-1",
+    instructions:
+      "This doc was last edited before the code it describes changed. Read what the doc claims and check each claim " +
+      "against the code. Start your text with \"Contradicts:\" and say what the doc says versus what the code does, " +
+      "quoting both: cite the doc line and the code line, each with a quote. If every claim still holds, start with " +
+      "\"Consistent:\" and cite the doc line. Don't flag wording you'd merely improve.",
   },
   why: {
     version: "why-1",
@@ -85,7 +93,9 @@ const squash = (s: string) => s.replace(/\s+/g, "");
 interface Target {
   hash: string;
   name: string;
-  scope: "function" | "file" | "folder" | "commit";
+  scope: "function" | "file" | "folder" | "commit" | "doc";
+  docPath?: string;
+  docLines?: [number, number];
   path?: string; // function and file targets
   start?: number;
   end?: number;
@@ -102,6 +112,21 @@ function folderFiles(db: DB, dir: string): { files: string[]; hash: string } {
 }
 
 function targetOf(db: DB, kind: Kind, target: string, repo?: string): Target | null {
+  if (kind === "doc") {
+    // target "<doc path>:<line>", one of the stale docs `cis docs` found
+    const m = /^(.*):(\d+)$/.exec(target);
+    if (!m) return null;
+    const row = db.prepare("SELECT doc_path, doc_line, kind, fid FROM stale_docs WHERE doc_path = ? AND doc_line = ? AND fid IS NOT NULL").get(m[1], Number(m[2])) as
+      | { doc_path: string; doc_line: number; kind: string; fid: string }
+      | undefined;
+    const fn = row ? functionRow(db, row.fid) : undefined;
+    if (!row || !fn) return null;
+    const lines = repo ? readLines(repo, row.doc_path) : null;
+    const span = docSpan(lines ?? [], row.doc_line, row.kind);
+    const text = (lines ?? []).slice(span[0] - 1, span[1]).join("\n");
+    const hash = createHash("sha1").update(text).update(fn.body_hash).digest("hex").slice(0, 16);
+    return { hash, name: target, scope: "doc", path: fn.path, start: fn.start, end: fn.end, docPath: row.doc_path, docLines: span };
+  }
   if (kind === "why") {
     const row = db.prepare("SELECT sha FROM commits WHERE sha = ? OR sha LIKE ? || '%'").get(target, target) as { sha: string } | undefined;
     if (!row) return null;
@@ -161,12 +186,24 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
     if (t.scope === "file" && c.path !== t.path) errors.push(`citation ${c.path}: a feature's citations are in ${t.path}`);
     if (t.scope === "folder" && !t.files!.includes(c.path)) errors.push(`citation ${c.path}: not a source file under ${t.name}`);
     if (t.scope === "commit" && !t.files!.includes(c.path)) errors.push(`citation ${c.path}: not a file commit ${t.name} changed`);
+    if (t.scope === "doc") {
+      const inDoc = c.path === t.docPath && c.start >= t.docLines![0] && c.end <= t.docLines![1];
+      const inCode = c.path === t.path && c.start >= t.start! && c.end <= t.end!;
+      if (!inDoc && !inCode) errors.push(`citation ${c.path}:${c.start}-${c.end}: neither the doc (${t.docPath}:${t.docLines![0]}-${t.docLines![1]}) nor the code (${t.path}:${t.start}-${t.end})`);
+    }
     if (c.quote && !squash(lines.slice(c.start - 1, c.end).join("\n")).includes(squash(c.quote))) {
       errors.push(`citation ${c.path}:${c.start}-${c.end}: the quoted text isn't in those lines`);
     }
   }
   if (kind === "branch" && lineStr && !(input.citations ?? []).some((c) => c.start <= Number(lineStr) && c.end >= Number(lineStr))) {
     errors.push(`a branch label must cite its decision's line (${lineStr})`);
+  }
+  if (kind === "doc" && !errors.length) {
+    const contradicts = /^contradicts:/i.test(input.text.trim());
+    if (!contradicts && !/^consistent:/i.test(input.text.trim())) errors.push('a doc check starts with "Contradicts:" or "Consistent:"');
+    const cites = input.citations ?? [];
+    if (!cites.some((c) => c.path === t.docPath && c.quote)) errors.push("cite the doc line, with a quote");
+    if (contradicts && !cites.some((c) => c.path === t.path && c.start >= t.start! && c.end <= t.end! && c.quote)) errors.push("a contradiction cites the code too, with a quote");
   }
   if (errors.length) return { ok: false, errors };
   const version = input.promptVersion ?? PROMPTS[kind].version;
@@ -183,8 +220,8 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
 }
 
 /** The current inference of a kind for a target: only if it was made for the code as it is now. */
-export function current(db: DB, kind: Kind, target: string): { text: string; model: string; citations: Citation[] } | null {
-  const t = targetOf(db, kind, target);
+export function current(db: DB, kind: Kind, target: string, repo?: string): { text: string; model: string; citations: Citation[] } | null {
+  const t = targetOf(db, kind, target, repo);
   if (!t) return null;
   const row = db
     .prepare("SELECT text, model, citations FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? ORDER BY created_at DESC, id DESC LIMIT 1")
@@ -237,6 +274,7 @@ export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; 
   if (kind === "finding") throw new UserError("findings come from a review (`/codeistory:review`), not from pending work");
   if (kind === "feature" || kind === "module") return pendingFiles(db, repo, kind, opts);
   if (kind === "why") return pendingWhy(db, repo, opts.limit ?? 20);
+  if (kind === "doc") return pendingDocs(db, repo, opts.limit ?? 20);
   const limit = opts.limit ?? 20;
   let rows = db
     .prepare(
@@ -299,6 +337,51 @@ function estimate(items: PendingItem[], remaining: number) {
   const per = items.length ? items.reduce((s, i) => s + i.code.length / 4 + JSON.stringify(i.context).length / 4 + 150, 0) / items.length : 0;
   const total = items.length + remaining;
   return { targets: total, tokensApprox: Math.round(per * total) };
+}
+
+/** The lines of a doc to check: a doc comment whole; for Markdown, the paragraph around the line. */
+function docSpan(lines: string[], line: number, kind: string): [number, number] {
+  if (!lines.length) return [line, line];
+  if (kind === "comment") {
+    let end = line;
+    while (end < lines.length && !/\*\/|"""|'{3}/.test(end === line ? lines[end - 1].slice(3) : lines[end - 1])) end++;
+    return [line, Math.min(end, lines.length)];
+  }
+  let a = line;
+  let b = line;
+  while (a > 1 && lines[a - 2].trim() && a > line - 6) a--;
+  while (b < lines.length && lines[b].trim() && b < line + 6) b++;
+  return [a, b];
+}
+
+/** Stale docs (#17) whose claims haven't been checked against the code as it is now (#18). */
+function pendingDocs(db: DB, repo: string, limit: number) {
+  const rows = db.prepare("SELECT doc_path, doc_line, fid FROM stale_docs WHERE fid IS NOT NULL ORDER BY fn_time - doc_time DESC").all() as { doc_path: string; doc_line: number; fid: string }[];
+  const items: PendingItem[] = [];
+  let remaining = 0;
+  for (const r of rows) {
+    const target = `${r.doc_path}:${r.doc_line}`;
+    if (current(db, "doc", target, repo)) continue;
+    if (items.length >= limit) {
+      remaining++;
+      continue;
+    }
+    const t = targetOf(db, "doc", target, repo);
+    const fn = functionRow(db, r.fid);
+    const doc = readLines(repo, r.doc_path);
+    const code = fn ? readLines(repo, fn.path) : null;
+    if (!t || !fn || !doc || !code) continue;
+    const num = (ls: string[], a: number, b: number) => ls.slice(a - 1, b).map((l, i) => `${String(a + i).padStart(5)}  ${l}`).join("\n");
+    items.push({
+      kind: "doc",
+      target,
+      path: r.doc_path,
+      lines: t.docLines!,
+      code: `${r.doc_path}\n${num(doc, t.docLines![0], t.docLines![1])}\n\n${fn.path} (${fn.name})\n${num(code, fn.start, Math.min(fn.end, fn.start + 149))}`,
+      context: { function: fn.id, signature: fn.signature },
+    });
+  }
+  return { instructions: PROMPTS.doc.instructions, promptVersion: PROMPTS.doc.version, items, remaining, estimate: estimate(items, remaining) };
 }
 
 /** Commits whose message says too little and that no ticket or PR explains (#11). */

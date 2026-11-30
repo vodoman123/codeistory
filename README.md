@@ -188,7 +188,9 @@ To avoid false alarms: a reference that could mean several functions isn't flagg
 (`c.stream()`) isn't attributed to a function of the same name; changelogs and migration guides are skipped
 (they're meant to name old code); and a function last touched by a sweeping commit (a formatter run over
 hundreds of files) isn't judged. The card lists stale docs of the functions a change edits under "fix before
-review", `cis show` names them, and `cis map` counts them. Checking what a flagged doc actually claims is #18.
+review", `cis show` names them, and `cis map` counts them. `/codeistory:check-docs` then has a model check what each flagged doc claims against the code: a "Contradicts"
+verdict must quote both the doc and the code, which codeistory verifies, and `cis docs` shows the verdicts (✗
+contradicts, ✓ consistent) next to the flags, marked inferred.
 
 ### Where execution starts
 

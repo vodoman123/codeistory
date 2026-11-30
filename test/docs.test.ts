@@ -68,3 +68,37 @@ test("the card lists stale docs of the functions a change edits", async () => {
   assert.ok(c.fixBeforeReview.some((f) => f.name === "inc" && f.problem === "doc may be stale: its doc comment"));
   assert.match(renderCard(c), /inc\(\) doc may be stale: its doc comment/);
 });
+
+test("a model's check of a stale doc must quote the doc, and a contradiction must quote the code (#18)", async () => {
+  const { record, pending, current } = await import("../src/infer.ts");
+  const r = mkdtempSync(join(tmpdir(), "cis-docs-check-"));
+  git(r, ["init", "-q", "-b", "main"]);
+  git(r, ["config", "user.email", "t@example.com"]);
+  git(r, ["config", "user.name", "Tester"]);
+  write(r, "src/pay.ts", "/** Charges once, never retries. */\nexport function charge(n) {\n  return n;\n}\n");
+  commit(r, "add charge", 0);
+  write(r, "src/pay.ts", "/** Charges once, never retries. */\nexport function charge(n) {\n  return retry(n, 3);\n}\n");
+  commit(r, "retry charges", 5);
+  await build(r);
+  const db = connect(r);
+  const work = pending(db, r, "doc");
+  assert.equal(work.items.length, 1);
+  assert.equal(work.items[0].target, "src/pay.ts:1");
+  assert.match(work.items[0].code, /Charges once, never retries/);
+  assert.match(work.items[0].code, /return retry\(n, 3\)/);
+
+  const noCode = record(db, r, { kind: "doc", target: "src/pay.ts:1", text: "Contradicts: it retries three times.", citations: [{ path: "src/pay.ts", start: 1, end: 1, quote: "never retries" }] });
+  assert.match((noCode as any).errors.join(), /cites the code too/);
+  const noVerdict = record(db, r, { kind: "doc", target: "src/pay.ts:1", text: "It retries.", citations: [{ path: "src/pay.ts", start: 1, end: 1, quote: "never retries" }] });
+  assert.match((noVerdict as any).errors.join(), /starts with "Contradicts:" or "Consistent:"/);
+  const ok = record(db, r, {
+    kind: "doc",
+    target: "src/pay.ts:1",
+    text: "Contradicts: the doc says charge() never retries; it retries three times.",
+    citations: [{ path: "src/pay.ts", start: 1, end: 1, quote: "never retries" }, { path: "src/pay.ts", start: 3, end: 3, quote: "retry(n, 3)" }],
+  });
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.equal(pending(db, r, "doc").items.length, 0, "checked: not pending any more");
+  assert.match(current(db, "doc", "src/pay.ts:1", r)!.text, /^Contradicts:/);
+  db.close();
+});

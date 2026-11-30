@@ -28,6 +28,7 @@ export interface StaleDoc {
   fnSha: string;
   fnSubject: string;
   removed: boolean;
+  check?: { contradicts: boolean; text: string; model: string } | null; // a model's check of the claims (#18)
 }
 
 // Records of the past, not descriptions of the present: they're supposed to name old code.
@@ -185,8 +186,16 @@ export function describeStale(r: StaleDoc): string {
 export function renderStaleDocs(rows: StaleDoc[], limit = 30): string {
   if (!rows.length) return "No docs look stale: every doc comment and every Markdown mention is newer than the code it describes.";
   const out = [`${rows.length} doc${rows.length === 1 ? "" : "s"} may be stale (code changed after them):`, ""];
-  for (const r of rows.slice(0, limit)) out.push(`  ${r.removed ? "✗" : "~"}  ${describeStale(r)}${r.kind === "comment" ? `\n     ${r.docPath}:${r.docLine}` : ""}`);
+  const order = [...rows].sort((a, b) => Number(!!b.check?.contradicts) - Number(!!a.check?.contradicts));
+  for (const r of order.slice(0, limit)) {
+    const mark = r.removed || r.check?.contradicts ? "✗" : r.check ? "✓" : "~";
+    out.push(`  ${mark}  ${describeStale(r)}${r.kind === "comment" ? `\n     ${r.docPath}:${r.docLine}` : ""}`);
+    if (r.check) out.push(`     ${r.check.text.length > 140 ? r.check.text.slice(0, 139) + "…" : r.check.text}  (inferred, ${r.check.model})`);
+  }
   if (rows.length > limit) out.push(`  … ${rows.length - limit} more (--limit or --json)`);
-  out.push("", "\"May be\": the code changed after the doc, which doesn't prove the doc is wrong. Checking what each one claims is #18.");
+  const checked = rows.filter((r) => r.check).length;
+  out.push("", checked
+    ? `${checked} checked by a model against the code (✗ contradicts, ✓ consistent); the rest: /codeistory:check-docs.`
+    : "\"May be\": the code changed after the doc, which doesn't prove it wrong. /codeistory:check-docs checks what each one claims.");
   return out.join("\n");
 }

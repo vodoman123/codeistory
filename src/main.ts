@@ -244,7 +244,7 @@ export async function main(argv: string[]): Promise<number> {
       const db = connect(repo);
       if (rest[0] === "pending") {
         await initParsers();
-        const kind = (values.kind ?? "summary") as "summary" | "branch" | "feature" | "module" | "why";
+        const kind = (values.kind ?? "summary") as "summary" | "branch" | "feature" | "module" | "why" | "doc";
         const decisions = (fid: string) => {
           const r = db.prepare("SELECT path, name, start, end FROM functions WHERE id = ?").get(fid) as any;
           const f = r ? flowOf(r.path, readFileSync(join(repo, r.path), "utf8"), r.name, r.start, r.end) : null;
@@ -313,7 +313,12 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "docs": {
       const { staleDocRows, renderStaleDocs } = await import("./docs.ts");
-      const rows = staleDocRows(connect(repo), { prefix: rest[0] });
+      const { current } = await import("./infer.ts");
+      const db = connect(repo);
+      const rows = staleDocRows(db, { prefix: rest[0] }).map((r) => {
+        const c = r.fid ? current(db, "doc", `${r.docPath}:${r.docLine}`, repo) : null;
+        return { ...r, check: c ? { contradicts: /^contradicts:/i.test(c.text), text: c.text, model: c.model } : null };
+      });
       if (values.json) printJson(rows);
       else print(renderStaleDocs(rows, limit ?? 30));
       return 0;
