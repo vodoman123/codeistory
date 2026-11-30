@@ -21,7 +21,7 @@ import type { Step } from "./flow.ts";
 import type { DB } from "./store.ts";
 
 export interface ChartNode {
-  k: "step" | "decision" | "loop" | "end";
+  k: "step" | "decision" | "loop" | "end" | "next"; // next: skip to the next item of a loop (a continue or break)
   text: string;
   at: string; // "src/card.ts:156" or "src/card.ts:156-161"
   yes?: ChartNode[];
@@ -29,6 +29,7 @@ export interface ChartNode {
   body?: ChartNode[];
   bad?: boolean; // an end that's an error or a refusal
   fn?: string; // a function on the flow this box opens
+  detail?: ChartNode[]; // the steps inside this box: its own small chart, opened by clicking it
 }
 export interface Chart {
   summary?: string; // what the entry does, in one sentence: the chart's start box
@@ -36,12 +37,21 @@ export interface Chart {
   hidden?: { what: string; at: string }[];
 }
 
+interface FnFacts {
+  path: string;
+  start: number;
+  end: number;
+  decisions: string[]; // its own if/switch lines, not its callees'
+  exits: string[]; // its own return/throw lines
+}
 interface Facts {
   hash: string;
+  fns: FnFacts[];
   flow: E2E;
   ranges: { path: string; start: number; end: number; fid?: string }[];
   decisions: Set<string>; // "path:line" of if/switch
   loops: Set<string>;
+  jumps: Set<string>; // continue/break lines
   exits: Set<string>; // return/throw
   rootDecisions: string[];
   rootExits: string[];
@@ -72,7 +82,7 @@ export function chartFacts(repo: string, db: DB, target: string): Facts | null {
     return null; // parsers not loaded, or the file is gone
   }
   if (!flow) return null;
-  const f: Facts = { hash: "", flow, ranges: [], decisions: new Set(), loops: new Set(), exits: new Set(), rootDecisions: [], rootExits: [], rootEnd: `${flow.root.path}:${flow.root.end}` };
+  const f: Facts = { hash: "", fns: [], flow, ranges: [], decisions: new Set(), loops: new Set(), jumps: new Set(), exits: new Set(), rootDecisions: [], rootExits: [], rootEnd: `${flow.root.path}:${flow.root.end}` };
   const h = createHash("sha1");
   const seen = new Set<string>();
   const visit = (x: Expanded, root: boolean) => {
@@ -80,6 +90,8 @@ export function chartFacts(repo: string, db: DB, target: string): Facts | null {
     if (seen.has(key)) return;
     seen.add(key);
     f.ranges.push({ path: x.path, start: x.start, end: x.end, fid: x.fid });
+    const own: FnFacts = { path: x.path, start: x.start, end: x.end, decisions: [], exits: [] };
+    f.fns.push(own);
     const row = x.fid ? (db.prepare("SELECT body_hash FROM functions WHERE id = ?").get(x.fid) as { body_hash: string } | undefined) : undefined;
     if (row) h.update(row.body_hash);
     else {
@@ -90,9 +102,10 @@ export function chartFacts(repo: string, db: DB, target: string): Facts | null {
     const walk = (steps: Step[]) => {
       for (const s of steps) {
         const at = `${x.path}:${s.line}`;
-        if (s.k === "if" || s.k === "switch") (f.decisions.add(at), root && f.rootDecisions.push(at));
+        if (s.k === "if" || s.k === "switch") (f.decisions.add(at), own.decisions.push(at), root && f.rootDecisions.push(at));
         if (s.k === "loop") f.loops.add(at);
-        if (s.k === "return" || s.k === "throw") (f.exits.add(at), root && f.rootExits.push(at));
+        if (s.k === "jump") f.jumps.add(at);
+        if (s.k === "return" || s.k === "throw") (f.exits.add(at), own.exits.push(at), root && f.rootExits.push(at));
         for (const t of (s as any).targets ?? []) if (t.flow) visit(t.flow as Expanded, false);
         for (const b of subSteps(s)) walk(b);
       }
@@ -106,13 +119,26 @@ export function chartFacts(repo: string, db: DB, target: string): Facts | null {
 
 const AT = /^(.+):(\d+)(?:-(\d+))?$/;
 
-/** Problems with a chart for these facts; empty when it can be stored. */
+export const LIMITS = { perLevel: 7, text: 60, total: 80 };
+
+/**
+ * Problems with a chart for these facts; empty when it can be stored.
+ *
+ * Readable: at most 7 boxes on any level (a box's yes/no/loop branches count on its level; its `detail` is a
+ * level of its own), each label under 60 characters. Complete: every function the chart goes into (cites a
+ * line of) has all its decisions drawn as decisions and all its exits drawn as ends, at some level, or listed
+ * in `hidden`. A step summarising a range doesn't count as drawing the decisions inside it.
+ */
 export function checkChart(chart: Chart, f: Facts): string[] {
   const errors: string[] = [];
-  const cited: [string, number, number][] = [];
-  let count = 0;
+  const drawnDecisions: [string, number, number][] = [];
+  const drawnEnds: [string, number, number][] = [];
+  const touched: [string, number, number][] = [];
+  const hiddenAt: [string, number, number][] = [];
+  let total = 0;
   const fids = new Set(f.ranges.map((r) => r.fid).filter(Boolean));
   const inFlow = (path: string, a: number, b: number) => f.ranges.some((r) => r.path === path && a >= r.start && b <= r.end);
+  const range = (c: [string, number, number]) => Array.from({ length: c[2] - c[1] + 1 }, (_, k) => `${c[0]}:${c[1] + k}`);
   const parse = (at: string, what: string): [string, number, number] | null => {
     const m = AT.exec(at ?? "");
     if (!m) return (errors.push(`${what}: "at" must be path:line or path:start-end, got ${JSON.stringify(at)}`), null);
@@ -121,43 +147,67 @@ export function checkChart(chart: Chart, f: Facts): string[] {
     if (b < a || !inFlow(m[1], a, b)) return (errors.push(`${what}: ${at} isn't inside a function on this flow`), null);
     return [m[1], a, b];
   };
+  // boxes on one level: the list, plus the branches of its decisions and loops (not their detail)
+  const levelSize = (nodes: ChartNode[] | undefined): number =>
+    (nodes ?? []).reduce((n, x) => n + 1 + (x?.k === "decision" ? levelSize(x.yes) + levelSize(x.no) : x?.k === "loop" ? levelSize(x.body) : 0), 0);
+  const level = (nodes: ChartNode[] | undefined, where: string) => {
+    const size = levelSize(nodes);
+    if (size > LIMITS.perLevel) errors.push(`${where}: ${size} boxes on one level; keep it to ${LIMITS.perLevel} and move the rest into a box's "detail"`);
+    walk(nodes, where);
+  };
   const walk = (nodes: ChartNode[] | undefined, where: string) => {
     if (!Array.isArray(nodes)) return;
     nodes.forEach((n, i) => {
       const what = `${where}[${i}] "${String(n?.text ?? "").slice(0, 40)}"`;
-      count++;
-      if (!n || !["step", "decision", "loop", "end"].includes(n.k)) return void errors.push(`${what}: k must be step, decision, loop or end`);
+      total++;
+      if (!n || !["step", "decision", "loop", "end", "next"].includes(n.k)) return void errors.push(`${what}: k must be step, decision, loop, end or next`);
       if (!n.text?.trim()) errors.push(`${what}: text is empty`);
-      else if (n.text.length > 90) errors.push(`${what}: text over 90 characters`);
+      else if (n.text.length > LIMITS.text) errors.push(`${what}: ${n.text.length} characters; keep labels under ${LIMITS.text}`);
       const c = parse(n.at, what);
       if (c) {
-        cited.push(c);
-        const line = `${c[0]}:${c[1]}`;
-        if (n.k === "decision" && ![...range(c)].some((l) => f.decisions.has(l))) errors.push(`${what}: a decision cites an if or switch (none at ${n.at})`);
-        if (n.k === "loop" && ![...range(c)].some((l) => f.loops.has(l))) errors.push(`${what}: a loop cites a loop (none at ${n.at})`);
-        if (n.k === "end" && ![...range(c)].some((l) => f.exits.has(l)) && line !== f.rootEnd && `${c[0]}:${c[2]}` !== f.rootEnd) errors.push(`${what}: an end cites a return or throw, or the entry's last line (none at ${n.at})`);
+        touched.push(c);
+        const lines = range(c);
+        if (n.k === "decision") {
+          if (!lines.some((l) => f.decisions.has(l))) errors.push(`${what}: a decision cites an if or switch (none at ${n.at})`);
+          if (!n.yes?.length) errors.push(`${what}: say what happens when the answer is yes ("Skip it", "Stop: …"); phrase the question so yes has a consequence`);
+          drawnDecisions.push(c);
+        }
+        if (n.k === "loop" && !lines.some((l) => f.loops.has(l))) errors.push(`${what}: a loop cites a loop (none at ${n.at})`);
+        if (n.k === "next" && !lines.some((l) => f.jumps.has(l))) errors.push(`${what}: "next" cites a continue or break (none at ${n.at})`);
+        if (n.k === "end") {
+          if (!lines.some((l) => f.exits.has(l)) && !lines.includes(f.rootEnd)) errors.push(`${what}: an end cites a return or throw, or the entry's last line (none at ${n.at})`);
+          drawnEnds.push(c);
+        }
       }
       if (n.fn && !fids.has(n.fn)) errors.push(`${what}: fn ${n.fn} isn't a function on this flow`);
       if (n.k === "decision") (walk(n.yes, `${where}[${i}].yes`), walk(n.no, `${where}[${i}].no`));
       if (n.k === "loop") walk(n.body, `${where}[${i}].body`);
+      if (n.detail?.length) level(n.detail, `${where}[${i}].detail`);
     });
   };
-  const range = (c: [string, number, number]) => Array.from({ length: c[2] - c[1] + 1 }, (_, k) => `${c[0]}:${c[1] + k}`);
   if (!Array.isArray(chart?.steps) || !chart.steps.length) return ["steps must be a non-empty list"];
   if (chart.summary !== undefined && (typeof chart.summary !== "string" || chart.summary.length > 160)) errors.push("summary: one sentence, under 160 characters");
-  walk(chart.steps, "steps");
-  if (count > 24) errors.push(`${count} boxes: keep it to 24 or fewer (what a person would draw)`);
+  level(chart.steps, "steps");
+  if (total > LIMITS.total) errors.push(`${total} boxes in all; keep it under ${LIMITS.total}`);
   for (const [i, h] of (chart.hidden ?? []).entries()) {
     const c = parse(h?.at, `hidden[${i}] "${String(h?.what ?? "").slice(0, 40)}"`);
-    if (c) cited.push(c);
+    if (c) hiddenAt.push(c);
     if (!h?.what?.trim()) errors.push(`hidden[${i}]: say what was hidden`);
   }
-  // Every decision and exit in the entry's own code is drawn or hidden on purpose.
-  const covers = (at: string) => {
-    const [p, l] = [at.slice(0, at.lastIndexOf(":")), Number(at.slice(at.lastIndexOf(":") + 1))];
-    return cited.some(([cp, a, b]) => cp === p && l >= a && l <= b);
+  // Complete: the entry's own code, and every function the chart goes into, shows all its branches.
+  const within = (list: [string, number, number][], at: string) => {
+    const i = at.lastIndexOf(":");
+    const p = at.slice(0, i);
+    const l = Number(at.slice(i + 1));
+    return list.some(([cp, a, b]) => cp === p && l >= a && l <= b);
   };
-  for (const at of [...new Set([...f.rootDecisions, ...f.rootExits])]) if (!covers(at)) errors.push(`${at}: a decision or exit in the entry's own code is neither drawn nor listed in hidden`);
+  const entered = f.fns.filter((fn, i) => i === 0 || touched.some(([p, a, b]) => p === fn.path && a >= fn.start && b <= fn.end));
+  const missing: string[] = [];
+  for (const fn of entered) {
+    for (const d of fn.decisions) if (!within(drawnDecisions, d) && !within(hiddenAt, d)) missing.push(`${d} (decision)`);
+    for (const x of fn.exits) if (!within(drawnEnds, x) && !within(hiddenAt, x)) missing.push(`${x} (exit)`);
+  }
+  for (const m of [...new Set(missing)]) errors.push(`${m}: in a function this chart goes into, but not drawn (as a decision or an end) or listed in hidden`);
   return errors;
 }
 

@@ -45,22 +45,26 @@ Then, with whatever budget is left:
 
 ## Flowcharts (do these first)
 
-Each entry point (a route, a command, a tool) gets a flowchart a person would draw to explain it, not a copy of
-its syntax:
+Each entry point (a route, a command, a tool) gets the flowchart a person would draw to explain it. It has to be
+both **readable** and **complete**, and codeistory checks both:
 
-1. Call `pending_inferences` with `kind: "chart"`. Each item has an `outline`: the entry's flow end to end, with
-   line numbers, and `fn=<id>` on the functions it calls.
-2. Decide what matters: the main steps, the decisions that change what happens to a user or the data, and every
-   way it can fail or refuse. Leave out plumbing (JSON vs text output, progress messages, opening and closing
-   connections, imports, logging) and list it in `hidden` with its line. Merge steps that are one idea into one
-   box citing their range. Aim for 4-12 boxes.
-3. Record it with `record_inference`, `kind: "chart"`, the item's `target`, and the chart as JSON in `text`:
-   `{"summary": "…", "steps": [...], "hidden": [{"what": "…", "at": "path:line"}]}`. Nodes are
-   `{"k": "step"|"decision"|"loop"|"end", "text", "at": "path:line" or "path:start-end"}`, decisions with `yes`/`no`
-   lists, loops with `body`, ends with `"bad": true` for errors and refusals, and `"fn"` to let a reader open a
-   called function. codeistory rejects a chart whose boxes cite lines that aren't on the flow, whose decisions
-   aren't real ifs, whose ends aren't real returns or throws, or that drops a decision or exit of the entry
-   without listing it in `hidden`. Fix what it names and record again.
+- **Readable:** at most 7 boxes on any level (a decision's yes/no branches count on its level). Labels are
+  plain sentences under 60 characters, with no code words: "Check the password", not "verify_password()".
+  A box that stands for several steps gets `detail`, its own small chart that opens when clicked, so the top
+  level tells the story and the levels below hold the rest.
+- **Complete:** every decision and return/throw in the entry's own code, and in every function you go into
+  (cite a line of), is drawn somewhere as a decision or an end. A step citing a range doesn't count for the
+  decisions inside it. A decision's "yes" always says what happens ("Skip to the next file", "Stop: …").
+  Plumbing (output format, progress messages, connections, caching) goes in `hidden` with its line. To keep a
+  function closed, cite only the line that calls it and set `fn`.
+
+1. `pending_inferences` with `kind: "chart"`. Each item has an `outline` with line numbers and `fn=<id>`.
+2. Draw it as JSON: `{"summary": "…", "steps": [...], "hidden": [{"what": "…", "at": "path:line"}]}`.
+   Nodes: `{"k": "step"|"decision"|"loop"|"end"|"next", "text", "at": "path:line" or "path:start-end"}`,
+   decisions with `yes`/`no`, loops with `body`, ends with `"bad": true` for errors and refusals, `next` to
+   skip to a loop's next item (citing its continue/break), `detail` for the steps inside a box, `fn` optional.
+3. `record_inference` with `kind: "chart"`, the item's `target` and the JSON as `text`. If it's rejected, the
+   errors name each missing branch or crowded level: fix those and record again.
 
 ## Flowchart steps (optional, for "Every step")
 

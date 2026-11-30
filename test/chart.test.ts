@@ -103,11 +103,12 @@ test("rejected: a made-up decision, a fake exit, a dropped failure path, a funct
   const c = clone();
   c.steps[0] = { k: "step", text: "Check the email", at: "app/routes.py:7" };
   // the 403 stop is gone: line 7's step covers the decision, but nothing accounts for the throw on line 8
-  assert.match(String(errs(c)), /app\/routes\.py:8: a decision or exit in the entry's own code is neither drawn nor listed in hidden/);
+  assert.match(String(errs(c)), /app\/routes\.py:8 \(exit\): .*not drawn/);
+  assert.match(String(errs(c)), /app\/routes\.py:7 \(decision\): .*not drawn/, "a step on the decision's line doesn't draw it");
 
   const d = clone();
   d.hidden = [];
-  assert.match(String(errs(d)), /app\/routes\.py:10: .*neither drawn nor listed/);
+  assert.match(String(errs(d)), /app\/routes\.py:10 \(decision\): .*not drawn/);
 
   const e = clone();
   e.steps[1].fn = "app/other.py::nope";
@@ -119,6 +120,60 @@ test("rejected: a made-up decision, a fake exit, a dropped failure path, a funct
 
   const g = clone();
   g.steps = [...Array.from({ length: 24 }, () => ({ k: "step", text: "x", at: "app/routes.py:9" })), ...good.steps];
-  assert.match(String(errs(g)), /keep it to 24 or fewer/);
+  assert.match(String(errs(g)), /boxes on one level; keep it to 7 and move the rest into a box's "detail"/);
+
+  // the same boxes, moved into a box's detail, are fine: each level stays readable
+  const h = clone();
+  h.steps[1].detail = Array.from({ length: 6 }, () => ({ k: "step", text: "x", at: "app/routes.py:9" }));
+  assert.deepEqual(errs(h), []);
+
+  const i = clone();
+  i.steps[0].yes = [];
+  assert.match(String(errs(i)), /say what happens when the answer is yes/);
+
+  const j = clone();
+  j.steps[0].yes = [{ k: "next", text: "Skip to the next one", at: "app/routes.py:8" }];
+  assert.match(String(errs(j)), /"next" cites a continue or break/);
+
+  const k = clone();
+  k.steps[0].detail = [{ k: "step", text: "x", at: "app/routes.py:120" }];
+  assert.match(String(errs(k)), /isn't inside a function on this flow/);
+  db.close();
+});
+
+test("going into a function means showing all its branches: a step over a range doesn't count for the decisions in it", async () => {
+  const r = mkdtempSync(join(tmpdir(), "cis-chart-deep-"));
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  write(r, "package.json", JSON.stringify({ name: "shop", dependencies: { express: "4" } }));
+  write(r, "src/server.ts", "import { pay } from './pay';\napp.post('/pay', (req, res) => {\n  res.json(pay(req.body));\n});\n");
+  write(r, "src/pay.ts", "export function pay(order) {\n  for (const item of order.items) {\n    if (!item.price) continue;\n    charge(item);\n  }\n  if (!order.total) throw new Error('empty');\n  return order.total;\n}\nfunction charge(i) { return i; }\n");
+  await build(r);
+  const db = connect(r);
+  const target = `entry:${(db.prepare("SELECT app FROM entries WHERE label = 'POST /pay'").get() as { app: string }).app}:POST /pay`;
+  const errs = (c: object) => {
+    const res = record(db, r, { kind: "chart", target, text: JSON.stringify(c) });
+    return res.ok ? "" : res.errors.join("\n");
+  };
+  // closed: one box for pay(), citing only the call; nothing inside it needs drawing
+  assert.equal(errs({ steps: [{ k: "step", text: "Charge the order", at: "src/server.ts:3", fn: "src/pay.ts::pay" }, { k: "end", text: "Send back the total", at: "src/server.ts:4" }] }), "");
+  // open, but summarised over a range: the skip and the empty-order stop are missing
+  const lazy = errs({ steps: [{ k: "step", text: "Charge the order", at: "src/server.ts:3", detail: [{ k: "step", text: "Charge each item", at: "src/pay.ts:2-7" }] }, { k: "end", text: "Send back the total", at: "src/server.ts:4" }] });
+  assert.match(lazy, /src\/pay\.ts:3 \(decision\)/);
+  assert.match(lazy, /src\/pay\.ts:6 \(decision\)/);
+  assert.match(lazy, /src\/pay\.ts:6 \(exit\)/);
+  // open and complete
+  assert.equal(
+    errs({
+      steps: [
+        { k: "step", text: "Charge the order", at: "src/server.ts:3", detail: [
+          { k: "loop", text: "For each item", at: "src/pay.ts:2", body: [{ k: "decision", text: "No price?", at: "src/pay.ts:3", yes: [{ k: "next", text: "Skip to the next item", at: "src/pay.ts:3" }] }, { k: "step", text: "Charge it", at: "src/pay.ts:4" }] },
+          { k: "decision", text: "Nothing to pay?", at: "src/pay.ts:6", yes: [{ k: "end", bad: true, text: "Stop: empty order", at: "src/pay.ts:6" }] },
+          { k: "end", text: "Hand back the total", at: "src/pay.ts:7" },
+        ] },
+        { k: "end", text: "Send back the total", at: "src/server.ts:4" },
+      ],
+    }),
+    "",
+  );
   db.close();
 });

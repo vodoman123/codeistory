@@ -106,11 +106,13 @@ it. Pick an app at the top:
   has named them). Click a folder name to zoom in; click a file for its functions, tests, changes, callers,
   inferred summaries, and the flows that pass through it. Search dims everything that doesn't match.
 - **Flows:** every entry point of the app, by kind: routes, screens, CLI commands (a `switch` on the command),
-  MCP tools, jobs. **Simplified** is the chart a model drew with `/codeistory:index-ai`: the few steps and
-  decisions that matter, plumbing left out and listed underneath. codeistory checks every box against the
-  code (each cites real lines, decisions are real ifs, ends are real returns or throws, and no decision or exit
-  of the entry is dropped without being listed), and the chart is redrawn when any function on the flow
-  changes. **Every step** is the flowchart from the code itself: it starts
+  MCP tools, jobs. **Simplified** is the chart a model drew with `/codeistory:index-ai`, in levels: the top
+  tells the story in at most 7 short plain-English boxes, and a box marked "▸ N steps inside" opens its own
+  small chart, with a breadcrumb back. Every branch is somewhere: codeistory rejects a chart unless each
+  decision and exit, in the entry and in every function the chart goes into, is drawn as a yes/no question or
+  an ending, or listed as plumbing (shown under the chart). It also checks that every box cites real lines,
+  that decisions are real ifs, endings real returns or throws, and "skip to the next" a real continue. The
+  chart is redrawn when any function on the flow changes; "show lines" puts the code locations under each box. **Every step** is the flowchart from the code itself: it starts
   with what the entry does, decisions are yes/no diamonds ("Item doesn't exist?"), "No" carries on down and
   "Yes" branches right, so guard clauses read as side exits ending in red stops ("Stop: item not found
   (404)") and the main path ends in green. Calls that leave the code are tagged (database, http, queue,

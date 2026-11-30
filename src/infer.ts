@@ -37,21 +37,25 @@ export const PROMPTS: Record<Kind, { version: string; instructions: string }> = 
       "`!verifySignature(req)` → \"signature is invalid\". Describe the condition, not the action. Cite the decision's line.",
   },
   chart: {
-    version: "chart-1",
+    version: "chart-2",
     instructions:
-      "Draw the flowchart a person would draw to explain what this entry point does, in plain English, from the " +
-      "outline (numbered lines; ▾ marks a function it calls, with fn=<id>). Keep what changes the outcome: the " +
-      "main steps, the decisions that matter to a user or the data, and every way it can fail or refuse. Leave " +
-      "out plumbing: output formats (JSON vs text), progress messages, opening and closing connections, imports, " +
-      "logging. Merge consecutive steps into one box when they're one idea, citing the range they cover. Go into " +
-      "a called function only where its steps are the story; otherwise one box with fn=<id> lets a reader open " +
-      "it. Aim for 4-12 boxes, at most 24, each under 90 characters.\n" +
-      "Write the result as JSON text: {\"summary\": \"what it does, in one sentence\", \"steps\": [node, …], \"hidden\": [{\"what\": \"JSON output\", \"at\": \"path:line\"}]}, " +
-      "where node = {\"k\": \"step\"|\"decision\"|\"loop\"|\"end\", \"text\", \"at\": \"path:line\" or \"path:start-end\", " +
-      "decision: \"yes\": [...], \"no\": [...] (the question in text ends with ?); loop: \"body\": [...]; end: \"bad\": true for an error " +
-      "or refusal; optional \"fn\": \"<id>\" to open a called function}. A decision cites its if/switch line, an end " +
-      "its return/throw line. Every decision and exit in the entry's own code must be drawn or listed in hidden. " +
-      "No citations list is needed: the \"at\" fields are checked.",
+      "Draw the flowchart a person would draw to explain what this entry point does, from the outline (numbered " +
+      "lines; ▾ marks a function it calls, with fn=<id>). Two rules pull against each other, and both are checked:\n" +
+      "READABLE: the top level is the story in at most 7 boxes, and so is every level below it. Labels are short plain " +
+      "sentences under 60 characters with no code words (no function names, no parentheses): \"Check the password\", not " +
+      "\"verify_password()\". A decision is a yes/no question. A box that stands for several steps gets \"detail\": " +
+      "its own small chart, which opens when the reader clicks it.\n" +
+      "COMPLETE: every decision and every return/throw in the entry's own code, and in every function your chart " +
+      "goes into (any function whose lines you cite in a box), appears somewhere as a decision or an end, at some " +
+      "level. A step citing a range does not count for the decisions inside it. Plumbing the reader doesn't need " +
+      "(output format, progress messages, opening/closing connections, caching, imports) goes in \"hidden\" with its " +
+      "line instead. To keep a function closed, cite only the line that calls it and set fn=<id>.\n" +
+      "JSON text: {\"summary\": \"one sentence\", \"steps\": [node...], \"hidden\": [{\"what\", \"at\"}]} where node = " +
+      "{\"k\": \"step\"|\"decision\"|\"loop\"|\"end\"|\"next\", \"text\", \"at\": \"path:line\" or \"path:start-end\"} " +
+      "(next = skip to the next item of a loop, citing its continue/break), plus " +
+      "\"yes\"/\"no\" for a decision, \"body\" for a loop, \"bad\": true for an end that's an error or refusal, " +
+      "\"detail\": [node...] for the steps inside a box, and optionally \"fn\". A decision cites its if/switch line, an end " +
+      "its return/throw line. codeistory rejects the chart with a list of what to fix.",
   },
   step: {
     version: "step-1",
@@ -304,9 +308,12 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
 export function current(db: DB, kind: Kind, target: string, repo?: string): { text: string; model: string; citations: Citation[] } | null {
   const t = targetOf(db, kind, target, repo);
   if (!t) return null;
-  const row = db
-    .prepare("SELECT text, model, citations FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? ORDER BY created_at DESC, id DESC LIMIT 1")
-    .get(kind, target, t.hash) as { text: string; model: string; citations: string } | undefined;
+  // A chart drawn under older rules (a looser prompt version) doesn't count: it may hide branches the rules now require.
+  const row = (kind === "chart"
+    ? db.prepare("SELECT text, model, citations FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? AND prompt_version = ? ORDER BY created_at DESC, id DESC LIMIT 1").get(kind, target, t.hash, PROMPTS.chart.version)
+    : db.prepare("SELECT text, model, citations FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? ORDER BY created_at DESC, id DESC LIMIT 1").get(kind, target, t.hash)) as
+    | { text: string; model: string; citations: string }
+    | undefined;
   return row ? { text: row.text, model: row.model, citations: JSON.parse(row.citations) } : null;
 }
 

@@ -594,7 +594,10 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     bar.appendChild(tabs);
     if (state.fview === "simple") {
       notesEl.style.display = "none"; // depth, unresolved calls, coverage: for "Every step", not for the story
-      var drawn = el("span", "meta", "Drawn by a model, checked against the code"); drawn.title = (f.chart.model || "a model") + " · every box cites its lines; hover a box to see them";
+      var ll = el("label", "codet"), lc = el("input"); lc.type = "checkbox"; lc.checked = !!state.slines;
+      lc.onchange = function () { state.slines = lc.checked; drawFlow(); };
+      ll.appendChild(lc); ll.appendChild(document.createTextNode(" show lines")); bar.appendChild(ll);
+      var drawn = el("span", "meta", "Drawn by a model, checked against the code. Click a ▸ box to see the steps inside."); drawn.title = (f.chart.model || "a model") + " · every box cites its lines";
       bar.appendChild(drawn);
     }
     if (state.fview === "chart") {
@@ -620,17 +623,32 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
       };
       var toSteps = function (nodes) {
         return (nodes || []).map(function (n) {
-          var base = { chart: true, label: n.text, at: n.at, line: Number((n.at.match(/:(\d+)/) || [])[1]) };
+          var base = { chart: true, label: n.text, at: n.at, line: Number((n.at.match(/:(\d+)/) || [])[1]), detail: n.detail };
           var fl = n.fn ? flowOf(n.fn) : null;
           if (fl) base.targets = [{ call: fl.name, kind: "fn", state: "expanded", flow: fl }];
           if (n.k === "decision") { base.k = "if"; base.cond = ""; base.then = toSteps(n.yes); if (n.no && n.no.length) base["else"] = toSteps(n.no); return base; }
           if (n.k === "loop") { base.k = "loop"; base.head = ""; base.body = toSteps(n.body); return base; }
           if (n.k === "end") { base.k = n.bad ? "throw" : "return"; base.value = ""; return base; }
+          if (n.k === "next") { base.k = "jump"; base.word = "continue"; return base; }
           base.k = "do"; base.calls = []; base.lines = []; return base;
         });
       };
-      var simple = { name: f.root.name, path: f.root.path, start: f.root.start, summary: f.chart.summary || f.root.summary, steps: toSteps(f.chart.steps) };
-      sbox.appendChild(drawChart(simple, { code: true, title: f.entry.label, startText: f.entry.label }, function (t) {
+      if (state.sFor !== state.app + ":" + state.flow) { state.sstack = []; state.sFor = state.app + ":" + state.flow; }
+      var lv = [{ name: f.entry.label, nodes: f.chart.steps }].concat(state.sstack);
+      if (lv.length > 1) {
+        var sc = el("div", "crumbs");
+        lv.forEach(function (x, i) {
+          if (i) sc.appendChild(el("span", null, "›"));
+          var a3 = el(i === lv.length - 1 ? "b" : "a", null, x.name);
+          if (i < lv.length - 1) a3.onclick = function () { state.sstack = state.sstack.slice(0, i); drawFlow(); };
+          sc.appendChild(a3);
+        });
+        wrap.appendChild(sc);
+      }
+      var here = lv[lv.length - 1];
+      var simple = { name: f.root.name, path: f.root.path, start: f.root.start, summary: f.chart.summary || f.root.summary, steps: toSteps(here.nodes) };
+      sbox.appendChild(drawChart(simple, { code: !!state.slines, title: here.name, startText: here.name, endText: lv.length > 1 ? "Continue" : "Done" }, function (t) {
+        if (t.detail) { state.sstack = state.sstack.concat([{ name: t.call, nodes: t.detail }]); drawFlow(); $("flow").scrollTop = 0; return; }
         state.fview = "chart"; state.stack = [{ name: t.call + "()", flow: t.flow }]; state.stackFor = state.app + ":" + state.flow; drawFlow(); $("flow").scrollTop = 0;
       }));
       wrap.appendChild(sbox);
@@ -755,6 +773,12 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     var bound = targets.filter(function (t) { return t.kind === "boundary"; }).map(function (t) { return t.boundary; });
     var opens = targets.filter(function (t) { return t.state === "expanded" && t.flow; });
     var tag = bound.length ? "⇢ " + bound.filter(function (b, i) { return bound.indexOf(b) === i; }).join(", ") : opens.length ? "▸ open " + opens.map(function (t) { return t.call + "()"; }).slice(0, 2).join(", ") : null;
+    if (s.detail && s.detail.length) {
+      // a model-drawn box with steps inside: clicking opens them as their own small chart
+      var inside = (function n(xs) { return xs.reduce(function (a, x) { return a + 1 + n(x.yes || []) + n(x.no || []) + n(x.body || []); }, 0); })(s.detail);
+      tag = "▸ " + inside + " step" + (inside === 1 ? "" : "s") + " inside";
+      opens = [{ call: s.label, detail: s.detail }];
+    }
     if (s.k === "if") {
       var d = textBox("dia", s, ctx, { tag: null });
       var X = d.w / 2;
@@ -797,7 +821,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
       return { w: Math.max(x + dx0, dd.w), h: top + maxB + 14, cx: Xs + dx0, els: els2, open: cols.some(function (c) { return c.b.open; }) || !cols.length };
     }
     if (s.k === "loop" || s.k === "returnsFn") {
-      var hb = textBox("box", s, ctx, { tag: tag }); hb.loop = s.k === "loop";
+      var hb = textBox("box", s, ctx, { tag: tag, open: s.detail && s.detail.length ? opens[0] : null }); hb.loop = s.k === "loop";
       var body = seq(s.body, ctx), inset = 28;
       var X2 = Math.max(hb.w / 2, inset + body.cx);
       hb.x = X2 - hb.w / 2;
@@ -830,7 +854,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
       var t = textBox("end", s, ctx, { tag: tag, open: opens[0] }); t.bad = s.k === "throw" || /\b[45]\d\d\b/.test(s.value) || (!!s.label && /^(stop|fail|reject|deny|abort)|\bfails?\b|\berror\b/i.test(s.label));
       return { w: t.w, h: t.h, cx: t.w / 2, els: [t], open: false };
     }
-    if (s.k === "jump") { var j = textBox("end", s, ctx, {}); return { w: j.w, h: j.h, cx: j.w / 2, els: [j], open: false }; }
+    if (s.k === "jump") { var j = textBox("end", s, ctx, { tag: tag, open: s.detail && s.detail.length ? opens[0] : null }); j.done = true; return { w: j.w, h: j.h, cx: j.w / 2, els: [j], open: false }; }
     var b = textBox("box", s, ctx, { tag: tag, open: opens[0] });
     b.bound = bound[0];
     return { w: b.w, h: b.h, cx: b.w / 2, els: [b], open: true };
@@ -845,7 +869,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     els.push({ t: "line", pts: [[X, start.h], [X, y0]], arrow: true });
     body.els.forEach(function (e) { els.push(shift(e, X - body.cx, y0)); });
     var H = y0 + body.h;
-    if (body.open) { els.push({ t: "line", pts: [[X, H], [X, H + GAP]], arrow: true }); els.push({ t: "end", x: X - 60, y: H + GAP, w: 120, h: 30, lines: ["Done"], code: [], done: true }); H += GAP + 30; }
+    if (body.open) { els.push({ t: "line", pts: [[X, H], [X, H + GAP]], arrow: true }); els.push({ t: "end", x: X - 60, y: H + GAP, w: 120, h: 30, lines: [ctx.endText || "Done"], code: [], done: true }); H += GAP + 30; }
     var W = Math.max(X + start.w / 2, X - body.cx + body.w) + 40;
     var svg = sv("svg", { "class": "chart", width: W + 40, height: H + 40, viewBox: "-20 -20 " + (W + 40) + " " + (H + 40), role: "img", "aria-label": "Flowchart of " + f.name });
     var defs = sv("defs", {}), mk = sv("marker", { id: "ah", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" });
@@ -878,7 +902,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
       }
       var tip = [];
       if (e.step) { var p = plainStep(e.step); tip.push(p.code); tip.push(p.ai ? "Label written by a model (inferred)" : "Label read from the code"); tip.push("line " + e.step.line); }
-      if (e.open) tip.push("Click to open " + e.open.call + "()");
+      if (e.open) tip.push(e.open.detail ? "Click to see the steps inside" : "Click to open " + e.open.call + "()");
       if (tip.length) g.appendChild(sv("title", {}, tip.join("\n")));
       if (e.open) g.addEventListener("click", function () { onOpen(e.open); });
       svg.appendChild(g);
