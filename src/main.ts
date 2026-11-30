@@ -41,7 +41,7 @@ Commands:
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
   docs --backtest                  were doc comments that later got fixed flagged before the fix?
-  edges [path]                     edge cases: state a function sets and undoes on some paths but not others
+  edges [path]                     edge cases: state left set on some path; check-then-act races
   tickets sync                     link changes to their PRs, issues and tracker keys (GitHub via gh or GITHUB_TOKEN)
   why <function|commit>            why a function's changes happened (a reason trail), or why one commit did
   trend [path] [--every week|month] [--since <date>]
@@ -322,9 +322,12 @@ export async function main(argv: string[]): Promise<number> {
     case "edges": {
       const { leaks, renderLeaks } = await import("./edges.ts");
       await initParsers();
-      const ls = leaks(repo, connect(repo), rest[0] ?? "");
-      if (values.json) printJson(ls);
-      else print(renderLeaks(ls, limit ?? 30));
+      const { races, renderRaces } = await import("./edges.ts");
+      const db = connect(repo);
+      const ls = leaks(repo, db, rest[0] ?? "");
+      const rs = races(repo, db, rest[0] ?? "");
+      if (values.json) printJson({ leaks: ls, races: rs });
+      else print(`${renderLeaks(ls, limit ?? 30)}\n\n${renderRaces(rs, limit ?? 30)}`);
       return 0;
     }
     case "docs": {

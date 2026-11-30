@@ -152,3 +152,54 @@ test("not leaks: a nested function's own try/finally, a local flag, an undo that
   assert.deepEqual(leaks("n.ts", NOISE, "explain"), [], "a local boolean ends with the function");
   assert.deepEqual(leaks("n.ts", NOISE, "restart"), [], "the reset inside the async callback isn't on this path");
 });
+
+const RACES = `
+def register(session, user_in):
+    user = crud.get_user_by_email(session=session, email=user_in.email)
+    if user:
+        raise HTTPException(status_code=400, detail="exists")
+    user = crud.create_user(session=session, user_create=user_in)
+    return user
+
+def buy(session, item_id, qty):
+    item = session.get(Item, item_id)
+    if item.stock < qty:
+        raise HTTPException(status_code=409)
+    item.stock -= qty
+    session.add(item)
+    session.commit()
+
+def buy_locked(session, item_id, qty):
+    item = session.exec(select(Item).where(Item.id == item_id).with_for_update()).one()
+    if item.stock < qty:
+        raise HTTPException(status_code=409)
+    item.stock -= qty
+    session.commit()
+
+def rename(session, item_id, name):
+    item = session.get(Item, item_id)
+    if not item:
+        raise HTTPException(status_code=404)
+    item.name = name
+    session.add(item)
+
+def memo(cache, key):
+    value = cache.get(key)
+    if value is None:
+        return None
+    seen.add(key)
+`;
+
+test("check-then-act (#44): a duplicate after an existence check, an oversell after a stock check; locks and plain saves aren't races", async () => {
+  const { racesOf } = await import("../src/edges.ts");
+  const r = (name: string) => racesOf("shop.py", RACES, fnIn(RACES, name));
+  const reg = r("register");
+  assert.equal(reg.length, 1);
+  assert.deepEqual([reg[0].kind, reg[0].read, reg[0].write, reg[0].readLine, reg[0].checkLine, reg[0].writeLine], ["duplicate", "crud.get_user_by_email", "crud.create_user", 3, 4, 6]);
+  const buy = r("buy");
+  assert.equal(buy.length, 1);
+  assert.equal(buy[0].kind, "lost-update");
+  assert.deepEqual(r("buy_locked"), [], "with_for_update makes the check and the write one step");
+  assert.deepEqual(r("rename"), [], "saving what was read, with no arithmetic on it, isn't a race");
+  assert.deepEqual(r("memo"), [], "an in-memory cache isn't shared storage");
+});

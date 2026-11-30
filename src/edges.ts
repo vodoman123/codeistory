@@ -305,3 +305,155 @@ export function renderLeaks(ls: Leak[], limit = 30): string {
   if (ls.length > limit) out.push(`  … ${ls.length - limit} more (--limit)`);
   return out.join("\n");
 }
+
+// ---- check-then-act races (#44)
+
+export interface Race {
+  fid: string;
+  path: string;
+  name: string;
+  readLine: number;
+  read: string; // the call that reads
+  checkLine: number;
+  check: string; // the condition on what was read
+  writeLine: number;
+  write: string; // the call that writes
+  kind: "duplicate" | "lost-update"; // creating what the check said didn't exist, or changing what was read
+}
+
+const READ_CALL = /^(get|find|fetch|select|exists|count|lookup|query|load|read|retrieve|first|one|scalar|search|check)|_by_|By[A-Z]/;
+const CREATE_CALL = /^(create|insert|add|save|register|signup|sign_up|put|enqueue|reserve|claim|book|redeem)(?![a-z])/;
+const UPDATE_CALL = /^(update|increment|decrement|incr|decr|deduct|debit|credit|withdraw|deposit|consume|spend)(?![a-z])/;
+// Races need shared state: storage reached through something that looks like a database, cache or API client.
+// In-memory maps and arrays in one process don't race like this.
+const STORAGE = /^(session|db|database|conn|connection|cursor|repo|repository|crud|prisma|knex|sequelize|mongoose|collection|table|redis|supabase|firestore|dynamo|dynamodb|objects|orm|storage|bucket|tx|trx|em|entityManager|manager|dao|store|kv|api|client|sql)$|Repo(sitory)?$|Dao$|Store$|Client$|Collection$|Model$/;
+const viaStorage = (call: string) => {
+  const parts = call.split(".");
+  const recv = parts.slice(0, -1);
+  if (recv.some((p) => STORAGE.test(p) || /^[A-Z]\w*$/.test(p) && parts.includes("objects"))) return true;
+  return /_by_|By[A-Z]/.test(parts.at(-1)!) && recv.length > 0; // crud.get_user_by_email, users.findByEmail
+};
+// Protection: the database or a lock makes the check and the write one step.
+const PROTECTED = /select_for_update|with_for_update|for\s+update|on_conflict|on\s+conflict|upsert|get_or_create|update_or_create|findOneAndUpdate|findOrCreate|\$inc\b|insert\s+or\s+ignore|if\s+not\s+exists|\.lock\(|acquire\(|mutex|transaction\(|\.atomic|atomic\(|serializable|advisory_lock|redlock|setnx|SET\s+NX/i;
+const STOP = new Set(["get", "find", "by", "session", "db", "self", "this", "crud", "create", "add", "insert", "save", "await", "return", "const", "let", "var", "new", "in", "the", "of", "id", "data", "repo", "repository", "service", "client", "prisma", "model", "models", "objects", "query", "first", "one", "exec", "select", "where", "update", "set"]);
+const tokens = (s: string) => new Set(s.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 2 && !STOP.has(t)).map((t) => t.replace(/s$/, "")));
+
+function exitsAtEnd(steps: Step[]): boolean {
+  const last = steps.at(-1);
+  if (!last) return false;
+  if (last.k === "return" || last.k === "throw") return true;
+  if (last.k === "if") return !!last.else && exitsAtEnd(last.then) && exitsAtEnd(last.else);
+  return false;
+}
+
+/** Check-then-act in one function: read into a variable, a guard on it that exits, then a write of the same thing. */
+export function racesOf(path: string, source: string, fn: { id: string; name: string; start: number; end: number }): Race[] {
+  const lines = source.split("\n");
+  const body = lines.slice(fn.start - 1, fn.end).join("\n");
+  if (PROTECTED.test(body)) return [];
+  const flow = flowOf(path, source, fn.name, fn.start, fn.end);
+  if (!flow) return [];
+  const skip = nestedLines(path, source, fn.start, fn.end);
+  type Env = { reads: Map<string, { line: number; call: string }>; guards: Map<string, { line: number; cond: string }> };
+  const out: Race[] = [];
+  const text = (l: number) => (skip.has(l) ? "" : (lines[l - 1] ?? "").replace(/\/\/.*$|#(?![^'"]*['"]).*$/, ""));
+  const onLine = (env: Env, l: number) => {
+    const t = text(l);
+    if (!t.trim()) return;
+    // a read into a variable: `user = crud.get_user_by_email(...)`, `const item = await db.item.findFirst(...)`
+    const a = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:await\s+)?([\w.]+)\s*\(/.exec(t);
+    if (a) {
+      const last = a[2].split(".").at(-1)!;
+      const storage = viaStorage(a[2]) || /\bselect\(.*\)|\.objects\.|findFirst|findUnique|findOne\(/.test(t);
+      if (storage && (READ_CALL.test(last) || /\bselect\(|\.first\(\)|\.one\(\)|\.exists\(\)|\.count\(\)|findFirst|findUnique|findOne/.test(t))) {
+        if (!CREATE_CALL.test(last) && !UPDATE_CALL.test(last)) env.reads.set(a[1], { line: l, call: a[2] });
+      }
+    }
+    if (out.length || !env.guards.size) return;
+    // a write after a guard: a create of the same thing, or a change to what was read
+    for (const [v, g] of env.guards) {
+      const r = env.reads.get(v);
+      if (!r) continue;
+      const call = /(?:^|[^\w.])([\w.]+)\s*\(/g;
+      for (const m of t.matchAll(call)) {
+        const last = m[1].split(".").at(-1)!;
+        if (!viaStorage(m[1])) continue;
+        const args = t.slice(m.index! + m[0].length);
+        const savesRead = new RegExp(`^\\s*${v}\\s*[,)]`).test(args); // session.add(item): saving what was read
+        const isCreate = CREATE_CALL.test(last) && !savesRead;
+        const isUpdate = UPDATE_CALL.test(last) && new RegExp(`\\b${v}\\b`).test(t);
+        if (!isCreate && !isUpdate) continue;
+        if (m[1] === r.call) continue;
+        const shared = [...tokens(`${r.call} ${v}`)].some((x) => tokens(`${m[1]} ${t}`).has(x));
+        if (!shared) continue;
+        out.push({ fid: fn.id, path, name: fn.name, readLine: r.line, read: r.call, checkLine: g.line, check: g.cond, writeLine: l, write: m[1], kind: isCreate ? "duplicate" : "lost-update" });
+        return;
+      }
+      // in-place change of what was read: `item.stock -= qty`, `account.balance = account.balance - x`
+      if (new RegExp(`\\b${v}\\.[\\w.]+\\s*[-+*]=`).test(t)) {
+        out.push({ fid: fn.id, path, name: fn.name, readLine: r.line, read: r.call, checkLine: g.line, check: g.cond, writeLine: l, write: `${v}.… ${/[-+*]=/.exec(t)![0]}`, kind: "lost-update" });
+        return;
+      }
+    }
+  };
+  const walkR = (steps: Step[], env: Env): void => {
+    for (const s of steps) {
+      if (out.length) return;
+      if (s.k === "do") for (const l of s.lines) onLine(env, l);
+      else if (s.k === "return" || s.k === "throw") onLine(env, s.line);
+      else if (s.k === "if") {
+        const mentioned = [...env.reads.keys()].filter((v) => new RegExp(`\\b${v}\\b`).test(s.cond));
+        const thenExits = exitsAtEnd(s.then);
+        const elseExits = exitsAtEnd(s.else ?? []);
+        if (mentioned.length && (thenExits || elseExits)) {
+          for (const v of mentioned) env.guards.set(v, { line: s.line, cond: s.cond });
+          // the arm that continues carries the guard; writes inside the exiting arm don't count
+          walkR(thenExits ? (s.else ?? []) : s.then, env);
+        } else {
+          walkR(s.then, { reads: new Map(env.reads), guards: new Map(env.guards) });
+          walkR(s.else ?? [], { reads: new Map(env.reads), guards: new Map(env.guards) });
+        }
+      } else if (s.k === "loop") walkR(s.body, env);
+      else if (s.k === "switch") for (const c of s.cases) walkR(c.body, { reads: new Map(env.reads), guards: new Map(env.guards) });
+      else if (s.k === "try") {
+        walkR(s.body, env);
+        if (s.catch) walkR(s.catch.body, { reads: new Map(env.reads), guards: new Map(env.guards) });
+      }
+    }
+  };
+  walkR(flow.steps, { reads: new Map(), guards: new Map() });
+  return out;
+}
+
+export function races(repo: string, db: DB, prefix = ""): Race[] {
+  const rows = db
+    .prepare("SELECT id, path, name, start, end FROM functions WHERE (path = ? OR path LIKE ? || '%') AND path NOT IN (SELECT path FROM files WHERE is_test = 1) ORDER BY path, start")
+    .all(prefix, prefix) as { id: string; path: string; name: string; start: number; end: number }[];
+  const files = new Map<string, string | null>();
+  const out: Race[] = [];
+  for (const r of rows) {
+    if (!files.has(r.path)) {
+      try {
+        files.set(r.path, readFileSync(join(repo, r.path), "utf8"));
+      } catch {
+        files.set(r.path, null);
+      }
+    }
+    const src = files.get(r.path);
+    if (!src) continue;
+    out.push(...racesOf(r.path, src, r));
+  }
+  return out;
+}
+
+export function renderRaces(rs: Race[], limit = 30): string {
+  if (!rs.length) return "No check-then-act races: no function reads, checks and then writes the same thing unprotected.";
+  const out = [`${rs.length} check-then-act race${rs.length === 1 ? "" : "s"} (candidates: two requests at once can both pass the check):`, ""];
+  for (const r of rs.slice(0, limit)) {
+    out.push(`  ${r.name}()  ${r.path}:${r.readLine}`);
+    out.push(`    reads ${r.read}() (${r.readLine}), checks \`${r.check.length > 60 ? r.check.slice(0, 59) + "…" : r.check}\` (${r.checkLine}), then ${r.kind === "duplicate" ? "creates" : "changes"} with ${r.write}${r.write.includes("…") ? "" : "()"} (${r.writeLine})`);
+    out.push(`    ${r.kind === "duplicate" ? "two at once can both find nothing and both create: a duplicate, or a crash on a unique constraint" : "two at once can both read the old value: one change is lost, or a limit is passed"}`);
+  }
+  if (rs.length > limit) out.push(`  … ${rs.length - limit} more (--limit)`);
+  return out.join("\n");
+}

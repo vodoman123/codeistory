@@ -205,8 +205,17 @@ but not on the early return, a listener or interval never removed, a transaction
 back. It walks every path of each function's flow; `finally` and `catch` count. A value the function never
 undoes is a toggle by design, not a leak, and only fields named like temporary state (loading, busy, pending,
 cancelling…) count, so state machines aren't flagged. Each result is a candidate with its path; a test
-decides. More checks are planned in the Stage 4 milestone: failure paths that skip a step, check-then-act
-races, endpoints missing a guard their siblings have, risky inputs, and a model's what-if pass.
+decides.
+
+It also finds check-then-act races (#44): a function that reads from storage (a database, cache or API
+client), checks what it read with a guard that exits, then creates the same thing or changes what it read.
+Two requests at once can both pass the check: a duplicate sign-up, or a crash on the unique constraint
+instead of a clean error; an oversell when `stock -= qty` follows a stock check. Functions that lock or
+upsert (`select_for_update`, `ON CONFLICT`, `get_or_create`, a transaction) aren't flagged, and in-memory maps
+don't count.
+
+More checks are planned in the Stage 4 milestone: failure paths that skip a step, endpoints missing a guard
+their siblings have, risky inputs, and a model's what-if pass.
 
 ### Where execution starts
 
