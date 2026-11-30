@@ -32,6 +32,38 @@ export interface Flow {
   steps: Step[];
   /** Names the function declares itself (parameters, locals): calls to them are callbacks, not unknown code. */
   locals: string[];
+  /** Parameters' declared types (#7), by name: the type's name with wrappers removed (`Annotated[Session, …]` → Session). */
+  types: Record<string, string>;
+}
+
+/** The name a type annotation is about: Annotated[X, …], Optional[X], X | None, Promise<X>, readonly X → X. */
+export function typeHead(t: string): string | null {
+  let s = t.replace(/^\s*:\s*/, "").trim();
+  for (let i = 0; i < 4; i++) {
+    const m = /^(?:typing\.)?(?:Annotated|Optional|Readonly|Required|Final|Awaitable|Promise)\s*[[<]\s*(.*)$/s.exec(s);
+    if (!m) break;
+    s = m[1];
+  }
+  s = s.replace(/^readonly\s+/, "");
+  const parts = s.split("|").map((x) => x.trim()).filter((x) => !/^(None|null|undefined)\b/.test(x));
+  const head = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/.exec(parts[0] ?? "");
+  if (!head || /^(str|int|float|bool|bytes|dict|list|tuple|set|any|Any|object|string|number|boolean|unknown|never|void|Dict|List|Tuple|Set|Callable|Function|Record|Array)$/.test(head[0])) return null;
+  return head[0];
+}
+
+function typesOf(fnNode: Node): Record<string, string> {
+  const out: Record<string, string> = {};
+  const params = field(fnNode, "parameters") ?? field(fnNode, "parameter");
+  for (const p of params ? kids(params) : []) {
+    // TS: required_parameter / optional_parameter (pattern, type); Python: typed_parameter / typed_default_parameter
+    const type = field(p, "type");
+    if (!type) continue;
+    const name = field(p, "pattern") ?? field(p, "name") ?? kids(p).find((k) => k.type === "identifier");
+    if (name?.type !== "identifier") continue;
+    const head = typeHead(type.text);
+    if (head) out[name.text] = head;
+  }
+  return out;
 }
 
 const DECLARES = new Set(["variable_declarator", "required_parameter", "optional_parameter", "rest_pattern", "assignment_pattern", "shorthand_property_identifier_pattern", "catch_clause", "for_in_statement", "typed_parameter", "default_parameter", "typed_default_parameter", "assignment", "for_statement", "lambda_parameters", "parameters", "formal_parameters", "pattern_list", "list_splat_pattern", "dictionary_splat_pattern"]);
@@ -261,7 +293,7 @@ export function flowOf(path: string, source: string, name: string, start: number
     const steps = BLOCKS.has(body.type)
       ? build(statementsOf(body), lang)
       : [{ k: "return", line: lineOf(body), value: one(body.text, 40), calls: callsIn(body, lang) } as Step];
-    return { name, path, start, end, steps, locals: localsOf(fnNode) };
+    return { name, path, start, end, steps, locals: localsOf(fnNode), types: typesOf(fnNode) };
   } finally {
     tree.delete();
   }
@@ -276,7 +308,7 @@ export function flowOfModule(path: string, source: string, name: string, start =
   try {
     const last = end ?? tree.rootNode.endPosition.row + 1;
     const nodes = kids(tree.rootNode).filter((n) => n.startPosition.row + 1 >= start && n.endPosition.row + 1 <= last && !/^(import_statement|import_from_statement|comment)$/.test(n.type));
-    return { name, path, start, end: last, steps: build(nodes, lang), locals: [] };
+    return { name, path, start, end: last, steps: build(nodes, lang), locals: [], types: {} };
   } finally {
     tree.delete();
   }

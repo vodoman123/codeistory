@@ -100,3 +100,44 @@ test("recursion and repeats show as a link back, not an endless chain", async ()
   assert.match(text, /▾ deeper\(\)/);
   assert.match(text, /↺ price\(\)/, "deeper() calls price() again: shown as a repeat");
 });
+
+test("typed parameters (#7): an aliased database session leaves the code; a repo class's method resolves", async () => {
+  const { typeHead } = await import("../src/flow.ts");
+  assert.equal(typeHead("Annotated[Session, Depends(get_db)]"), "Session");
+  assert.equal(typeHead(": Optional[UserRepo]"), "UserRepo");
+  assert.equal(typeHead("Repo | None"), "Repo");
+  assert.equal(typeHead("Promise<Db>"), "Db");
+  assert.equal(typeHead("str"), null);
+
+  const r = mkdtempSync(join(tmpdir(), "cis-e2e-types-"));
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  write(r, "app/__init__.py", "");
+  write(r, "app/deps.py", "from typing import Annotated\nfrom sqlmodel import Session\nSessionDep = Annotated[Session, Depends(get_db)]\n");
+  write(r, "app/repo.py", "class UserRepo:\n    def save(self, user):\n        return user\n");
+  write(
+    r,
+    "app/routes.py",
+    [
+      "from fastapi import APIRouter",
+      "from app.deps import SessionDep",
+      "from app.repo import UserRepo",
+      "router = APIRouter()",
+      "@router.delete('/items/{id}')",
+      "def delete_item(session: SessionDep, repo: UserRepo, id: int):",
+      "    item = session.get(id)",
+      "    repo.save(item)",
+      "    session.delete(item)",
+      "",
+    ].join("\n"),
+  );
+  await build(r);
+  const db = connect(r);
+  const entry = views.entryRows(db, "").find((e) => /delete/i.test(e.label) || /delete_item/.test(String((e as any).fid ?? (e as any).name)))!;
+  assert.ok(entry, "the route is an entry point");
+  const text = renderE2E((await e2eFlow(r, db, entry as any, 2, 60))!);
+  db.close();
+  assert.match(text, /session\.get\(\) ⇢ database/, "SessionDep → Annotated[Session] → sqlmodel");
+  assert.match(text, /session\.delete\(\) ⇢ database/);
+  assert.match(text, /▾ repo\.save\(\)/, "a method on a repo class is followed");
+  assert.match(text, /▾ UserRepo\.save\(\)\s+app\/repo\.py:2/);
+});

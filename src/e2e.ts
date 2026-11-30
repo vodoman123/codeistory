@@ -18,7 +18,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { appOf, loadWorkspace, type App } from "./apps.ts";
-import { flowOf, flowOfModule, renderWith, type Flow, type Step } from "./flow.ts";
+import { typeHead, flowOf, flowOfModule, renderWith, type Flow, type Step } from "./flow.ts";
 import * as gitlog from "./gitlog.ts";
 import { LinkIndex, moduleKey } from "./links.ts";
 import { branchLabels, current } from "./infer.ts";
@@ -123,14 +123,66 @@ function source(ctx: Ctx, path: string): string {
   return s;
 }
 
+/**
+ * Where a type name used in `path` comes from (#7): an alias in that file (`SessionDep = Annotated[Session, …]`,
+ * `type Db = PrismaClient`), followed through imports into other repo modules, to a package or a repo class.
+ */
+function typeOrigin(ctx: Ctx, path: string, type: string, depth = 0): { pkg: string } | { cls: string; path: string } | null {
+  if (depth > 4) return null;
+  const root = type.split(".")[0];
+  const src = (() => {
+    try {
+      return source(ctx, path);
+    } catch {
+      return "";
+    }
+  })();
+  const esc = root.replace(/[$]/g, "\\$");
+  const alias = new RegExp(`^(?:export\\s+)?(?:type\\s+${esc}\\s*=|${esc}\\s*(?::\\s*TypeAlias\\s*)?=)\\s*([^\\n;]+)`, "m").exec(src);
+  if (alias && type === root) {
+    const head = typeHead(alias[1]);
+    if (head && head !== root) return typeOrigin(ctx, path, head, depth + 1);
+  }
+  const binding = (ctx.facts.get(path)?.bindings ?? []).find((b) => b.name === root);
+  if (binding) {
+    if (!isRelative(binding.spec)) {
+      const key = ctx.links.importKeyOf(path, binding.spec);
+      const local = key ? [...ctx.links.paths()].find((p) => moduleKey(p) === key) : undefined;
+      if (!local) return { pkg: binding.spec };
+      return typeOrigin(ctx, local, binding.imported === "default" || binding.imported === "*" ? root : binding.imported, depth + 1);
+    }
+    const key = ctx.links.importKeyOf(path, binding.spec);
+    const local = key ? [...ctx.links.paths()].find((p) => moduleKey(p) === key) : undefined;
+    if (local) return typeOrigin(ctx, local, binding.imported === "default" || binding.imported === "*" ? root : binding.imported, depth + 1);
+    return null;
+  }
+  if (ctx.facts.get(path)?.functions.some((f) => f.name.startsWith(`${root}.`))) return { cls: root, path };
+  return null;
+}
+
+/** A call on a typed parameter: `session.delete()` with `session: SessionDep`, `repo.save()` with `repo: UserRepo`. */
+function resolveTyped(ctx: Ctx, path: string, call: string, type: string): Target | null {
+  const prop = call.split(".").at(-1)!;
+  const origin = typeOrigin(ctx, path, type);
+  if (!origin) return null;
+  if ("pkg" in origin) {
+    const kind = boundaryOf(origin.pkg);
+    return kind ? { call, kind: "boundary", boundary: kind, pkg: origin.pkg } : null;
+  }
+  const hits = ctx.links.resolve(origin.path, prop).filter((h) => h.fn.name === `${origin.cls}.${prop}`);
+  const all = hits.length ? hits : [...ctx.links.idsOf(origin.path)].filter((id) => id.endsWith(`::${origin.cls}.${prop}`)).map((id) => ({ id, path: origin.path }));
+  return all.length === 1 ? fnTarget(ctx, call, all[0].id, all[0].path) : null;
+}
+
 /** What a call in `path` reaches. null = a method on a local object: not worth a box. */
-function resolveCall(ctx: Ctx, path: string, call: string, locals: Set<string> = new Set()): Target | null {
+function resolveCall(ctx: Ctx, path: string, call: string, locals: Set<string> = new Set(), types: Record<string, string> = {}): Target | null {
   const ff = ctx.facts.get(path);
   const bindings: Binding[] = ff?.bindings ?? [];
   const parts = call.split(".");
   const root = parts[0];
   const prop = parts.at(-1)!;
   if (root === "…" || root === "this" || root === "self" || root === "super") return null;
+  if (parts.length === 2 && types[root]) return resolveTyped(ctx, path, call, types[root]); // a typed parameter (#7)
   if (locals.has(root)) return null; // a parameter or local: a callback passed in, or a value built here
   if (parts.length > 1 && BUILTINS.has(root) && !bindings.some((b) => b.name === root)) return null; // console.log, JSON.parse
 
@@ -230,7 +282,7 @@ function expand(
     for (const s of steps) {
       const targets: Target[] = [];
       for (const c of callsOf(s)) {
-        const t = resolveCall(ctx, fn.path, c, locals);
+        const t = resolveCall(ctx, fn.path, c, locals, flow.types);
         if (!t) continue;
         if (t.kind === "unknown") ctx.stats.unknown.add(c);
         if (t.kind === "boundary") ctx.stats.boundaries.add(t.boundary!);

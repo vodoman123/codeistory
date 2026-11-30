@@ -23,7 +23,8 @@ These are facts, and codeistory treats them as facts:
 - **Which function a call reaches.** codeistory matches calls by name: same file, then an imported module,
   then the only function in the repo with that name. Ambiguous names stay unlinked rather than guessed
   (`src/links.ts`). Compilers do this exactly from types (the TypeScript compiler, pyright for Python), which
-  is the next step up in precision and still needs no AI (#7).
+  is the next step up in precision and still needs no AI (#7). Flows already use *declared* parameter types,
+  followed through aliases and imports, without a compiler; inferred types are what a compiler would add.
 - **What even a compiler can't see.** Dependency injection, reflection, `eval`, generated code, and calls
   between services over HTTP or queues. Those need runtime data such as traces and spans, which is where
   incident and telemetry work comes in (#14).

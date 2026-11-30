@@ -250,9 +250,10 @@ what its buttons do. `cis flow <function>` shows the same marks for a single fun
 
 Boundaries come from imports: a call on a database, HTTP, queue or SDK client, or on a module of yours that
 wraps one. Method calls on local objects and calls to a function's own parameters aren't marked unknown;
-they're the noise that would bury the flow. Without type information (#7), a client passed in as a typed
-parameter isn't recognised as a boundary yet; following a flow into another service needs runtime traces
-(#14).
+they're the noise that would bury the flow. A call on a parameter with a declared type is followed through that type (#7):
+`session: SessionDep` where `SessionDep = Annotated[Session, …]` imports sqlmodel's `Session` is a database
+call, and `repo: UserRepo` reaches `UserRepo.save()`. Types that are inferred rather than declared aren't
+followed (that needs a compiler); following a flow into another service needs runtime traces (#14).
 
 ### Monorepos
 
