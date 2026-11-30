@@ -242,6 +242,11 @@ export async function main(argv: string[]): Promise<number> {
       const { pending, record } = await import("./infer.ts");
       const { decisionsOf } = await import("./flow.ts");
       const db = connect(repo);
+      if (rest[0] === "pending" && values.kind === "ticket") {
+        const { ticketCheckWork } = await import("./tickets.ts");
+        printJson(await ticketCheckWork(repo, db));
+        return 0;
+      }
       if (rest[0] === "pending") {
         await initParsers();
         const kind = (values.kind ?? "summary") as "summary" | "branch" | "feature" | "module" | "why" | "doc";

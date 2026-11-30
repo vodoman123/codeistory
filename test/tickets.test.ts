@@ -72,3 +72,55 @@ test("sync links changes to PRs and the issues they close; a bug label makes a f
     db.close();
   }
 });
+
+test("ticket check (#21): gaps quote the ticket or a changed line, and show on the card", async () => {
+  const { record } = await import("../src/infer.ts");
+  const { ticketCheckWork } = await import("../src/tickets.ts");
+  const { buildCard, resolveRange, renderCard } = await import("../src/card.ts");
+  const r = mkdtempSync(join(tmpdir(), "cis-ticket-check-"));
+  const git = (...a: string[]) => execFileSync("git", ["-C", r, ...a], { stdio: "pipe" }).toString().trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "t@example.com");
+  git("config", "user.name", "Tester");
+  const write = (rel: string, text: string) => {
+    mkdirSync(dirname(join(r, rel)), { recursive: true });
+    writeFileSync(join(r, rel), text);
+  };
+  write("src/pay.ts", "export function pay(n) {\n  return n;\n}\n");
+  git("add", "-A");
+  git("commit", "-qm", "add pay");
+  const base = git("rev-parse", "HEAD");
+  git("checkout", "-qb", "cents");
+  write("src/pay.ts", "export function pay(n) {\n  return n * 100;\n}\n\nexport function audit(n) {\n  console.log(n);\n}\n");
+  git("add", "-A");
+  git("commit", "-qm", "Charge in cents\n\nFixes #9");
+  await build(r);
+  const db = connect(r);
+  db.prepare("INSERT INTO tickets VALUES (?,?,?,?,?,?,?)").run("#9", "github-issue", "Charge in cents", "- Charge amounts in cents\n- Refunds keep their sign", "u", "[]", "OPEN");
+
+  const work = await ticketCheckWork(r, db);
+  assert.equal(work.items.length, 1);
+  const item = work.items[0];
+  assert.equal(item.target, `#9@${base}`);
+  assert.match(item.ticket, /Refunds keep their sign/);
+  assert.match(item.code, /return n \* 100/);
+
+  const made = record(db, r, { kind: "ticket", target: item.target, text: "Not addressed: refunds are rounded", citations: [{ path: "#9", start: 0, end: 0, quote: "Refunds are rounded" }] });
+  assert.match((made as any).errors.join(), /isn't in the ticket/, "a criterion must be the ticket's own words");
+  for (const rec of [
+    { text: "Beyond the ticket: audit() logs every amount; is that wanted here?", citations: [{ path: "src/pay.ts", start: 6, end: 6, quote: "console.log(n)" }] },
+    { text: "Not addressed: refunds keeping their sign isn't touched by this change.", citations: [{ path: "#9", start: 0, end: 0, quote: "Refunds keep their sign" }] },
+    { text: "Covered: amounts are charged in cents.", citations: [{ path: "#9", start: 0, end: 0, quote: "Charge amounts in cents" }] },
+  ]) {
+    const res = record(db, r, { kind: "ticket", target: item.target, model: "test-model", ...rec });
+    assert.equal(res.ok, true, JSON.stringify(res));
+  }
+  db.close();
+  const card = await buildCard(r, resolveRange(r));
+  assert.equal(card.ticketCheck?.key, "#9");
+  const text = renderCard(card);
+  assert.match(text, /Ticket check vs #9 \(inferred\)/);
+  assert.match(text, /\?  Beyond the ticket: audit\(\) logs every amount/);
+  assert.match(text, /\?  Not addressed: refunds keeping their sign/);
+  assert.match(text, /Why   #9 Charge in cents/);
+});

@@ -288,6 +288,12 @@ Fix before review
   … 1 more (--all)
 ```
 
+**Ticket check** (#21): when a branch has a ticket, `/codeistory:review` matches its acceptance criteria to the
+changed functions both ways and the card lists the gaps as reviewer questions, marked inferred: "Beyond the
+ticket" must quote a changed line, "Not addressed" must quote the criterion from the ticket itself, and
+codeistory checks both quotes. Results are tied to the ticket's text and the branch's diff, so they drop off
+as soon as either changes.
+
 **Why** is the change's reason (#11): the issue it closes, an agent's task, a decision record, the PR, or its
 commits' messages; `cis why <function>` gives the reason trail of every change to a function, and `cis why
 <commit>` the reason for one. It keeps to about ten lines with at most three items per list; `--all` shows everything and `--json` gives

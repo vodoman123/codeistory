@@ -56,6 +56,8 @@ export interface Card {
   closed: { id: string; name: string; what: string }[];
   /** Tickets this change references (#19): the branch's PR, the issues it closes, tracker keys. */
   tickets: { key: string; how: string; title: string | null; url: string | null }[];
+  /** The ticket check (#21): beyond the ticket, not addressed, covered. Inferred; for the code as it is now. */
+  ticketCheck: { key: string; items: { text: string; model: string }[] } | null;
   /** Why this change was made (#11): from the issue, the agent's task, the PR or the commits. */
   why: { source: string; text: string; ref?: string } | null;
   /** AI review findings (#38) on the changed functions, for their current code. Inferred: never moves the lane. */
@@ -159,6 +161,16 @@ export async function buildCard(repo: string, range: CardRange, opts: { lanes?: 
       card.tickets = ticketsOf(db, gitlog.revParse(repo, range.head) ?? range.head);
     }
     card.why = await cardWhy(repo, db, range, card.tickets);
+    if (range.head === null) {
+      const { ticketChecks } = await import("./infer.ts");
+      for (const t of card.tickets.filter((x) => x.how !== "key")) {
+        const items = ticketChecks(db, repo, t.key, range.base);
+        if (items.length) {
+          card.ticketCheck = { key: t.key, items };
+          break;
+        }
+      }
+    }
     return card;
   } finally {
     db.close();
@@ -328,6 +340,7 @@ export function cardStep(state: CardState, range: CardRange, opts: { lanes?: num
     findings: reviewFindings.sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0)),
     tickets: [],
     why: null,
+    ticketCheck: null,
   };
 }
 
@@ -443,6 +456,12 @@ export function renderCard(card: Card, all = false): string {
       out.push(`  ?  ${label({ id: f.target, name: f.name })} ${f.text.length > 90 ? f.text.slice(0, 89) + "…" : f.text}  (${at}${conf})`);
     }
     out.push(...more(card.findings.length));
+  }
+  if (card.ticketCheck) {
+    const gaps = card.ticketCheck.items.filter((i) => !/^covered:/i.test(i.text));
+    out.push("", `Ticket check vs ${card.ticketCheck.key} (inferred)`);
+    for (const i of (gaps.length ? gaps : card.ticketCheck.items).slice(0, cap)) out.push(`  ?  ${i.text.length > 110 ? i.text.slice(0, 109) + "…" : i.text}`);
+    out.push(...more(gaps.length));
   }
   if (card.closed.length) {
     out.push("", "Closed");

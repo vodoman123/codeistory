@@ -150,6 +150,34 @@ export async function syncTickets(repo: string, db: DB, opts: { fetch?: boolean;
   return { commits: commits.length, withRef, prsFetched, issues, fixesFromLabels, source: gh ? "github" : "git only" };
 }
 
+/** The ticket-check work for this branch (#21): the ticket's words and the changed functions' code. */
+export async function ticketCheckWork(repo: string, db: DB): Promise<{ instructions: string; promptVersion: string; items: any[] }> {
+  const { buildCard, resolveRange } = await import("./card.ts");
+  const { PROMPTS } = await import("./infer.ts");
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const range = resolveRange(repo);
+  const card = await buildCard(repo, range);
+  const ticket = [...card.tickets].sort((a, b) => Number(b.how === "closes") - Number(a.how === "closes")).find((t) => db.prepare("SELECT 1 FROM tickets WHERE key = ? AND title IS NOT NULL").get(t.key));
+  const base = { instructions: PROMPTS.ticket.instructions, promptVersion: PROMPTS.ticket.version };
+  if (!ticket) return { ...base, items: [] };
+  const tk = db.prepare("SELECT key, title, body FROM tickets WHERE key = ?").get(ticket.key) as { key: string; title: string; body: string };
+  const code = card.items
+    .filter((i) => i.kind !== "removed")
+    .slice(0, 25)
+    .map((i) => {
+      const row = db.prepare("SELECT start, end FROM functions WHERE id = ?").get(i.id) as { start: number; end: number } | undefined;
+      if (!row) return `${i.path} ${i.name}() (${i.kind})`;
+      const lines = readFileSync(join(repo, i.path), "utf8").split("\n");
+      return `${i.path} ${i.name}() (${i.kind})\n` + lines.slice(row.start - 1, Math.min(row.end, row.start + 79)).map((l, k) => `${String(row.start + k).padStart(5)}  ${l}`).join("\n");
+    })
+    .join("\n\n");
+  return {
+    ...base,
+    items: [{ kind: "ticket", target: `${tk.key}@${range.base}`, ticket: `${tk.key} ${tk.title}\n\n${tk.body ?? ""}`, code, context: { changed: card.items.map((i) => `${i.kind} ${i.id}`) } }],
+  };
+}
+
 export interface TicketRef {
   key: string;
   how: string;
@@ -180,10 +208,16 @@ export async function branchTickets(repo: string, db: DB, base: string): Promise
   };
   if (branch && githubRepo(repo)) {
     try {
-      const { stdout } = await exec("gh", ["pr", "view", branch, "--json", "number,title,url,closingIssuesReferences"], { cwd: repo });
+      const { stdout } = await exec("gh", ["pr", "view", branch, "--json", "number,title,body,url,closingIssuesReferences"], { cwd: repo });
       const pr = JSON.parse(stdout);
+      // Keep them, so a ticket check (#21) can be verified against their words.
+      const put = db.prepare("INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?, ?)");
+      put.run(`#${pr.number}`, "github-pr", pr.title, (pr.body ?? "").slice(0, 4000), pr.url, "[]", "OPEN");
       out.push({ key: `#${pr.number}`, how: "pr", title: pr.title, url: pr.url, labels: [] });
-      for (const i of pr.closingIssuesReferences ?? []) out.push({ key: `#${i.number}`, how: "closes", title: i.title ?? null, url: i.url ?? null, labels: [] });
+      for (const i of pr.closingIssuesReferences ?? []) {
+        if (i.title) put.run(`#${i.number}`, "github-issue", i.title, (i.body ?? "").slice(0, 4000), i.url ?? null, "[]", "OPEN");
+        out.push({ key: `#${i.number}`, how: "closes", title: i.title ?? null, url: i.url ?? null, labels: [] });
+      }
     } catch {
       /* no PR for this branch yet, or no gh */
     }

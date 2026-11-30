@@ -155,6 +155,18 @@ export async function serveMcp(repo: string): Promise<void> {
     }),
   );
 
+  server.registerTool(
+    "ticket_check_work",
+    {
+      title: "Check this branch against its ticket",
+      description: "The branch's ticket (title, body, acceptance criteria) and the changed functions' numbered code. Record each gap with record_inference kind 'ticket': 'Beyond the ticket: …' citing a changed line, 'Not addressed: …' quoting the ticket (path = the ticket key), and one 'Covered: …'.",
+    },
+    guard(async () => {
+      const { ticketCheckWork } = await import("./tickets.ts");
+      return json(await ticketCheckWork(repo, db()));
+    }),
+  );
+
   // ---- the AI layer: work out, verified results in
   server.registerTool(
     "pending_inferences",
@@ -183,7 +195,7 @@ export async function serveMcp(repo: string): Promise<void> {
       description:
         "Store what you inferred, with line citations. codeistory checks each citation (the file and lines exist, inside the target, and any quote appears there) and rejects the record if one fails. Targets: a function id for 'summary' and 'finding'; '<function id>@<decision line>' for 'branch'; a file path for 'feature'; a folder path for 'module'.",
       inputSchema: {
-        kind: z.enum(["summary", "branch", "feature", "module", "why", "doc", "finding"]),
+        kind: z.enum(["summary", "branch", "feature", "module", "why", "doc", "ticket", "finding"]),
         target: z.string(),
         text: z.string(),
         citations: z.array(z.object({ path: z.string(), start: z.number().int(), end: z.number().int(), quote: z.string().optional() })).min(1),

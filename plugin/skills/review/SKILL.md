@@ -26,6 +26,13 @@ top to bottom, and report only findings you would defend to the author. Use the 
    `text` saying what goes wrong and under what input, `citations` of the exact lines (with a `quote`), and a
    `confidence` from 0 to 1. codeistory checks the citations; if a record is rejected, fix or drop the finding.
 
+## The ticket
+
+If the branch has a ticket (the card's `why` comes from one), call `ticket_check_work`. Match the ticket's
+acceptance criteria to the changed functions both ways, and record each gap with `kind: "ticket"`:
+"Beyond the ticket: …" citing the changed line with a quote, "Not addressed: …" citing the ticket key as `path`
+with a quote of the criterion, and one "Covered: …". Phrase gaps as reviewer questions. They show on the card.
+
 ## Report
 
 - The lane and its reasons.

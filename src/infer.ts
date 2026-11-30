@@ -18,7 +18,7 @@ import type { DB } from "./store.ts";
 import { UserError } from "./store.ts";
 import * as gitlog from "./gitlog.ts";
 
-export type Kind = "summary" | "branch" | "finding" | "feature" | "module" | "why" | "doc";
+export type Kind = "summary" | "branch" | "finding" | "feature" | "module" | "why" | "doc" | "ticket";
 
 /** Instructions per kind, versioned: changing the words makes a new version, so old inferences don't pass as new. */
 export const PROMPTS: Record<Kind, { version: string; instructions: string }> = {
@@ -47,6 +47,15 @@ export const PROMPTS: Record<Kind, { version: string; instructions: string }> = 
     instructions:
       "Explain in two or three plain sentences what this folder is for and how its files fit together, for someone new " +
       "to the codebase. Build it from the file summaries and features given; cite a line in each file you mention.",
+  },
+  ticket: {
+    version: "ticket-1",
+    instructions:
+      "Match the ticket's acceptance criteria to the changed functions, both ways. Record each gap separately: " +
+      "\"Beyond the ticket: <function> <what it does that the ticket doesn't ask for>\", citing the changed line with a quote; " +
+      "\"Not addressed: <criterion>\", citing the ticket (path = the ticket key, e.g. #42) with a quote of the criterion. " +
+      "Then one \"Covered: …\" line summarising what the change does deliver, citing the ticket. Phrase gaps as questions a " +
+      "reviewer would ask, not verdicts.",
   },
   doc: {
     version: "doc-1",
@@ -93,7 +102,8 @@ const squash = (s: string) => s.replace(/\s+/g, "");
 interface Target {
   hash: string;
   name: string;
-  scope: "function" | "file" | "folder" | "commit" | "doc";
+  scope: "function" | "file" | "folder" | "commit" | "doc" | "ticket";
+  ticketText?: string;
   docPath?: string;
   docLines?: [number, number];
   path?: string; // function and file targets
@@ -112,6 +122,17 @@ function folderFiles(db: DB, dir: string): { files: string[]; hash: string } {
 }
 
 function targetOf(db: DB, kind: Kind, target: string, repo?: string): Target | null {
+  if (kind === "ticket") {
+    // target "<ticket key>@<base sha>": the branch's change against its base, checked against one ticket
+    const m = /^(.+)@([0-9a-f]{7,40})$/.exec(target);
+    if (!m || !repo) return null;
+    const tk = db.prepare("SELECT title, body FROM tickets WHERE key = ?").get(m[1]) as { title: string; body: string } | undefined;
+    if (!tk) return null;
+    const diff = gitlog.git(repo, ["diff", "--no-color", m[2]], false);
+    const files = gitlog.git(repo, ["diff", "--name-only", m[2]], false).split("\n").filter(Boolean);
+    const hash = createHash("sha1").update(`${tk.title}\n${tk.body}`).update(diff).digest("hex").slice(0, 16);
+    return { hash, name: target, scope: "ticket", files, path: m[1], ticketText: `${tk.title}\n${tk.body ?? ""}` };
+  }
   if (kind === "doc") {
     // target "<doc path>:<line>", one of the stale docs `cis docs` found
     const m = /^(.*):(\d+)$/.exec(target);
@@ -169,6 +190,12 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
   if (!input.citations?.length) errors.push("at least one citation is required");
   const cache = new Map<string, string[] | null>();
   for (const c of input.citations ?? []) {
+    if (t.scope === "ticket" && c.path === t.path) {
+      // the ticket itself: the quote must appear in its title or body
+      if (!c.quote) errors.push(`citation ${c.path}: quote the ticket's words`);
+      else if (!squash(t.ticketText!).includes(squash(c.quote))) errors.push(`citation ${c.path}: the quoted text isn't in the ticket`);
+      continue;
+    }
     // A commit's reason cites the files as that commit left them; everything else cites the working tree.
     if (!cache.has(c.path)) cache.set(c.path, t.scope === "commit" ? (gitlog.showFile(repo, t.hash, c.path)?.split("\n") ?? null) : readLines(repo, c.path));
     const lines = cache.get(c.path);
@@ -186,6 +213,7 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
     if (t.scope === "file" && c.path !== t.path) errors.push(`citation ${c.path}: a feature's citations are in ${t.path}`);
     if (t.scope === "folder" && !t.files!.includes(c.path)) errors.push(`citation ${c.path}: not a source file under ${t.name}`);
     if (t.scope === "commit" && !t.files!.includes(c.path)) errors.push(`citation ${c.path}: not a file commit ${t.name} changed`);
+    if (t.scope === "ticket" && c.path !== t.path && !t.files!.includes(c.path)) errors.push(`citation ${c.path}: neither the ticket (${t.path}) nor a file this change touches`);
     if (t.scope === "doc") {
       const inDoc = c.path === t.docPath && c.start >= t.docLines![0] && c.end <= t.docLines![1];
       const inCode = c.path === t.path && c.start >= t.start! && c.end <= t.end!;
@@ -198,6 +226,13 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
   if (kind === "branch" && lineStr && !(input.citations ?? []).some((c) => c.start <= Number(lineStr) && c.end >= Number(lineStr))) {
     errors.push(`a branch label must cite its decision's line (${lineStr})`);
   }
+  if (kind === "ticket" && !errors.length) {
+    const tx = input.text.trim();
+    const cites = input.citations ?? [];
+    if (!/^(beyond the ticket|not addressed|covered):/i.test(tx)) errors.push('a ticket check starts with "Beyond the ticket:", "Not addressed:" or "Covered:"');
+    if (/^beyond the ticket:/i.test(tx) && !cites.some((c) => c.path !== t.path && c.quote)) errors.push("beyond the ticket: cite the changed line, with a quote");
+    if (/^(not addressed|covered):/i.test(tx) && !cites.some((c) => c.path === t.path && c.quote)) errors.push("cite the ticket's words, with a quote");
+  }
   if (kind === "doc" && !errors.length) {
     const contradicts = /^contradicts:/i.test(input.text.trim());
     if (!contradicts && !/^consistent:/i.test(input.text.trim())) errors.push('a doc check starts with "Contradicts:" or "Consistent:"');
@@ -208,9 +243,9 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
   if (errors.length) return { ok: false, errors };
   const version = input.promptVersion ?? PROMPTS[kind].version;
   // One summary, label or feature per target and version (a new one replaces it); a function can have many findings.
-  if (kind !== "finding") db.prepare("DELETE FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? AND prompt_version = ?").run(kind, input.target, t.hash, version);
+  if (kind !== "finding" && kind !== "ticket") db.prepare("DELETE FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? AND prompt_version = ?").run(kind, input.target, t.hash, version);
   else {
-    const dup = db.prepare("SELECT id FROM inferences WHERE kind = 'finding' AND target = ? AND content_hash = ? AND text = ?").get(input.target, t.hash, input.text.trim()) as { id: number } | undefined;
+    const dup = db.prepare("SELECT id FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? AND text = ?").get(kind, input.target, t.hash, input.text.trim()) as { id: number } | undefined;
     if (dup) return { ok: true, id: dup.id }; // the same finding again: already stored
   }
   const res = db
@@ -247,6 +282,13 @@ export function findings(db: DB, fid: string): Finding[] {
       .prepare("SELECT id, target, text, confidence, model, citations FROM inferences WHERE kind = 'finding' AND target = ? AND content_hash = ? ORDER BY confidence DESC, id")
       .all(fid, fn.body_hash) as any[]
   ).map((r) => ({ id: r.id, target: r.target, text: r.text, confidence: r.confidence, model: r.model, citations: JSON.parse(r.citations) }));
+}
+
+/** A ticket check's results for the change as it is now (#21). */
+export function ticketChecks(db: DB, repo: string, key: string, base: string): { text: string; model: string }[] {
+  const t = targetOf(db, "ticket", `${key}@${base}`, repo);
+  if (!t) return [];
+  return db.prepare("SELECT text, model FROM inferences WHERE kind = 'ticket' AND target = ? AND content_hash = ? ORDER BY id").all(`${key}@${base}`, t.hash) as { text: string; model: string }[];
 }
 
 /** Branch labels of a function, by decision line. */
