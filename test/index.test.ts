@@ -157,6 +157,12 @@ test("links tests, history, owners and coverage", async () => {
   assert.deepEqual([helper.cov_lines, helper.cov_hit], [3, 1]);
   assert.deepEqual(json(helper.gaps).sort(), ["low-coverage", "no-doc", "no-tests"]);
 
+  // #8: helper() has no test of its own, but add() calls it and add() is tested
+  const db8 = connect(repo);
+  assert.deepEqual(db8.prepare("SELECT via, steps FROM indirect_tests WHERE fid = 'src/util.ts::helper'").all().map((x: any) => ({ ...x })), [{ via: "src/math.tsx::add", steps: 1 }]);
+  assert.match(views.renderFunction(views.functionDetail(db8, views.findFunctions(db8, "helper")[0])), /none of its own; reached from tested add\(\) \(indirect\)/);
+  assert.deepEqual(json(fn(repo, "src/util.ts::helper").gaps).sort(), ["low-coverage", "no-doc", "no-tests"], "the gap stays: lanes and backtests don't change");
+  db8.close();
   assert.deepEqual(json(fn(repo, "pkg/mod.py::public").tests), ["tests/test_mod.py"]);
   assert.deepEqual(json(fn(repo, "src/math.tsx::Title.inner").tests), []);
   assert.deepEqual(json(fn(repo, "src/math.tsx::Title").gaps), [], "internal component: not a public gap");

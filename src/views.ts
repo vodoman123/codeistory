@@ -280,6 +280,7 @@ export function functionDetail(db: DB, row: any) {
     summary: current(db, "summary", row.id), // inferred (#37); null until a model has written one for this code
     feature: current(db, "feature", row.path)?.text ?? null,
     staleDocs: staleDocRows(db, { fid: row.id }),
+    indirectTests: (db.prepare("SELECT via, steps FROM indirect_tests WHERE fid = ? ORDER BY steps, via").all(row.id) as { via: string; steps: number }[]),
   };
 }
 
@@ -299,7 +300,7 @@ export function renderFunction(d: FunctionDetail): string {
   ];
   const row = (label: string, value: string) => out.push(`  ${label.padEnd(10)} ${value}`);
   row("signature", d.signature || "—");
-  row("tests", d.tests.length ? d.tests.join(", ") : "none found");
+  row("tests", d.tests.length ? d.tests.join(", ") : d.indirectTests.length ? `none of its own; reached from tested ${d.indirectTests.slice(0, 3).map((x) => `${x.via.split("::")[1]}()`).join(", ")}${d.indirectTests.length > 3 ? " …" : ""} (indirect)` : "none found");
   if (!d.coverage) row("coverage", "no report");
   else if (!d.coverage.lines) row("coverage", "no executable lines in report");
   else row("coverage", `${Math.round((100 * d.coverage.hit) / d.coverage.lines)}% of ${d.coverage.lines} lines`);

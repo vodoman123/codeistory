@@ -81,6 +81,9 @@ CREATE TABLE IF NOT EXISTS stale_docs (
   removed INTEGER
 );
 
+-- Indirect tests (#8): a function with no test of its own, reached (1-2 calls) from one that has tests.
+CREATE TABLE IF NOT EXISTS indirect_tests (fid TEXT, via TEXT, steps INTEGER, PRIMARY KEY (fid, via));
+
 -- Entry points per app (#31): where flows start.
 CREATE TABLE IF NOT EXISTS entries (
   app TEXT, kind TEXT, label TEXT, path TEXT, line INTEGER,
@@ -146,7 +149,7 @@ export function connect(repo: string, create = false): DB {
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string } | undefined;
   if (row?.value !== SCHEMA_VERSION) {
     db.exec(
-      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; DELETE FROM entries; DELETE FROM line_cov; DELETE FROM branch_cov; DELETE FROM stale_docs; " +
+      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; DELETE FROM entries; DELETE FROM line_cov; DELETE FROM branch_cov; DELETE FROM stale_docs; DELETE FROM indirect_tests; " +
         "DELETE FROM commits; DELETE FROM lineages; DELETE FROM fn_events; DELETE FROM meta;",
     );
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('schema', ?)").run(SCHEMA_VERSION);

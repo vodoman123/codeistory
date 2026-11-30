@@ -35,6 +35,7 @@ export interface CardItem {
   lines: number;
   public: boolean; // exported and not nested: only public functions have gaps
   callers: number; // functions in other files that call it, after the change
+  indirect?: string; // a tested function that reaches it (from the index; working-tree cards only)
   tests: string[];
   lostTests: string[];
   gapsOpened: string[];
@@ -322,6 +323,13 @@ export function cardStep(state: CardState, range: CardRange, opts: { lanes?: num
     }
   }
   const count = (k: StepEvent["kind"]) => items.filter((i) => i.kind === k).length;
+  if (range.head === null) {
+    const via = db.prepare("SELECT via FROM indirect_tests WHERE fid = ? ORDER BY steps LIMIT 1");
+    for (const i of items) {
+      const v = via.get(i.id) as { via: string } | undefined;
+      if (v) i.indirect = v.via.split("::")[1];
+    }
+  }
   // Findings live on the working tree's functions, so they're only meaningful for a working-tree card.
   const reviewFindings = range.head === null
     ? items.filter((i) => i.kind !== "removed").flatMap((i) => findingsOf(db, i.id).map((f) => ({ ...f, name: i.name, path: i.path })))
@@ -397,6 +405,7 @@ function describe(i: CardItem): string {
   if (i.kind !== "removed") {
     if (i.lostTests.length) parts.push("lost tests");
     else if (i.tests.length) parts.push(`${i.tests.length} test file${i.tests.length === 1 ? "" : "s"}`);
+    else if (i.indirect) parts.push(`tested via ${i.indirect}()`); // #8: reached from a tested caller
     else parts.push(i.public ? "no tests" : "internal"); // internal helpers are tested through their callers
   }
   if (i.pastFixes) parts.push(`${i.pastFixes} past fix${i.pastFixes === 1 ? "" : "es"}`);

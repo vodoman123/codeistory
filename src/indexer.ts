@@ -266,6 +266,33 @@ export async function build(
     }
   }
 
+  // ---- indirect tests (#8): walk callers up to two steps to a function that has tests of its own
+  db.exec("DELETE FROM indirect_tests");
+  const callersOfFn = new Map<string, Set<string>>();
+  for (const [caller, callees] of calleesOf) for (const c of callees) callersOfFn.set(c, (callersOfFn.get(c) ?? new Set()).add(caller));
+  const tested = (id: string) => links.testedBy(id).length > 0;
+  const insIndirect = db.prepare("INSERT OR IGNORE INTO indirect_tests VALUES (?, ?, ?)");
+  for (const [p, ff] of facts) {
+    if (ff.isTest) continue;
+    for (const id of links.idsOf(p)) {
+      if (tested(id)) continue;
+      const seen = new Set([id]);
+      let frontier = [id];
+      for (let step = 1; step <= 2 && frontier.length; step++) {
+        const next: string[] = [];
+        for (const f of frontier) {
+          for (const caller of callersOfFn.get(f) ?? []) {
+            if (seen.has(caller)) continue;
+            seen.add(caller);
+            if (tested(caller)) insIndirect.run(id, caller, step);
+            else next.push(caller);
+          }
+        }
+        frontier = next;
+      }
+    }
+  }
+
   // ---- entry points (#31)
   db.exec("DELETE FROM entries");
   const insEntry = db.prepare("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,?)");
