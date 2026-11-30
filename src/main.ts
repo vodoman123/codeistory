@@ -40,6 +40,7 @@ Commands:
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
+  docs --backtest                  were doc comments that later got fixed flagged before the fix?
   tickets sync                     link changes to their PRs, issues and tracker keys (GitHub via gh or GITHUB_TOKEN)
   why <function|commit>            why a function's changes happened (a reason trail), or why one commit did
   trend [path] [--every week|month] [--since <date>]
@@ -77,6 +78,7 @@ export async function main(argv: string[]): Promise<number> {
     options: {
       C: { type: "string", short: "C" },
       json: { type: "boolean", default: false },
+      backtest: { type: "boolean", default: false },
       coverage: { type: "string", multiple: true },
       limit: { type: "string" },
       all: { type: "boolean", default: false },
@@ -317,6 +319,13 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "docs": {
+      if (values.backtest) {
+        const { docBacktest, renderDocBacktest } = await import("./docs.ts");
+        const r = await docBacktest(repo);
+        if (values.json) printJson(r);
+        else print(renderDocBacktest(r));
+        return 0;
+      }
       const { staleDocRows, renderStaleDocs } = await import("./docs.ts");
       const { current } = await import("./infer.ts");
       const db = connect(repo);

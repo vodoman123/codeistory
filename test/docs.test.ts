@@ -102,3 +102,24 @@ test("a model's check of a stale doc must quote the doc, and a contradiction mus
   assert.match(current(db, "doc", "src/pay.ts:1", r)!.text, /^Contradicts:/);
   db.close();
 });
+
+test("doc backtest (#17): a doc fixed after its code changed counts as flagged before the fix; sweeps don't count", async () => {
+  const { docBacktest } = await import("../src/docs.ts");
+  const r = mkdtempSync(join(tmpdir(), "cis-docs-bt-"));
+  git(r, ["init", "-q", "-b", "main"]);
+  git(r, ["config", "user.email", "t@example.com"]);
+  git(r, ["config", "user.name", "Tester"]);
+  const fn = (doc: string, body: string) => `/** ${doc} */\nexport function charge(n) {\n  return ${body};\n}\n\n/** Adds. */\nexport function add(a, b) {\n  return a + b;\n}\n`;
+  write(r, "src/pay.ts", fn("Charges once.", "n"));
+  commit(r, "add charge", 0);
+  write(r, "src/pay.ts", fn("Charges once.", "retry(n)"));
+  commit(r, "retry", 1);
+  write(r, "src/pay.ts", fn("Charges, retrying on failure.", "retry(n)"));
+  commit(r, "fix the doc", 2);
+  write(r, "src/pay.ts", fn("Charges, retrying on failure!", "retry(n)").replace("Adds.", "Adds two numbers."));
+  commit(r, "doc wording", 3);
+  const res = await docBacktest(r);
+  assert.equal(res.fixes, 2, "charge's doc fix, and add's");
+  assert.equal(res.flagged, 1, "only charge's was flagged before: its code had changed after its doc");
+  assert.deepEqual(res.examples.map((e) => e.fid), ["src/pay.ts::charge"]);
+});

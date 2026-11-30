@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as gitlog from "./gitlog.ts";
 import type { LinkIndex } from "./links.ts";
-import type { FileFacts } from "./parse.ts";
+import { isTestPath, type FileFacts } from "./parse.ts";
 import type { DB } from "./store.ts";
 
 export interface StaleDoc {
@@ -196,6 +196,131 @@ export function renderStaleDocs(rows: StaleDoc[], limit = 30): string {
   const checked = rows.filter((r) => r.check).length;
   out.push("", checked
     ? `${checked} checked by a model against the code (✗ contradicts, ✓ consistent); the rest: /codeistory:check-docs.`
-    : "\"May be\": the code changed after the doc, which doesn't prove it wrong. /codeistory:check-docs checks what each one claims.");
+    : "\"May be\": the code changed after the doc. On its own that predicts doc fixes no better than chance (docs/BACKTEST.md);\n" +
+      "/codeistory:check-docs has a model check what each one claims.");
+  return out.join("\n");
+}
+
+/**
+ * Were docs that later got fixed flagged before the fix? (#17's retrospective check.)
+ *
+ * Walks the default branch oldest first. A doc fix is a commit that changes a function's doc comment or docstring
+ * without changing its code. Just before each fix, the function counts as flagged if its code had changed after its
+ * doc, which is exactly what `cis docs` would have said then. The base rate is the share of all documented
+ * functions flagged at that same moment, so the lift says how much better than chance the flag picks the docs
+ * that needed fixing. Doc comments only: Markdown is flagged from blame, which has no cheap past equivalent.
+ * Functions are followed by path and name, so a renamed or moved function starts over.
+ */
+export interface DocBacktest {
+  commits: number;
+  fixes: number; // doc-only edits, excluding whitespace and punctuation, and sweeps (5+ docs in one commit)
+  sweeps: number; // doc-only edits left out because they were part of a sweep
+  flagged: number; // of those, flagged just before
+  baseRate: number; // mean share of documented functions flagged at the moments of the fixes
+  examples: { sha: string; subject: string; fid: string; flagged: boolean }[];
+}
+
+export async function docBacktest(repo: string, opts: { limit?: number } = {}): Promise<DocBacktest> {
+  const { createHash } = await import("node:crypto");
+  const { initParsers, parseFile, langFor } = await import("./parse.ts");
+  await initParsers();
+  const ref = gitlog.mainRef(repo) ?? "HEAD";
+  const log = gitlog.firstParentLog(repo, [ref]);
+  const blobOf = new Map<string, string>(); // path → its current blob
+  const state = new Map<string, { code: string; doc: string; lastCode: number; lastDoc: number }>();
+  let documented = 0;
+  let flaggedNow = 0;
+  const isFlagged = (s: { doc: string; lastCode: number; lastDoc: number }) => !!s.doc && s.lastCode > s.lastDoc;
+  const adjust = (s: { doc: string; lastCode: number; lastDoc: number } | undefined, sign: number) => {
+    if (!s) return;
+    if (s.doc) documented += sign;
+    if (isFlagged(s)) flaggedNow += sign;
+  };
+  const words = (s: string) => s.replace(/[\s\p{P}*#/"'`]+/gu, " ").trim().toLowerCase();
+  const out: DocBacktest = { commits: log.length, fixes: 0, sweeps: 0, flagged: 0, baseRate: 0, examples: [] };
+  let baseSum = 0;
+
+  const facts = (path: string, text: string) => {
+    const ff = parseFile(path, text);
+    const lines = text.split("\n");
+    const map = new Map<string, { code: string; doc: string }>();
+    for (const f of ff?.functions ?? []) {
+      const [a, b] = f.docLines ?? [0, -1];
+      const doc = f.docLines ? lines.slice(a - 1, b).join("\n") : "";
+      const code = lines.slice(f.start - 1, f.end).filter((_, k) => f.start + k < a || f.start + k > b).join("\n");
+      map.set(`${path}::${f.name}`, { code: createHash("sha1").update(code).digest("hex"), doc });
+    }
+    return map;
+  };
+
+  const CHUNK = 200;
+  for (let c = 0; c < log.length; c += CHUNK) {
+    const commits = log.slice(c, c + CHUNK);
+    const want = new Set<string>();
+    for (const cm of commits) for (const ch of cm.changes) if (ch.status !== "D" && langFor(ch.path) && !isTestPath(ch.path)) want.add(ch.blob);
+    const blobs = gitlog.readBlobs(repo, [...want]);
+    for (const [k, cm] of commits.entries()) {
+      const idx = c + k + 1;
+      // Doc-only edits in this commit, judged together once the commit is done: a sweep isn't a fix.
+      const edits: { fid: string; was: boolean; base: number }[] = [];
+      for (const ch of cm.changes) {
+        if (!langFor(ch.path) || isTestPath(ch.path)) continue;
+        const paths = ch.from && ch.status.startsWith("R") ? [ch.from, ch.path] : [ch.path];
+        for (const p of paths) {
+          if (ch.status !== "D" && p === ch.path) continue;
+          // the old path is gone: forget its functions
+          for (const [fid, s] of state) if (fid.startsWith(`${p}::`)) (adjust(s, -1), state.delete(fid));
+          blobOf.delete(p);
+        }
+        if (ch.status === "D") continue;
+        const data = blobs.get(ch.blob);
+        if (!data || data.length > 400_000) continue;
+        const next = facts(ch.path, data.toString("utf8"));
+        for (const [fid, s] of state) if (fid.startsWith(`${ch.path}::`) && !next.has(fid)) (adjust(s, -1), state.delete(fid));
+        for (const [fid, f] of next) {
+          const s = state.get(fid);
+          if (!s) {
+            const fresh = { ...f, lastCode: idx, lastDoc: idx };
+            state.set(fid, fresh);
+            adjust(fresh, 1);
+            continue;
+          }
+          const codeChanged = s.code !== f.code;
+          const docChanged = words(s.doc) !== words(f.doc);
+          if (docChanged && !codeChanged && s.doc && f.doc) edits.push({ fid, was: isFlagged(s), base: documented ? flaggedNow / documented : 0 });
+          adjust(s, -1);
+          if (codeChanged) s.lastCode = idx;
+          if (s.doc !== f.doc) s.lastDoc = idx; // any edit to the doc counts as someone looking at it
+          s.code = f.code;
+          s.doc = f.doc;
+          adjust(s, 1);
+        }
+        blobOf.set(ch.path, ch.blob);
+      }
+      if (edits.length >= 5) out.sweeps += edits.length;
+      else
+        for (const e of edits) {
+          out.fixes++;
+          if (e.was) out.flagged++;
+          baseSum += e.base;
+          if (out.examples.length < (opts.limit ?? 10) && e.was) out.examples.push({ sha: cm.sha.slice(0, 7), subject: cm.subject, fid: e.fid, flagged: e.was });
+        }
+    }
+  }
+  out.baseRate = out.fixes ? baseSum / out.fixes : 0;
+  return out;
+}
+
+export function renderDocBacktest(r: DocBacktest): string {
+  const pct = (x: number) => `${Math.round(100 * x)}%`;
+  const rate = r.fixes ? r.flagged / r.fixes : 0;
+  const out = [
+    `Doc backtest over ${r.commits} commits: ${r.fixes} doc comments were later fixed without a code change` +
+      ` (${r.sweeps} more edited in sweeps of 5+ docs, left out).`,
+    `  flagged just before the fix: ${r.flagged} of ${r.fixes} (${pct(rate)})`,
+    `  documented functions flagged at those moments: ${pct(r.baseRate)} on average`,
+    `  lift: ${r.baseRate ? (rate / r.baseRate).toFixed(1) + "×" : "—"}`,
+  ];
+  if (r.examples.length) out.push("", "Flagged, then fixed:", ...r.examples.map((e) => `  ${e.sha}  ${e.fid}  "${e.subject.slice(0, 60)}"`));
   return out.join("\n");
 }

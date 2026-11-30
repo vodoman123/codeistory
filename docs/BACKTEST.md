@@ -136,3 +136,27 @@ function's body:
 
 Held-out medium changes (4–9 functions): v1 quick 46%, normal 68%, careful 67%; v0 57%, 59%, 45%. Per changed
 function, pooled: v1 careful 13.9% against quick 12.2% and normal 20.4%. The conclusions above stand.
+
+## Stale docs (#17): does "code changed after the doc" predict doc fixes?
+
+`cis docs --backtest` walks each default branch oldest first. A **doc fix** is a commit that changes a function's
+doc comment or docstring (beyond whitespace and punctuation) without changing its code. Just before each fix it
+asks whether `cis docs` would have flagged that doc then (code changed after the doc), and compares with the share
+of all documented functions flagged at the same moment. One refinement, made after the first run and recorded
+here: commits editing 5 or more docs without code changes are sweeps ("add jsdoc of some modules"), not fixes,
+and are left out. No further tuning.
+
+| repo | doc fixes | flagged before the fix | base rate | lift |
+|---|---|---|---|---|
+| hono | 42 (84 in sweeps) | 12 (29%) | 35% | 0.8× |
+| trpc | 42 (97 in sweeps) | 12 (29%) | 26% | 1.1× |
+| poetry | 8 | 6 (75%) | 56% | 1.3× |
+| zod | 10 | 2 (20%) | 29% | 0.7× |
+| pydantic | 236 (408 in sweeps) | 68 (29%) | 28% | 1.0× |
+| **pooled** | **338** | **100 (30%)** | **29%** | **1.0×** |
+
+**Result: no better than chance.** About 29% of documented functions are "flagged" at any time, and the docs that
+get fixed are flagged at the same rate. Blame-based staleness doesn't find the docs people later fix; most fixed
+docs were wrong from the start or wrong in ways no code change caused. The flag stays only as a cheap way to pick
+which doc–code pairs a model checks (#18); `cis docs` says the flag alone is unvalidated, and the card doesn't use
+it. Markdown flags aren't covered here (they come from blame, which has no cheap past equivalent).
