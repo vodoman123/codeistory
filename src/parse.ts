@@ -68,8 +68,30 @@ export interface Binding {
   imported: string; // the exported name, "default", or "*" for a namespace
 }
 
-function importBindings(root: Node, lang: Lang): Binding[] {
+/** `const { build } = await import("./indexer.ts")` anywhere in the file: lazy imports bind names too. */
+function lazyBindings(root: Node): Binding[] {
   const out: Binding[] = [];
+  for (const d of root.descendantsOfType("variable_declarator")) {
+    if (!d) continue;
+    let v = field(d, "value");
+    if (v?.type === "await_expression") v = namedKids(v)[0] ?? null;
+    if (v?.type !== "call_expression" || field(v, "function")?.type !== "import") continue;
+    const spec = (namedKids(field(v, "arguments") ?? v)[0]?.text ?? "").replace(/^['"`]|['"`]$/g, "");
+    if (!spec) continue;
+    const id = field(d, "name");
+    if (id?.type === "identifier") out.push({ name: id.text, spec, imported: "*" });
+    else if (id?.type === "object_pattern") {
+      for (const p of namedKids(id)) {
+        if (p.type === "shorthand_property_identifier_pattern") out.push({ name: p.text, spec, imported: p.text });
+        else if (p.type === "pair_pattern") out.push({ name: text(field(p, "value")), spec, imported: text(field(p, "key")) });
+      }
+    }
+  }
+  return out;
+}
+
+function importBindings(root: Node, lang: Lang): Binding[] {
+  const out: Binding[] = lang === "python" ? [] : lazyBindings(root);
   for (const n of namedKids(root)) {
     if (lang !== "python") {
       if (n.type === "import_statement") {
@@ -116,12 +138,16 @@ function importBindings(root: Node, lang: Lang): Binding[] {
 
 /** An entry point seen in the syntax: a route registration, a serve() call, a __main__ block, a CLI command. */
 export interface EntryFact {
-  kind: "route" | "handler" | "cli" | "job";
+  kind: "route" | "handler" | "cli" | "job" | "tool";
   label: string; // "GET /users/:id", "serve", "cli main"
   line: number;
   target?: string; // a function name to resolve, when the handler is named
   span?: [number, number]; // the handler's lines, when it's written inline
+  block?: boolean; // the span is a block of statements (a command's `case`), not a function
 }
+
+// `switch (cmd)` with string cases is a command dispatcher: each case is a subcommand.
+const COMMAND_SUBJECT = /^(cmd|command|subcommand|sub|verb|action|op|mode|task|argv\[[0-2]\]|args\[0\]|positionals\[0\]|rest\[0\]|process\.argv\[2\]|sys\.argv\[1\])$/i;
 
 const ROUTE_METHODS = new Set(["get", "post", "put", "patch", "delete", "del", "all", "options", "head", "use", "route"]);
 const isPathLiteral = (n: Node | undefined) =>
@@ -169,8 +195,22 @@ function findEntries(root: Node, lang: Lang): { entries: EntryFact[]; defaultExp
           } else if (method === "schedule" && args.length >= 2 && args[0].type === "string") {
             entries.push({ kind: "job", label: `cron ${unquote(args[0].text)}`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
           }
+          else if (/^(registerTool|tool|addTool)$/.test(method) && args.length >= 2 && args[0].type === "string" && /^\w[\w-]*$/.test(unquote(args[0].text))) {
+            // MCP servers: server.registerTool("name", {...}, handler) / server.tool("name", ..., handler)
+            entries.push({ kind: "tool", label: `tool ${unquote(args[0].text)}`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
+          }
         } else if (fn?.type === "identifier" && fn.text === "serve" && args.length) {
           entries.push({ kind: "handler", label: "serve", line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
+        }
+      } else if (t === "switch_statement") {
+        const subject = text(field(n, "value")).replace(/^\((.*)\)$/s, "$1").trim();
+        const cases = namedKids(field(n, "body") ?? n).filter((c) => c.type === "switch_case" && field(c, "value")?.type === "string");
+        if (COMMAND_SUBJECT.test(subject) && cases.length >= 3) {
+          for (const c of cases) {
+            const name = unquote(field(c, "value")!.text);
+            if (!/^[\w:-]+$/.test(name)) continue;
+            entries.push({ kind: "cli", label: `command ${name}`, line: c.startPosition.row + 1, span: [c.startPosition.row + 1, c.endPosition.row + 1], block: true });
+          }
         }
       } else if (t === "export_statement" && !n.children.some((c) => c?.type === "default")) {
         // export const handler = lambdaHandler({...}) (AWS Lambda): the handler is what a call returns
@@ -207,10 +247,16 @@ function findEntries(root: Node, lang: Lang): { entries: EntryFact[]; defaultExp
             entries.push({ kind: "route", label: `${verb} ${unquote(path.text.replace(/^[rbuf]+/i, ""))}`, line: n.startPosition.row + 1, target: name });
           } else if (method === "command" || method === "group") {
             entries.push({ kind: "cli", label: `cli ${name}`, line: n.startPosition.row + 1, target: name });
+          } else if (method === "tool" && /mcp|server/i.test(fn?.type === "attribute" ? text(field(fn, "object")) : "")) {
+            entries.push({ kind: "tool", label: `tool ${name}`, line: n.startPosition.row + 1, target: name });
           } else if (["task", "shared_task", "periodic_task", "job"].includes(method)) {
             entries.push({ kind: "job", label: `job ${name}`, line: n.startPosition.row + 1, target: name });
           }
         }
+      } else if (t === "match_statement" && COMMAND_SUBJECT.test(text(field(n, "subject")).trim())) {
+        const cases = namedKids(field(n, "body") ?? n).filter((c) => c.type === "case_clause");
+        const named = cases.map((c) => ({ c, s: /^['"]([\w:-]+)['"]$/.exec(text(namedKids(c).find((k) => k.type === "case_pattern") ?? null).trim()) })).filter((x) => x.s);
+        if (named.length >= 3) for (const { c, s } of named) entries.push({ kind: "cli", label: `command ${s![1]}`, line: c.startPosition.row + 1, span: [c.startPosition.row + 1, c.endPosition.row + 1], block: true });
       } else if (t === "if_statement" && /^__name__\s*==\s*['"]__main__['"]$/.test(text(field(n, "condition")).trim())) {
         const body = field(n, "consequence");
         const firstCall = body ? (() => {
@@ -393,6 +439,11 @@ function tsWalk(
         if (name && alias) aliases.set(alias.text, name.text);
       }
       continue;
+    }
+    if (t === "call_expression" && field(node, "function")?.type === "import") {
+      // import("./x"): a lazy import is still an import (tests often load the module under test this way)
+      const arg = namedKids(field(node, "arguments") ?? node)[0];
+      if (arg && /^['"`][^'"`$]+['"`]$/.test(arg.text)) imports.push(arg.text.slice(1, -1));
     }
     const call = tsCallName(node);
     if (call) {

@@ -111,7 +111,7 @@ export function renderEntries(rows: EntryRow[], limit = 40): string {
     out.push(`${app}  (${list.length} entr${list.length === 1 ? "y" : "ies"})`);
     const lw = Math.min(Math.max(...list.slice(0, limit).map((r) => r.label.length)), 44);
     for (const r of list.slice(0, limit)) {
-      const target = r.targetId ? `${r.targetId.split("::")[1]}()` : r.module ? "top of file" : r.span ? "inline handler" : "—";
+      const target = r.targetId ? `${r.targetId.split("::")[1]}()` : r.module ? (r.label.startsWith("command ") ? "command block" : "top of file") : r.span ? "inline handler" : "—";
       const health = r.tests === null ? "" : r.tests ? `${r.tests} test file${r.tests === 1 ? "" : "s"}` : r.gaps.includes("no-tests") ? "no tests" : "";
       out.push(`  ${r.label.padEnd(lw)}  ${target.padEnd(26)}  ${`${r.path}:${r.line}`.padEnd(44)}  ${health}`.trimEnd());
     }

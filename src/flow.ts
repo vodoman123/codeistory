@@ -309,7 +309,19 @@ export function flowOfModule(path: string, source: string, name: string, start =
   if (!tree) return null;
   try {
     const last = end ?? tree.rootNode.endPosition.row + 1;
-    const nodes = kids(tree.rootNode).filter((n) => n.startPosition.row + 1 >= start && n.endPosition.row + 1 <= last && !/^(import_statement|import_from_statement|comment)$/.test(n.type));
+    // The statements in [start, last]: the top level of a script, or a block inside the file (a command's `case`).
+    let container: Node = tree.rootNode;
+    for (;;) {
+      const inner = kids(container).find((c) => c.startPosition.row + 1 <= start && c.endPosition.row + 1 >= last && (c.startPosition.row + 1 !== start || c.endPosition.row + 1 !== last || /case|clause|block|body/.test(c.type)));
+      if (!inner) break;
+      container = inner;
+    }
+    let nodes = kids(container).filter((n) => n.startPosition.row + 1 >= start && n.endPosition.row + 1 <= last && !/^(import_statement|import_from_statement|comment)$/.test(n.type));
+    if (/case|clause/.test(container.type)) {
+      // drop the case's own label, unwrap `case "x": { … }`, and the trailing break
+      nodes = nodes.filter((n) => n !== field(container, "value") && n.type !== "case_pattern" && n.type !== "string");
+      nodes = nodes.flatMap((n) => (n.type === "statement_block" || n.type === "block" ? kids(n) : [n])).filter((n) => n.type !== "break_statement" && n.type !== "comment");
+    }
     return { name, path, start, end: last, steps: build(nodes, lang), locals: [], types: {} };
   } finally {
     tree.delete();

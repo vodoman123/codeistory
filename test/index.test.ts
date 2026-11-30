@@ -290,3 +290,57 @@ test("fix detection: bugs count, cosmetic fixes don't (#6)", async () => {
   for (const s of ["fix: off by one in pagination", "fix(router): match trailing slash", "Fixes crash on empty input", "revert: bad cache key", "hotfix for login"]) assert.ok(isFix(s), s);
   for (const s of ["fix typo in README", "fix(docs): broken link", "Fix lint errors", "fix formatting", "chore(deps): bump", "fix some typos", "feat: add retries"]) assert.ok(!isFix(s), s);
 });
+
+test("resolve follows the file's own imports: static or lazy, and never into the repo for a Node built-in", async () => {
+  await initParsers();
+  const { LinkIndex } = await import("../src/links.ts");
+  const links = new LinkIndex();
+  const files: Record<string, string> = {
+    "src/indexer.ts": "export async function build(repo) { return repo; }\n",
+    "src/flow.ts": "function build(nodes) { return nodes; }\nexport function flowOf() { return build([]); }\n",
+    "src/links.ts": "export class LinkIndex {\n  resolve(name) { return name; }\n}\n",
+    "src/main.ts": [
+      "import { resolve } from 'node:path';",
+      "import { flowOf } from './flow.ts';",
+      "export async function main(cmd) {",
+      "  const { build } = await import('./indexer.ts');",
+      "  flowOf();",
+      "  return build(resolve(cmd));",
+      "}",
+      "",
+    ].join("\n"),
+  };
+  for (const [p, src] of Object.entries(files)) links.set(p, parseFile(p, src)!);
+  links.flush();
+  assert.deepEqual(links.resolve("src/main.ts", "build").map((h: any) => h.id), ["src/indexer.ts::build"], "the lazy import names indexer's build, not flow's");
+  assert.deepEqual(links.resolve("src/main.ts", "resolve"), [], "node:path's resolve isn't LinkIndex.resolve");
+  assert.deepEqual(links.resolve("src/main.ts", "flowOf").map((h: any) => h.id), ["src/flow.ts::flowOf"]);
+  assert.deepEqual(parseFile("src/main.ts", files["src/main.ts"])!.imports.sort(), ["./flow.ts", "./indexer.ts", "node:path"]);
+});
+
+test("entry points: a command switch gives one entry per command; MCP tools are entries", async () => {
+  await initParsers();
+  const ff = parseFile("src/main.ts", [
+    "export async function main(cmd) {",
+    "  switch (cmd) {",
+    "    case 'index': { build(); return 0; }",
+    "    case 'card':",
+    "      card();",
+    "      return 0;",
+    "    case 'view': { view(); return 0; }",
+    "  }",
+    "}",
+    "server.registerTool('status', { title: 'x' }, guard(async () => json(status())));",
+    "",
+  ].join("\n"))!;
+  assert.deepEqual(ff.entries.map((e) => [e.kind, e.label, e.span, !!e.block]), [
+    ["cli", "command index", [3, 3], true],
+    ["cli", "command card", [4, 6], true],
+    ["cli", "command view", [7, 7], true],
+    ["tool", "tool status", [10, 10], false],
+  ]);
+  const { flowOfModule } = await import("../src/flow.ts");
+  const src = "switch (cmd) {\n  case 'card':\n    card();\n    return 0;\n  case 'a': a(); break;\n  case 'b': b(); break;\n}\n";
+  const f = flowOfModule("m.ts", src, "command card", 2, 4)!;
+  assert.deepEqual(f.steps.map((s) => s.k), ["do", "return"], "a case's own statements, without its label");
+});

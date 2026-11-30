@@ -271,8 +271,14 @@ function expand(
     ...flow, fid: fn.fid, app: appOf(ctx.apps, fn.path)?.name ?? "", gaps: row ? JSON.parse(row.gaps) : [], tests: row ? JSON.parse(row.tests).length : 0,
     summary: fn.fid ? current(ctx.db, "summary", fn.fid)?.text : undefined,
   };
-  const labels = fn.fid ? branchLabels(ctx.db, fn.fid) : new Map<number, string>(); // decisions
-  const stepLabels = fn.fid ? branchLabels(ctx.db, fn.fid, ["step"]) : new Map<number, string>(); // everything else
+  // A block inside a function (a command's `case` in main()) takes the labels written for that function's lines.
+  const labelFid =
+    fn.fid ??
+    (fn.module
+      ? (ctx.db.prepare("SELECT id FROM functions WHERE path = ? AND start <= ? AND end >= ? ORDER BY end - start LIMIT 1").get(fn.path, fn.start, fn.end) as { id: string } | undefined)?.id
+      : undefined);
+  const labels = labelFid ? branchLabels(ctx.db, labelFid) : new Map<number, string>(); // decisions
+  const stepLabels = labelFid ? branchLabels(ctx.db, labelFid, ["step"]) : new Map<number, string>(); // everything else
   ctx.budget -= countLines(flow.steps) + 1;
   if (fn.fid) ctx.seen.add(fn.fid);
   const inner = new Set(ancestors);

@@ -14,7 +14,7 @@ import type { FileFacts } from "./parse.ts";
 
 export interface Entry {
   app: string;
-  kind: "route" | "screen" | "handler" | "cli" | "job" | "api";
+  kind: "route" | "screen" | "handler" | "cli" | "job" | "api" | "tool";
   label: string;
   path: string;
   line: number;
@@ -61,7 +61,7 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
     const app = appName(path);
     // 1. What the code registers.
     for (const e of ff.entries ?? []) {
-      out.push({ app, kind: e.kind, label: e.label, path, line: e.line, targetId: idAt(path, e.target, e.span), span: e.span ?? null, module: false });
+      out.push({ app, kind: e.kind, label: e.label, path, line: e.line, targetId: e.block ? null : idAt(path, e.target, e.span), span: e.span ?? null, module: !!e.block });
     }
     // 2. What file routing implies.
     const nextApp = /(?:^|\/)(?:src\/)?app\/(.*)$/.exec(path);
@@ -132,7 +132,7 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
     out.push(...api.slice(0, 200));
   }
 
-  const order = { route: 0, screen: 1, handler: 2, job: 3, cli: 4, api: 5 };
+  const order = { route: 0, screen: 1, handler: 2, job: 3, cli: 4, tool: 5, api: 6 };
   out.sort((x, y) => x.app.localeCompare(y.app) || order[x.kind] - order[y.kind] || x.label.localeCompare(y.label) || x.path.localeCompare(y.path));
   return out;
 }

@@ -770,7 +770,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
       var tb = seq(s.body, ctx), cb = s["catch"] ? seq(s["catch"].body, ctx) : null, fb = s["finally"] ? seq(s["finally"], ctx) : null;
       var X3 = tb.cx, els4 = [];
       tb.els.forEach(function (e) { els4.push(shift(e, 0, 18)); });
-      els4.unshift({ t: "group", x: -8, y: 0, w: tb.w + 16, h: tb.h + 30, text: "If any of this fails ↘" });
+      els4.unshift({ t: "group", x: -8, y: 0, w: tb.w + 16, h: tb.h + 30, text: cb ? "If any of this fails ↘" : "Whatever happens here, the last step runs ↓" });
       var w4 = tb.w + 8, h4 = tb.h + 30, open4 = tb.open;
       if (cb) {
         var cl = tb.w + 8 + GAPX;

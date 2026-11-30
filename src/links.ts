@@ -33,6 +33,8 @@ export function moduleKey(path: string): string {
 const lastSegment = (key: string) => key.slice(key.lastIndexOf("/") + 1);
 
 /** Candidate module keys an import specifier could mean, before checking which exist. */
+const NODE_BUILTINS = new Set(["assert", "buffer", "child_process", "cluster", "crypto", "dgram", "dns", "events", "fs", "http", "http2", "https", "module", "net", "os", "path", "perf_hooks", "process", "querystring", "readline", "stream", "string_decoder", "timers", "tls", "tty", "url", "util", "v8", "vm", "worker_threads", "zlib"]);
+
 export function importCandidates(importer: string, spec: string, aliases?: Map<string, string>): string[] {
   const base = posix.dirname(importer);
   const cands: string[] = [];
@@ -236,6 +238,33 @@ export class LinkIndex {
     this.reachCache.clear();
   }
 
+  /**
+   * A specifier that can't be code in this repo: a Node built-in (`node:path`, `fs`). Other packages aren't
+   * judged: workspace detection can miss a package (a wildcard `exports` map), and then the old fallbacks,
+   * which found it by name, are right more often than not.
+   */
+  private outside(spec: string): boolean {
+    if (spec.startsWith("node:")) return true;
+    return NODE_BUILTINS.has(spec.split("/")[0]);
+  }
+
+  /** Keys a module re-exports, transitively: what importing it can bring in. */
+  private reachOfKey(key: string): Set<string> {
+    const out = new Set<string>([key]);
+    const queue = [key];
+    while (queue.length) {
+      const k = queue.pop()!;
+      for (const p of this.pathsOfKey.get(k) ?? []) {
+        for (const r of this.reexportsOf.get(p) ?? []) {
+          if (out.has(r)) continue;
+          out.add(r);
+          queue.push(r);
+        }
+      }
+    }
+    return out;
+  }
+
   /** Keys a file imports, following barrels (`export * from`, a package's __init__) transitively. */
   private reach(path: string): Set<string> {
     const hit = this.reachCache.get(path);
@@ -307,6 +336,20 @@ export class LinkIndex {
     if (!cands) return [];
     const same = cands.filter((c) => c.path === callerPath);
     if (same.length) return same;
+    // The file's own import says where the name comes from: `import { build } from "./indexer"`, or a lazy
+    // `const { build } = await import("./indexer")`. A name from an outside package (`resolve` from node:path)
+    // is never a function in this repo, however unique its name is here.
+    const binding = this.files.get(callerPath)?.bindings?.find((b) => b.name === name && b.imported !== "*");
+    if (binding) {
+      const key = this.importKeyOf(callerPath, binding.spec);
+      if (!key && this.outside(binding.spec)) return []; // a Node built-in or a package that isn't in this repo
+      const want = binding.imported === "default" ? name : binding.imported;
+      const from = !key ? [] : (this.byShort.get(want) ?? []).filter((c) => !c.fn.nested && moduleKey(c.path) === key);
+      if (from.length) return from;
+      // re-exported through a barrel: anything the imported module reaches
+      const via = !key ? [] : (this.byShort.get(want) ?? []).filter((c) => !c.fn.nested && this.reachOfKey(key).has(moduleKey(c.path)));
+      if (new Set(via.map((c) => moduleKey(c.path))).size === 1) return via;
+    }
     cands = cands.filter((c) => !c.fn.nested);
     const imports = this.reach(callerPath);
     const imported = cands.filter((c) => imports.has(moduleKey(c.path)));
