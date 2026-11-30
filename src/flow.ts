@@ -212,6 +212,8 @@ function build(nodes: Node[], lang: string): Step[] {
         last.names.push(...names);
         last.calls.push(...names);
       } else push({ k: "defines", line: lineOf(n), names, calls: [...names] });
+    } else if (t === "expression_statement" && n.namedChildCount === 1 && /^(string|template_string)$/.test(n.namedChild(0)!.type)) {
+      // a docstring or a bare string ("use strict"): says nothing about how the function runs
     } else if (t !== "comment" && !t.endsWith("function_declaration") && t !== "function_definition" && t !== "class_declaration" && t !== "decorated_definition") {
       push({ k: "do", line: lineOf(n), lines: lineRange(n), stmts: 1, calls: callsIn(n, lang) });
     }
@@ -451,6 +453,23 @@ export function renderFlow(f: Flow): string {
 }
 
 /** The decisions in a flow (if / else-if / switch), for branch labels (#37). */
+/** The non-decision steps a flowchart shows as boxes, for plain-English labels (inference kind "step"). */
+export function actionsOf(steps: Step[]): { line: number; condition: string }[] {
+  const out: { line: number; condition: string }[] = [];
+  const walk = (ss: Step[]) => {
+    for (const s of ss) {
+      if (s.k === "do") out.push({ line: s.line, condition: s.calls.length ? `calls ${s.calls.slice(0, 4).join(", ")}` : `${s.stmts} statement${s.stmts === 1 ? "" : "s"}` });
+      if (s.k === "return") out.push({ line: s.line, condition: `return ${s.value}` });
+      if (s.k === "throw") out.push({ line: s.line, condition: `throw ${s.value}` });
+      if (s.k === "loop") out.push({ line: s.line, condition: `loop ${s.head}` });
+      const bodies = s.k === "if" ? [s.then, s.else ?? []] : s.k === "switch" ? s.cases.map((c) => c.body) : s.k === "loop" || s.k === "returnsFn" ? [s.body] : s.k === "try" ? [s.body, s.catch?.body ?? [], s.finally ?? []] : [];
+      for (const b of bodies) walk(b);
+    }
+  };
+  walk(steps);
+  return out;
+}
+
 export function decisionsOf(steps: Step[]): { line: number; condition: string }[] {
   const out: { line: number; condition: string }[] = [];
   const walk = (ss: Step[]) => {

@@ -105,10 +105,15 @@ it. Pick an app at the top:
   is lines of code; colour is untested functions, past fixes, line coverage, or feature (when the AI layer
   has named them). Click a folder name to zoom in; click a file for its functions, tests, changes, callers,
   inferred summaries, and the flows that pass through it. Search dims everything that doesn't match.
-- **Flows:** every entry point of the app, by kind. Each one opens as a flowchart: decisions (◆) with their
-  arms, calls you can open in place, boundaries (database, http, queue, sdk) in their own colours, other
-  packages, unresolved calls, and the health marks on every step: untested branches, lines changed on this
-  branch, lines fixed before. Inferred branch labels and summaries are shown in italics and marked.
+- **Flows:** every entry point of the app, by kind. Each one opens as a plain-English flowchart: it starts
+  with what the entry does, decisions are yes/no diamonds ("Item doesn't exist?"), "No" carries on down and
+  "Yes" branches right, so guard clauses read as side exits ending in red stops ("Stop: item not found
+  (404)") and the main path ends in green. Calls that leave the code are tagged (database, http, queue,
+  sdk); a box that calls another function opens that function's chart, with a breadcrumb back. Black labels
+  were written by a model through `/codeistory:index-ai` (inferred; each cites its line, which codeistory
+  checks); grey ones are read straight from the code. The code sits small under each label ("show code"
+  turns it off). **Outline** shows the same flow as an indented list with health marks: untested branches,
+  lines changed on this branch, lines fixed before.
 
 - **Time slider** (with a change map): drag back up to two years and the map recolours by that week's untested
   functions, with files not yet written faded and the layout held still so you can follow a folder. The

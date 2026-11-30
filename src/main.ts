@@ -242,7 +242,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "infer": {
       const { pending, record } = await import("./infer.ts");
-      const { decisionsOf } = await import("./flow.ts");
+      const { actionsOf, decisionsOf } = await import("./flow.ts");
       const db = connect(repo);
       if (rest[0] === "pending" && values.kind === "ticket") {
         const { ticketCheckWork } = await import("./tickets.ts");
@@ -251,11 +251,11 @@ export async function main(argv: string[]): Promise<number> {
       }
       if (rest[0] === "pending") {
         await initParsers();
-        const kind = (values.kind ?? "summary") as "summary" | "branch" | "feature" | "module" | "why" | "doc";
-        const decisions = (fid: string) => {
+        const kind = (values.kind ?? "summary") as "summary" | "branch" | "step" | "feature" | "module" | "why" | "doc";
+        const decisions = (fid: string, kind?: string) => {
           const r = db.prepare("SELECT path, name, start, end FROM functions WHERE id = ?").get(fid) as any;
           const f = r ? flowOf(r.path, readFileSync(join(repo, r.path), "utf8"), r.name, r.start, r.end) : null;
-          return f ? decisionsOf(f.steps) : [];
+          return f ? (kind === "step" ? actionsOf(f.steps) : decisionsOf(f.steps)) : [];
         };
         printJson(pending(db, repo, kind, { app: values.app, limit, decisions }));
         return 0;

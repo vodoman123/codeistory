@@ -14,7 +14,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { buildCard, resolveRange } from "./card.ts";
 import { e2eFlow, renderE2E, type FlowStart } from "./e2e.ts";
-import { decisionsOf, flowOf } from "./flow.ts";
+import { actionsOf, decisionsOf, flowOf } from "./flow.ts";
 import { build } from "./indexer.ts";
 import { pending, record, PROMPTS } from "./infer.ts";
 import { initParsers } from "./parse.ts";
@@ -173,17 +173,17 @@ export async function serveMcp(repo: string): Promise<void> {
     {
       title: "AI work to do",
       description:
-        "Targets that still need an inference for their current code: 'summary' (what a function does), 'branch' (plain-language labels for its decisions), 'feature' (which product feature a file belongs to), 'module' (what a folder is for). Each item has numbered code or context to cite, and the response has a cost estimate. Write results with record_inference.",
-      inputSchema: { kind: z.enum(["summary", "branch", "feature", "module", "why", "doc"]), app: z.string().optional(), limit: z.number().int().optional() },
+        "Targets that still need an inference for their current code: 'summary' (what a function does), 'branch' (plain-language labels for its decisions), 'step' (plain-English labels for its other steps, for flowcharts), 'feature' (which product feature a file belongs to), 'module' (what a folder is for). Each item has numbered code or context to cite, and the response has a cost estimate. Write results with record_inference.",
+      inputSchema: { kind: z.enum(["summary", "branch", "step", "feature", "module", "why", "doc"]), app: z.string().optional(), limit: z.number().int().optional() },
     },
-    guard(async (a: { kind: "summary" | "branch" | "feature" | "module" | "why" | "doc"; app?: string; limit?: number }) => {
+    guard(async (a: { kind: "summary" | "branch" | "step" | "feature" | "module" | "why" | "doc"; app?: string; limit?: number }) => {
       await initParsers();
       const d = db();
-      const decisions = (fid: string) => {
+      const decisions = (fid: string, kind?: string) => {
         const r = d.prepare("SELECT path, name, start, end FROM functions WHERE id = ?").get(fid) as any;
         if (!r) return [];
         const f = flowOf(r.path, readFileSync(join(repo, r.path), "utf8"), r.name, r.start, r.end);
-        return f ? decisionsOf(f.steps) : [];
+        return f ? (kind === "step" ? actionsOf(f.steps) : decisionsOf(f.steps)) : [];
       };
       return json(pending(d, repo, a.kind, { app: a.app, limit: a.limit, decisions }));
     }),
@@ -195,7 +195,7 @@ export async function serveMcp(repo: string): Promise<void> {
       description:
         "Store what you inferred, with line citations. codeistory checks each citation (the file and lines exist, inside the target, and any quote appears there) and rejects the record if one fails. Targets: a function id for 'summary' and 'finding'; '<function id>@<decision line>' for 'branch'; a file path for 'feature'; a folder path for 'module'.",
       inputSchema: {
-        kind: z.enum(["summary", "branch", "feature", "module", "why", "doc", "ticket", "finding"]),
+        kind: z.enum(["summary", "branch", "step", "feature", "module", "why", "doc", "ticket", "finding"]),
         target: z.string(),
         text: z.string(),
         citations: z.array(z.object({ path: z.string(), start: z.number().int(), end: z.number().int(), quote: z.string().optional() })).min(1),

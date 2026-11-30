@@ -271,7 +271,8 @@ function expand(
     ...flow, fid: fn.fid, app: appOf(ctx.apps, fn.path)?.name ?? "", gaps: row ? JSON.parse(row.gaps) : [], tests: row ? JSON.parse(row.tests).length : 0,
     summary: fn.fid ? current(ctx.db, "summary", fn.fid)?.text : undefined,
   };
-  const labels = fn.fid ? branchLabels(ctx.db, fn.fid) : new Map<number, string>();
+  const labels = fn.fid ? branchLabels(ctx.db, fn.fid) : new Map<number, string>(); // decisions
+  const stepLabels = fn.fid ? branchLabels(ctx.db, fn.fid, ["step"]) : new Map<number, string>(); // everything else
   ctx.budget -= countLines(flow.steps) + 1;
   if (fn.fid) ctx.seen.add(fn.fid);
   const inner = new Set(ancestors);
@@ -307,7 +308,9 @@ function expand(
       }
       if (targets.length) (s as Step & { targets?: Target[] }).targets = targets;
       Object.defineProperty(s, "path", { value: fn.path, enumerable: false }); // for the health overlay
-      if ((s.k === "if" || s.k === "switch") && labels.has(s.line)) (s as Step & { label?: string }).label = labels.get(s.line); // inferred
+      // inferred; a one-line `if (x) throw …` has a decision and a step on the same line, so each kind keeps to its own
+      const lab = s.k === "if" || s.k === "switch" ? labels.get(s.line) : stepLabels.get(s.line);
+      if (lab) (s as Step & { label?: string }).label = lab;
       for (const b of bodiesOf(s)) visit(b);
     }
   };

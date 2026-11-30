@@ -18,7 +18,7 @@ import type { DB } from "./store.ts";
 import { UserError } from "./store.ts";
 import * as gitlog from "./gitlog.ts";
 
-export type Kind = "summary" | "branch" | "finding" | "feature" | "module" | "why" | "doc" | "ticket";
+export type Kind = "summary" | "branch" | "step" | "finding" | "feature" | "module" | "why" | "doc" | "ticket";
 
 /** Instructions per kind, versioned: changing the words makes a new version, so old inferences don't pass as new. */
 export const PROMPTS: Record<Kind, { version: string; instructions: string }> = {
@@ -34,6 +34,14 @@ export const PROMPTS: Record<Kind, { version: string; instructions: string }> = 
     instructions:
       "For each decision listed, write a short plain-language label for the condition (under 8 words), e.g. " +
       "`!verifySignature(req)` → \"signature is invalid\". Describe the condition, not the action. Cite the decision's line.",
+  },
+  step: {
+    version: "step-1",
+    instructions:
+      "For each step listed, write a plain-English label for a flowchart box, under 10 words, that someone who " +
+      "doesn't read code would understand. Say what happens and why it matters, not how: `const item = " +
+      "session.get(Item, id)` → \"Look up the item in the database\"; `throw HTTPException(404)` → \"Stop: item not " +
+      "found\"; `return Message(...)` → \"Confirm the item was deleted\". Cite the step's line.",
   },
   feature: {
     version: "feature-1",
@@ -182,10 +190,10 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
   const errors: string[] = [];
   const kind = input.kind;
   if (!PROMPTS[kind]) return { ok: false, errors: [`unknown kind '${kind}'`] };
-  const lineStr = kind === "branch" ? /@(\d+)$/.exec(input.target)?.[1] : undefined;
+  const lineStr = kind === "branch" || kind === "step" ? /@(\d+)$/.exec(input.target)?.[1] : undefined;
   const t = targetOf(db, kind, input.target, repo);
   if (!t) return { ok: false, errors: [`no ${kind === "feature" ? "source file" : kind === "module" ? "folder with source files" : "function"} '${input.target}' in the index (re-run \`cis index\`?)`] };
-  if (kind === "branch" && !lineStr) errors.push("a branch label's target is '<function id>@<line>'");
+  if ((kind === "branch" || kind === "step") && !lineStr) errors.push(`a ${kind} label's target is '<function id>@<line>'`);
   if (!input.text.trim()) errors.push("text is empty");
   if (!input.citations?.length) errors.push("at least one citation is required");
   const cache = new Map<string, string[] | null>();
@@ -223,8 +231,8 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
       errors.push(`citation ${c.path}:${c.start}-${c.end}: the quoted text isn't in those lines`);
     }
   }
-  if (kind === "branch" && lineStr && !(input.citations ?? []).some((c) => c.start <= Number(lineStr) && c.end >= Number(lineStr))) {
-    errors.push(`a branch label must cite its decision's line (${lineStr})`);
+  if ((kind === "branch" || kind === "step") && lineStr && !(input.citations ?? []).some((c) => c.start <= Number(lineStr) && c.end >= Number(lineStr))) {
+    errors.push(`a ${kind} label must cite its ${kind === "branch" ? "decision" : "step"}'s line (${lineStr})`);
   }
   if (kind === "ticket" && !errors.length) {
     const tx = input.text.trim();
@@ -292,12 +300,12 @@ export function ticketChecks(db: DB, repo: string, key: string, base: string): {
 }
 
 /** Branch labels of a function, by decision line. */
-export function branchLabels(db: DB, fid: string): Map<number, string> {
+export function branchLabels(db: DB, fid: string, kinds: string[] = ["branch"]): Map<number, string> {
   const fn = functionRow(db, fid);
   if (!fn) return new Map();
   const rows = db
-    .prepare("SELECT target, text FROM inferences WHERE kind = 'branch' AND target LIKE ? AND content_hash = ? ORDER BY created_at, id")
-    .all(`${fid}@%`, fn.body_hash) as { target: string; text: string }[];
+    .prepare(`SELECT target, text FROM inferences WHERE kind IN (${kinds.map(() => "?").join(",")}) AND target LIKE ? AND content_hash = ? ORDER BY created_at, id`)
+    .all(...kinds, `${fid}@%`, fn.body_hash) as { target: string; text: string }[];
   return new Map(rows.map((r) => [Number(/@(\d+)$/.exec(r.target)![1]), r.text]));
 }
 
@@ -312,7 +320,7 @@ export interface PendingItem {
 }
 
 /** Work a model should do next: targets with no inference for their current content, most-used first. */
-export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; limit?: number; decisions?: (fid: string) => { line: number; condition: string }[] } = {}): { instructions: string; promptVersion: string; items: PendingItem[]; remaining: number; estimate: { targets: number; tokensApprox: number } } {
+export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; limit?: number; decisions?: (fid: string, kind?: string) => { line: number; condition: string }[] } = {}): { instructions: string; promptVersion: string; items: PendingItem[]; remaining: number; estimate: { targets: number; tokensApprox: number } } {
   if (kind === "finding") throw new UserError("findings come from a review (`/codeistory:review`), not from pending work");
   if (kind === "feature" || kind === "module") return pendingFiles(db, repo, kind, opts);
   if (kind === "why") return pendingWhy(db, repo, opts.limit ?? 20);
@@ -343,8 +351,8 @@ export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; 
      WHERE l.fid = ? AND e.changes NOT LIKE '%baseline%' ORDER BY e.idx DESC LIMIT 6`,
   );
   for (const r of rows) {
-    const decisions = kind === "branch" ? (opts.decisions?.(r.id) ?? []) : undefined;
-    if (kind === "branch" && !decisions?.length) continue; // nothing to label
+    const decisions = kind === "branch" || kind === "step" ? (opts.decisions?.(r.id, kind) ?? []) : undefined;
+    if ((kind === "branch" || kind === "step") && !decisions?.length) continue; // nothing to label
     if (items.length >= limit) {
       remaining++;
       continue;

@@ -1,6 +1,6 @@
 ---
 name: index-ai
-description: Add the AI layer to the codeistory index for this repo - plain-language summaries of functions and labels for their branches - so flows and the map read in plain language. Runs in this session; every claim cites lines that codeistory checks before storing.
+description: Add the AI layer to the codeistory index for this repo - plain-language summaries of functions and labels for their branches and steps - so flows and flowcharts and the map read in plain language. Runs in this session; every claim cites lines that codeistory checks before storing.
 argument-hint: "[app] [--limit N]"
 ---
 
@@ -42,6 +42,20 @@ Then, with whatever budget is left:
    `items.length === 0` → "cart is empty".
 3. Record each one separately: `kind: "branch"`, `target: "<item target>@<line>"`, the label as `text`, and a
    citation of that decision's line.
+
+## Flowchart steps
+
+So `cis view` can draw each flow as a plain-English flowchart, label the other steps too:
+
+1. Call `pending_inferences` with `kind: "step"`. Each item's `decisions` lists its steps (`line`, what the code
+   does there: calls, a return, a throw, a loop).
+2. For each step, write a label of **under 10 words** that someone who doesn't read code would understand: what
+   happens and why it matters, not how. `session.get(Item, id)` → "Look up the item in the database";
+   `throw HTTPException(404)` → "Stop: item not found (404)"; `return Message(...)` → "Confirm the item was
+   deleted". Start a label with "Stop:" when the flow ends in an error or refusal.
+3. Record each one: `kind: "step"`, `target: "<item target>@<line>"`, and a citation of that line.
+
+Do the functions on entry points' flows first (`cis entries`), since those are the charts people open.
 
 ## Features and modules
 

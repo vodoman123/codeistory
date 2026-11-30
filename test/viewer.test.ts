@@ -72,3 +72,30 @@ test("with a change map, the page carries a timeline: weekly series per file and
   assert.deepEqual(app.timeline.series["src/a.ts"].at(-1), [2, 2, 4], "[functions, untested, gaps] this week");
   assert.ok(app.timeline.marks.some((m: any) => m.subject === "add b" && m.opened === 2 && /src\/a\.ts/.test(m.card)), "the commit that opened gaps is marked, with its card");
 });
+
+test("flowchart labels: a model's step and branch labels ride on the flow's steps, verified by their line", async () => {
+  const { record } = await import("../src/infer.ts");
+  const r = mkdtempSync(join(tmpdir(), "cis-view-chart-"));
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  write(r, "package.json", JSON.stringify({ name: "api", dependencies: { express: "4" } }));
+  write(r, "src/server.ts", "import { pay } from './pay';\napp.post('/pay', (req, res) => {\n  res.json(pay(req.body));\n});\n");
+  write(r, "src/pay.ts", "/** Pays. */\nexport function pay(order) {\n  'use strict';\n  if (!order.total) throw new Error('empty');\n  return charge(order.total);\n}\nfunction charge(n) { return n; }\n");
+  await build(r);
+  const db = connect(r);
+  const fid = "src/pay.ts::pay";
+  const bad = record(db, r, { kind: "step", target: `${fid}@4`, text: "Stop: nothing to pay", citations: [{ path: "src/pay.ts", start: 5, end: 5 }] });
+  assert.match((bad as any).errors.join(), /must cite its step's line \(4\)/);
+  for (const [kind, line, text] of [["branch", 4, "Order total is missing"], ["step", 4, "Stop: nothing to pay"], ["step", 5, "Charge the card"]] as const) {
+    const res = record(db, r, { kind, target: `${fid}@${line}`, text, citations: [{ path: "src/pay.ts", start: line, end: line }] });
+    assert.equal(res.ok, true, JSON.stringify(res));
+  }
+  const page = await buildView(r, db);
+  db.close();
+  const flow = embedded(page.html).apps[0].flows[0];
+  const pay = JSON.stringify(flow.root);
+  const steps = flow.root.steps[0].targets.find((t: any) => t.call === "pay").flow.steps;
+  assert.deepEqual(steps.map((x: any) => [x.k, x.label]), [["if", "Order total is missing"], ["return", "Charge the card"]]);
+  assert.equal(steps[0].then[0].label, "Stop: nothing to pay", "the throw on the decision's line keeps its own label");
+  assert.doesNotMatch(pay, /use strict/, "a bare string statement isn't a step");
+  assert.match(page.html, /function drawChart/, "the page draws flowcharts");
+});

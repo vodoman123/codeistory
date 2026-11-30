@@ -137,6 +137,38 @@ aside .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
 pre.card { font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; background: var(--soft); border-radius: 6px; padding: 8px; }
 .cell.past { opacity: .18; }
 svg.hist { width: 100%; height: 46px; display: block; margin: 4px 0 10px; }
+
+/* flowchart */
+.chartbar { display: flex; align-items: center; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
+.codet { font-size: 12.5px; color: var(--muted); }
+.chartwrap { overflow: auto; padding: 8px 0 30px; }
+svg.chart { display: block; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+svg.chart .edge { fill: none; stroke: var(--muted); stroke-width: 1.4; }
+svg.chart .edge.dashed { stroke-dasharray: 4 3; }
+svg.chart .ahead { fill: var(--muted); }
+svg.chart .n rect, svg.chart .n polygon { fill: var(--panel); stroke: var(--line); stroke-width: 1.3; }
+svg.chart .n.dia polygon { fill: color-mix(in srgb, var(--accent) 7%, var(--panel)); stroke: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+svg.chart .n.start rect { fill: color-mix(in srgb, var(--accent) 12%, var(--panel)); stroke: var(--accent); }
+svg.chart .n.end rect { fill: color-mix(in srgb, var(--good) 12%, var(--panel)); stroke: var(--good); }
+svg.chart .n.end.bad rect { fill: color-mix(in srgb, var(--bad) 12%, var(--panel)); stroke: var(--bad); }
+svg.chart .n.end.done rect { fill: var(--soft); stroke: var(--muted); }
+svg.chart .n.opens { cursor: pointer; }
+svg.chart .n.opens rect { stroke: var(--accent); stroke-width: 1.8; }
+svg.chart .n.opens:hover rect { fill: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+svg.chart .n.b-database rect { stroke: var(--db); } svg.chart .n.b-database .ntag { fill: var(--db); }
+svg.chart .n.b-http rect { stroke: var(--http); } svg.chart .n.b-http .ntag { fill: var(--http); }
+svg.chart .n.b-queue rect { stroke: var(--queue); } svg.chart .n.b-queue .ntag { fill: var(--queue); }
+svg.chart .n.b-sdk rect { stroke: var(--sdk); } svg.chart .n.b-sdk .ntag { fill: var(--sdk); }
+svg.chart .lbl { font-size: 13px; fill: var(--muted); }
+svg.chart .n.ai .lbl, svg.chart .n.start .lbl { fill: var(--ink); font-weight: 500; }
+svg.chart .code { font-family: var(--mono); font-size: 10.5px; fill: var(--muted); opacity: .8; }
+svg.chart .ntag { font-size: 11px; fill: var(--accent); font-weight: 600; }
+svg.chart .yn { font-size: 11.5px; font-weight: 600; }
+svg.chart .yn.yes { fill: var(--good); } svg.chart .yn.no { fill: var(--muted); }
+svg.chart .hmark { font-size: 11px; fill: var(--bad); }
+svg.chart .loopg { font-size: 13px; fill: var(--accent); }
+svg.chart .grp { fill: none; stroke: var(--line); stroke-dasharray: 5 4; }
+svg.chart .grpt { font-size: 11px; fill: var(--muted); }
 </style>
 </head>
 <body>
@@ -184,7 +216,7 @@ svg.hist { width: 100%; height: 46px; display: block; margin: 4px 0 10px; }
   var D = JSON.parse(document.getElementById("data").textContent);
   var $ = function (id) { return document.getElementById(id); };
   var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  var state = { app: 0, root: "", color: "untested", sel: null, q: "", flow: 0, t: -1 };
+  var state = { app: 0, root: "", color: "untested", sel: null, q: "", flow: 0, t: -1, fview: "chart", code: true, stack: [], stackFor: "" };
 
   $("repo").textContent = D.repo;
   $("meta").textContent = "@" + D.head + " · indexed " + D.indexed + (D.coverage ? "" : " · no coverage report") + (D.changeMap ? "" : " · no change map");
@@ -550,8 +582,264 @@ svg.hist { width: 100%; height: 46px; display: block; margin: 4px 0 10px; }
     var key = el("div", "key");
     ["▾ call: click to open", "⇢ leaves the code", "→ another package", "?: unresolved", "↺ repeat", "✗ untested", "● changed", "⚑ fixed before"].forEach(function (k) { key.appendChild(el("span", null, k)); });
     head.appendChild(key);
+    var bar = el("div", "chartbar"), tabs = el("div", "tabs");
+    ["chart", "outline"].forEach(function (v) {
+      var b = el("button", null, v === "chart" ? "Flowchart" : "Outline"); b.setAttribute("aria-selected", state.fview === v);
+      b.onclick = function () { state.fview = v; drawFlow(); }; tabs.appendChild(b);
+    });
+    bar.appendChild(tabs);
+    if (state.fview === "chart") {
+      var lab = el("label", "codet"), cb = el("input"); cb.type = "checkbox"; cb.checked = state.code;
+      cb.onchange = function () { state.code = cb.checked; drawFlow(); };
+      lab.appendChild(cb); lab.appendChild(document.createTextNode(" show code")); bar.appendChild(lab);
+      bar.appendChild(el("span", "meta", "Black labels: written by a model from the code (inferred). Grey: read straight from the code. Click a ▸ box to open it."));
+    }
+    head.appendChild(bar);
     wrap.appendChild(head);
-    wrap.appendChild(stepList(f.root.steps, 0));
+    if (state.fview === "outline") { key.style.display = ""; wrap.appendChild(stepList(f.root.steps, 0)); return; }
+    key.style.display = "none";
+    if (state.stackFor !== state.app + ":" + state.flow) { state.stack = []; state.stackFor = state.app + ":" + state.flow; }
+    var crumbs = el("div", "crumbs");
+    var levels = [{ name: f.root.name === f.entry.label ? "inline handler" : f.root.name + "()", flow: f.root }].concat(state.stack);
+    levels.forEach(function (lv, i) {
+      if (i) crumbs.appendChild(el("span", null, "›"));
+      var a2 = el(i === levels.length - 1 ? "b" : "a", null, lv.name);
+      if (i < levels.length - 1) a2.onclick = function () { state.stack = state.stack.slice(0, i); drawFlow(); };
+      crumbs.appendChild(a2);
+    });
+    wrap.appendChild(crumbs);
+    var cur = levels[levels.length - 1];
+    var sub = el("div", "w", fnHealth(cur.flow)); if (levels.length > 1) wrap.appendChild(sub);
+    var box = el("div", "chartwrap");
+    box.appendChild(drawChart(cur.flow, { code: state.code, title: levels.length === 1 ? f.entry.label : cur.name }, function (t) {
+      state.stack = state.stack.concat([{ name: t.call + "()", flow: t.flow }]); drawFlow(); $("flow").scrollTop = 0;
+    }));
+    wrap.appendChild(box);
+  }
+
+  // ---------------------------------------------------------------- flowchart (plain English)
+  // Labels: a model's plain-English label (s.label, inferred and verified) when there is one; otherwise English read
+  // from the code. "No" goes straight down, "Yes" branches right, so guard clauses read as side exits.
+  var NS = "http://www.w3.org/2000/svg";
+  function sv(tag, attrs, text) { var e = document.createElementNS(NS, tag); for (var k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; }
+  function words(id) {
+    return String(id).replace(/^[#_]+/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-]+/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+  }
+  function cap(s) { s = String(s).trim(); return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+  function plainName(call) {
+    var parts = String(call).split("."), m = parts[parts.length - 1], obj = parts.length > 1 ? parts[parts.length - 2] : "";
+    var w = words(m);
+    if (obj && obj !== "this" && obj !== "self") w += " " + (/^(get|set|delete|update|create|add|remove|find|save|load|read|write|send|fetch|query|insert|commit|close|open)\b/.test(w) ? "" : "on ") + words(obj);
+    return cap(w.replace(/\s+/g, " ").trim());
+  }
+  function plainExpr(x) {
+    x = String(x).trim().replace(/^\((.*)\)$/, "$1");
+    var m;
+    if ((m = /^(.*?)\s*(&&| and )\s*(.*)$/.exec(x))) return plainExpr(m[1]) + " and " + plainExpr(m[3]).replace(/^./, function (c) { return c.toLowerCase(); });
+    if ((m = /^(.*?)\s*(\|\|| or )\s*(.*)$/.exec(x))) return plainExpr(m[1]) + " or " + plainExpr(m[3]).replace(/^./, function (c) { return c.toLowerCase(); });
+    if ((m = /^(?:!|not\s+)(.*)$/.exec(x))) return "No " + words(m[1].replace(/\(.*\)$/, ""));
+    if ((m = /^(.*?)\s+is\s+not\s+None$/.exec(x))) return "Has " + words(m[1]);
+    if ((m = /^(.*?)\s+is\s+None$/.exec(x))) return "No " + words(m[1]);
+    if ((m = /^(.*?)\s*(===|==|!==|!=|>=|<=|>|<| not in | in )\s*(.*)$/.exec(x))) {
+      var op = { "===": "is", "==": "is", "!==": "is not", "!=": "is not", ">=": "is at least", "<=": "is at most", ">": "is more than", "<": "is less than", " in ": "is in", " not in ": "is not in" }[m[2]];
+      return cap(words(m[1]) + " " + op + " " + m[3].replace(/^['"]|['"]$/g, ""));
+    }
+    if (/^[\w$.]+\(.*\)$/.test(x)) return cap(words(x.replace(/\(.*$/, "").split(".").pop()));
+    return cap(words(x));
+  }
+  function plainStep(s) {
+    var code = "", text = "", m;
+    if (s.k === "if") { code = "if " + s.cond; text = plainExpr(s.cond) + "?"; }
+    else if (s.k === "switch") { code = "switch " + s.subject; text = "Which " + words(s.subject) + "?"; }
+    else if (s.k === "loop") { code = s.head; text = (m = /(?:for|for each)\s*\(?\s*(?:const|let|var)?\s*([\w$]+)\s+(?:of|in)\s+([\w$.]+)/.exec(s.head)) ? "For each " + words(m[1]) + " in " + words(m[2]) : "Repeat: " + s.head; }
+    else if (s.k === "do") { code = s.calls.length ? s.calls.map(function (c) { return c + "()"; }).join(", ") : "sets values"; text = s.calls.length ? s.calls.slice(0, 3).map(plainName).join(", then ").replace(/, then (.)/g, function (a, c) { return ", then " + c.toLowerCase(); }) : "Prepare values"; }
+    else if (s.k === "return") { code = "return " + s.value; m = /\b([1-5]\d\d)\b/.exec(s.value); text = m ? "Respond with " + m[1] : s.value ? "Hand back " + words(s.value.replace(/\(.*$/s, "")).slice(0, 40) : "Finish"; }
+    else if (s.k === "throw") { code = "throw " + s.value; m = /\b([45]\d\d)\b/.exec(s.value); var d = /detail\s*=\s*["']([^"']+)/.exec(s.value) || /\(\s*["']([^"']+)/.exec(s.value); text = "Stop" + (m ? " with error " + m[1] : " with an error") + (d ? ": " + d[1] : ""); }
+    else if (s.k === "try") { code = "try"; text = "Try the following"; }
+    else if (s.k === "jump") { code = s.word; text = s.word === "break" ? "Stop repeating" : "Skip to the next one"; }
+    else if (s.k === "defines") { code = "defines " + s.names.join(", "); text = "Set up handlers: " + s.names.map(words).join(", "); }
+    else if (s.k === "returnsFn") { code = s.head + " =>"; text = "Hand back a function that runs:"; }
+    return { text: s.label ? cap(s.label) + (s.k === "if" && !/\?$/.test(s.label) ? "?" : "") : text, code: code, ai: !!s.label };
+  }
+  function wrapText(t, max) {
+    var out = [], line = "";
+    String(t).split(/\s+/).forEach(function (w) {
+      if ((line + " " + w).trim().length > max && line) { out.push(line); line = w; } else line = (line + " " + w).trim();
+    });
+    if (line) out.push(line);
+    return out.slice(0, 4);
+  }
+
+  var BOX_W = 236, GAP = 26, GAPX = 46, LINE = 16;
+  // A block: { w, h, cx, els: [...], open } in its own coordinates; the flow enters at (cx, 0) and leaves at (cx, h).
+  function seq(steps, ctx) {
+    var kids = steps.map(function (s) { return layStep(s, ctx); }).filter(Boolean);
+    if (!kids.length) return { w: 0, h: 0, cx: 0, els: [], open: true };
+    var X = 0; kids.forEach(function (k) { X = Math.max(X, k.cx); });
+    var w = 0, y = 0, els = [], open = true;
+    kids.forEach(function (k, i) {
+      if (i) {
+        if (open) els.push({ t: "line", pts: [[X, y], [X, y + GAP]], arrow: true });
+        y += GAP;
+      }
+      var dx = X - k.cx;
+      k.els.forEach(function (e) { els.push(shift(e, dx, y)); });
+      w = Math.max(w, dx + k.w);
+      y += k.h;
+      open = k.open;
+    });
+    return { w: w, h: y, cx: X, els: els, open: open };
+  }
+  function shift(e, dx, dy) {
+    var o = {}; for (var k in e) o[k] = e[k];
+    if (e.pts) o.pts = e.pts.map(function (p) { return [p[0] + dx, p[1] + dy]; });
+    if (e.x != null) o.x = e.x + dx;
+    if (e.y != null) o.y = e.y + dy;
+    return o;
+  }
+  function textBox(kind, s, ctx, extra) {
+    var p = plainStep(s), lines = wrapText(p.text, kind === "dia" ? 24 : 32);
+    var showCode = ctx.code && p.code;
+    var codeLines = showCode ? wrapText(p.code.length > 70 ? p.code.slice(0, 69) + "…" : p.code, 38).slice(0, 2) : [];
+    var h = lines.length * LINE + codeLines.length * 13 + 18 + (extra && extra.tag ? 16 : 0);
+    var w = kind === "dia" ? 250 : BOX_W;
+    if (kind === "dia") h = Math.max(70, h + 30);
+    return { t: kind, x: 0, y: 0, w: w, h: h, lines: lines, code: codeLines, ai: p.ai, step: s, tag: extra && extra.tag, open: extra && extra.open, ends: extra && extra.ends };
+  }
+  function layStep(s, ctx) {
+    var targets = s.targets || [];
+    var bound = targets.filter(function (t) { return t.kind === "boundary"; }).map(function (t) { return t.boundary; });
+    var opens = targets.filter(function (t) { return t.state === "expanded" && t.flow; });
+    var tag = bound.length ? "⇢ " + bound.filter(function (b, i) { return bound.indexOf(b) === i; }).join(", ") : opens.length ? "▸ open " + opens.map(function (t) { return t.call + "()"; }).slice(0, 2).join(", ") : null;
+    if (s.k === "if") {
+      var d = textBox("dia", s, ctx, { tag: null });
+      var X = d.w / 2;
+      var no = seq(s["else"] || [], ctx), yes = seq(s.then, ctx);
+      var els = [d], belowY = d.h + GAP;
+      var noX = X;
+      var rightOfSpine = Math.max(d.w / 2, no.w - no.cx);
+      var yesLeft = X + rightOfSpine + GAPX, yesX = yesLeft + yes.cx, yesY = d.h / 2 + GAP;
+      els.push({ t: "line", pts: [[X + d.w / 2, d.h / 2], [yesX, d.h / 2], [yesX, yesY]], arrow: true });
+      els.push({ t: "tag", x: X + d.w / 2 + 8, y: d.h / 2 - 6, text: "Yes", cls: "yes" });
+      yes.els.forEach(function (e) { els.push(shift(e, yesLeft, yesY)); });
+      var noTop = no.h ? belowY : d.h; // an empty "No" continues straight on: the next step's arrow draws it
+      if (no.h) els.push({ t: "line", pts: [[X, d.h], [X, noTop]], arrow: true });
+      els.push({ t: "tag", x: X + 8, y: d.h + 14, text: "No", cls: "no" });
+      if (!no.h) no.h = 0;
+      no.els.forEach(function (e) { els.push(shift(e, X - no.cx, noTop)); });
+      var noBottom = noTop + no.h, yesBottom = yesY + yes.h;
+      var open = no.open || yes.open;
+      var mergeY = Math.max(noBottom, yesBottom) + (yes.open ? GAP : 0);
+      if (open) {
+        if (no.open && mergeY > noBottom) els.push({ t: "line", pts: [[X, noBottom], [X, mergeY]] });
+        if (yes.open) els.push({ t: "line", pts: [[yesX, yesBottom], [yesX, mergeY], [X, mergeY]] });
+      }
+      return { w: yesLeft + Math.max(yes.w, 60), h: open ? mergeY : Math.max(noBottom, yesBottom), cx: X, els: els, open: open };
+    }
+    if (s.k === "switch") {
+      var dd = textBox("dia", s, ctx, {}), cols = s.cases.map(function (c) { return { c: c, b: seq(c.body, ctx) }; });
+      var x = 0, top = dd.h + GAP + 10, els2 = [], tops = [], maxB = 0;
+      cols.forEach(function (col) { col.x = x; tops.push(x + col.b.cx); x += Math.max(col.b.w, 120) + 24; maxB = Math.max(maxB, col.b.h); });
+      var Xs = tops[0] || dd.w / 2;
+      var dx0 = Math.max(0, dd.w / 2 - Xs);
+      dd.x = Xs + dx0 - dd.w / 2; els2.push(dd);
+      cols.forEach(function (col, i) {
+        var cx = tops[i] + dx0;
+        els2.push({ t: "line", pts: [[Xs + dx0, dd.h], [Xs + dx0, dd.h + 12], [cx, dd.h + 12], [cx, top]], arrow: true });
+        els2.push({ t: "tag", x: cx + 6, y: dd.h + 26, text: col.c.label === "default" ? "otherwise" : String(col.c.label).slice(0, 24), cls: "no" });
+        col.b.els.forEach(function (e) { els2.push(shift(e, col.x + dx0, top)); });
+        if (col.b.open) els2.push({ t: "line", pts: [[cx, top + col.b.h], [cx, top + maxB + 14], [Xs + dx0, top + maxB + 14]] });
+      });
+      return { w: Math.max(x + dx0, dd.w), h: top + maxB + 14, cx: Xs + dx0, els: els2, open: cols.some(function (c) { return c.b.open; }) || !cols.length };
+    }
+    if (s.k === "loop" || s.k === "returnsFn") {
+      var hb = textBox("box", s, ctx, { tag: tag }); hb.loop = s.k === "loop";
+      var body = seq(s.body, ctx), inset = 28;
+      var X2 = Math.max(hb.w / 2, inset + body.cx);
+      hb.x = X2 - hb.w / 2;
+      var els3 = [hb], by = hb.h + GAP;
+      els3.push({ t: "line", pts: [[X2, hb.h], [X2, by]], arrow: true });
+      body.els.forEach(function (e) { els3.push(shift(e, X2 - body.cx, by)); });
+      var end = by + body.h;
+      if (s.k === "loop" && body.open) els3.push({ t: "line", pts: [[X2, end], [X2, end + 10], [Math.min(hb.x, X2 - body.cx) - 14, end + 10], [Math.min(hb.x, X2 - body.cx) - 14, hb.h / 2], [hb.x, hb.h / 2]], arrow: true, dashed: true });
+      var minX = Math.min(hb.x, X2 - body.cx) - 20;
+      var g = { w: Math.max(hb.x + hb.w, X2 - body.cx + body.w) - minX, h: end + (s.k === "loop" ? 18 : 0), cx: X2 - minX, els: els3.map(function (e) { return shift(e, -minX, 0); }), open: s.k === "loop" || body.open };
+      return g;
+    }
+    if (s.k === "try") {
+      var tb = seq(s.body, ctx), cb = s["catch"] ? seq(s["catch"].body, ctx) : null, fb = s["finally"] ? seq(s["finally"], ctx) : null;
+      var X3 = tb.cx, els4 = [];
+      tb.els.forEach(function (e) { els4.push(shift(e, 0, 18)); });
+      els4.unshift({ t: "group", x: -8, y: 0, w: tb.w + 16, h: tb.h + 30, text: "If any of this fails ↘" });
+      var w4 = tb.w + 8, h4 = tb.h + 30, open4 = tb.open;
+      if (cb) {
+        var cl = tb.w + 8 + GAPX;
+        els4.push({ t: "line", pts: [[tb.w + 8, 12], [cl + cb.cx, 12], [cl + cb.cx, 30]], arrow: true, dashed: true });
+        cb.els.forEach(function (e) { els4.push(shift(e, cl, 30)); });
+        if (cb.open) els4.push({ t: "line", pts: [[cl + cb.cx, 30 + cb.h], [cl + cb.cx, Math.max(h4, 30 + cb.h) + 12], [X3, Math.max(h4, 30 + cb.h) + 12]] });
+        w4 = cl + cb.w; h4 = Math.max(h4, 30 + cb.h) + 12; open4 = tb.open || cb.open;
+      }
+      if (fb) { els4.push({ t: "line", pts: [[X3, h4], [X3, h4 + GAP]], arrow: true }); fb.els.forEach(function (e) { els4.push(shift(e, X3 - fb.cx, h4 + GAP)); }); h4 += GAP + fb.h; }
+      return { w: w4, h: h4, cx: X3, els: els4, open: open4 };
+    }
+    if (s.k === "return" || s.k === "throw") {
+      var t = textBox("end", s, ctx, { tag: tag, open: opens[0] }); t.bad = s.k === "throw" || /\b[45]\d\d\b/.test(s.value) || (!!s.label && /^(stop|fail|reject|deny|abort)|\bfails?\b|\berror\b/i.test(s.label));
+      return { w: t.w, h: t.h, cx: t.w / 2, els: [t], open: false };
+    }
+    if (s.k === "jump") { var j = textBox("end", s, ctx, {}); return { w: j.w, h: j.h, cx: j.w / 2, els: [j], open: false }; }
+    var b = textBox("box", s, ctx, { tag: tag, open: opens[0] });
+    b.bound = bound[0];
+    return { w: b.w, h: b.h, cx: b.w / 2, els: [b], open: true };
+  }
+
+  function drawChart(f, ctx, onOpen) {
+    var start = { t: "start", x: 0, y: 0, w: BOX_W, h: 0, lines: wrapText(f.summary ? f.summary : "Start: " + (ctx.title || f.name), 34).slice(0, 3) };
+    start.h = start.lines.length * LINE + 18;
+    var body = seq(f.steps, ctx);
+    var X = Math.max(start.w / 2, body.cx), els = [shift(start, X - start.w / 2, 0)];
+    var y0 = start.h + GAP;
+    els.push({ t: "line", pts: [[X, start.h], [X, y0]], arrow: true });
+    body.els.forEach(function (e) { els.push(shift(e, X - body.cx, y0)); });
+    var H = y0 + body.h;
+    if (body.open) { els.push({ t: "line", pts: [[X, H], [X, H + GAP]], arrow: true }); els.push({ t: "end", x: X - 60, y: H + GAP, w: 120, h: 30, lines: ["Done"], code: [], done: true }); H += GAP + 30; }
+    var W = Math.max(X + start.w / 2, X - body.cx + body.w) + 40;
+    var svg = sv("svg", { "class": "chart", width: W + 40, height: H + 40, viewBox: "-20 -20 " + (W + 40) + " " + (H + 40), role: "img", "aria-label": "Flowchart of " + f.name });
+    var defs = sv("defs", {}), mk = sv("marker", { id: "ah", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" });
+    mk.appendChild(sv("path", { d: "M0,0 L10,5 L0,10 z", "class": "ahead" })); defs.appendChild(mk); svg.appendChild(defs);
+    els.filter(function (e) { return e.t === "group"; }).forEach(function (e) {
+      svg.appendChild(sv("rect", { x: e.x, y: e.y, width: e.w, height: e.h, rx: 10, "class": "grp" }));
+      svg.appendChild(sv("text", { x: e.x + e.w - 8, y: e.y + 12, "text-anchor": "end", "class": "grpt" }, e.text));
+    });
+    els.filter(function (e) { return e.t === "line"; }).forEach(function (e) {
+      var p = sv("polyline", { points: e.pts.map(function (q) { return q.join(","); }).join(" "), "class": "edge" + (e.dashed ? " dashed" : "") });
+      if (e.arrow) p.setAttribute("marker-end", "url(#ah)");
+      svg.appendChild(p);
+    });
+    els.forEach(function (e) {
+      if (e.t === "tag") { svg.appendChild(sv("text", { x: e.x, y: e.y, "class": "yn " + e.cls }, e.text)); return; }
+      if (e.t !== "box" && e.t !== "dia" && e.t !== "end" && e.t !== "start") return;
+      var g = sv("g", { "class": "n " + e.t + (e.bad ? " bad" : "") + (e.done ? " done" : "") + (e.bound ? " b-" + e.bound : "") + (e.open ? " opens" : "") + (e.ai ? " ai" : "") });
+      var cx = e.x + e.w / 2;
+      if (e.t === "dia") g.appendChild(sv("polygon", { points: [[cx, e.y], [e.x + e.w, e.y + e.h / 2], [cx, e.y + e.h], [e.x, e.y + e.h / 2]].map(function (q) { return q.join(","); }).join(" ") }));
+      else g.appendChild(sv("rect", { x: e.x, y: e.y, width: e.w, height: e.h, rx: e.t === "end" || e.t === "start" ? Math.min(e.h / 2, 18) : 7 }));
+      if (e.loop) g.appendChild(sv("text", { x: e.x + 8, y: e.y + 15, "class": "loopg" }, "↻"));
+      var n = (e.lines || []).length + (e.code || []).length + (e.tag ? 1 : 0);
+      var ty = e.y + e.h / 2 - ((e.lines || []).length * LINE + (e.code || []).length * 13 + (e.tag ? 16 : 0)) / 2 + 12;
+      (e.lines || []).forEach(function (l) { g.appendChild(sv("text", { x: cx, y: ty, "text-anchor": "middle", "class": "lbl" }, l)); ty += LINE; });
+      (e.code || []).forEach(function (l) { g.appendChild(sv("text", { x: cx, y: ty, "text-anchor": "middle", "class": "code" }, l)); ty += 13; });
+      if (e.tag) { g.appendChild(sv("text", { x: cx, y: ty + 3, "text-anchor": "middle", "class": "ntag" }, e.tag)); }
+      if (e.step && e.step.health && e.step.health.length) {
+        var hv = e.step.health.join(" ");
+        g.appendChild(sv("text", { x: e.x + e.w - 4, y: e.y + 12, "text-anchor": "end", "class": "hmark" }, (hv.indexOf("✗") >= 0 ? "✗" : "") + (hv.indexOf("⚑") >= 0 ? "⚑" : "") + (hv.indexOf("●") >= 0 ? "●" : "")));
+      }
+      var tip = [];
+      if (e.step) { var p = plainStep(e.step); tip.push(p.code); tip.push(p.ai ? "Label written by a model (inferred)" : "Label read from the code"); tip.push("line " + e.step.line); }
+      if (e.open) tip.push("Click to open " + e.open.call + "()");
+      if (tip.length) g.appendChild(sv("title", {}, tip.join("\n")));
+      if (e.open) g.addEventListener("click", function () { onOpen(e.open); });
+      svg.appendChild(g);
+    });
+    return svg;
   }
 
   function setTab(t) {
