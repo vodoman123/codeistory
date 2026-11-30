@@ -105,7 +105,12 @@ it. Pick an app at the top:
   is lines of code; colour is untested functions, past fixes, line coverage, or feature (when the AI layer
   has named them). Click a folder name to zoom in; click a file for its functions, tests, changes, callers,
   inferred summaries, and the flows that pass through it. Search dims everything that doesn't match.
-- **Flows:** every entry point of the app, by kind. Each one opens as a plain-English flowchart: it starts
+- **Flows:** every entry point of the app, by kind: routes, screens, CLI commands (a `switch` on the command),
+  MCP tools, jobs. **Simplified** is the chart a model drew with `/codeistory:index-ai`: the few steps and
+  decisions that matter, plumbing left out and listed underneath. codeistory checks every box against the
+  code (each cites real lines, decisions are real ifs, ends are real returns or throws, and no decision or exit
+  of the entry is dropped without being listed), and the chart is redrawn when any function on the flow
+  changes. **Every step** is the flowchart from the code itself: it starts
   with what the entry does, decisions are yes/no diamonds ("Item doesn't exist?"), "No" carries on down and
   "Yes" branches right, so guard clauses read as side exits ending in red stops ("Stop: item not found
   (404)") and the main path ends in green. Calls that leave the code are tagged (database, http, queue,

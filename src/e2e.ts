@@ -187,6 +187,19 @@ function resolveCall(ctx: Ctx, path: string, call: string, locals: Set<string> =
   if (parts.length > 1 && BUILTINS.has(root) && !bindings.some((b) => b.name === root)) return null; // console.log, JSON.parse
 
   const binding = bindings.find((b) => b.name === root);
+  // `crud.create_user()` after `from app import crud` / `import * as crud from "./crud"`: look inside that module
+  // first, never at a same-named function in this file (a route called create_user calling crud.create_user).
+  if (binding && parts.length === 2) {
+    const specs = binding.imported === "*" || binding.imported === "default" ? [binding.spec] : [`${binding.spec}.${binding.imported}`, `${binding.spec}/${binding.imported}`];
+    for (const spec of specs) {
+      const key = ctx.links.importKeyOf(path, spec);
+      const mod = key ? [...ctx.links.paths()].find((p) => moduleKey(p) === key) : undefined;
+      if (!mod) continue;
+      const ids = ctx.links.idsOf(mod).filter((id) => id.endsWith(`::${prop}`));
+      if (ids.length === 1) return fnTarget(ctx, call, ids[0], mod);
+      if (!ids.length) break;
+    }
+  }
   if (binding && !isRelative(binding.spec)) {
     const kind = boundaryOf(binding.spec);
     // a workspace package (resolves in the repo) or an external one
@@ -206,7 +219,7 @@ function resolveCall(ctx: Ctx, path: string, call: string, locals: Set<string> =
   }
   // obj.method(): only when obj is something we know, an import of a repo module or a class
   if (binding) {
-    const hits = ctx.links.resolve(path, prop);
+    const hits = ctx.links.resolve(path, prop).filter((h) => h.path !== path || parts.length === 1);
     if (hits.length === 1) return fnTarget(ctx, call, hits[0].id, hits[0].path);
     // `supabase.from()` where supabase comes from a module that wraps a database client
     const key = [...ctx.links.paths()].find((p) => moduleKey(p) === ctx.links.importKeyOf(path, binding.spec));
@@ -337,6 +350,11 @@ export interface FlowStart {
 
 export async function e2eFlow(repo: string, db: DB, start: FlowStart, maxDepth = 3, budget = 40): Promise<E2E | null> {
   await initParsers();
+  return e2eFlowSync(repo, db, start, maxDepth, budget);
+}
+
+/** e2eFlow once the parsers are loaded (initParsers): for checks that run inside synchronous code. */
+export function e2eFlowSync(repo: string, db: DB, start: FlowStart, maxDepth = 3, budget = 40): E2E | null {
   const { links, facts, apps } = loadLinks(repo, db);
   const ctx: Ctx = {
     repo, db, links, facts, apps, app: start.app, maxDepth, budget, seen: new Set(), files: new Map(),

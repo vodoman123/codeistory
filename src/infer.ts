@@ -16,9 +16,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DB } from "./store.ts";
 import { UserError } from "./store.ts";
+import { chartFacts, checkChart, parseChart, pendingCharts } from "./chart.ts";
 import * as gitlog from "./gitlog.ts";
 
-export type Kind = "summary" | "branch" | "step" | "finding" | "feature" | "module" | "why" | "doc" | "ticket";
+export type Kind = "summary" | "branch" | "step" | "chart" | "finding" | "feature" | "module" | "why" | "doc" | "ticket";
 
 /** Instructions per kind, versioned: changing the words makes a new version, so old inferences don't pass as new. */
 export const PROMPTS: Record<Kind, { version: string; instructions: string }> = {
@@ -34,6 +35,23 @@ export const PROMPTS: Record<Kind, { version: string; instructions: string }> = 
     instructions:
       "For each decision listed, write a short plain-language label for the condition (under 8 words), e.g. " +
       "`!verifySignature(req)` → \"signature is invalid\". Describe the condition, not the action. Cite the decision's line.",
+  },
+  chart: {
+    version: "chart-1",
+    instructions:
+      "Draw the flowchart a person would draw to explain what this entry point does, in plain English, from the " +
+      "outline (numbered lines; ▾ marks a function it calls, with fn=<id>). Keep what changes the outcome: the " +
+      "main steps, the decisions that matter to a user or the data, and every way it can fail or refuse. Leave " +
+      "out plumbing: output formats (JSON vs text), progress messages, opening and closing connections, imports, " +
+      "logging. Merge consecutive steps into one box when they're one idea, citing the range they cover. Go into " +
+      "a called function only where its steps are the story; otherwise one box with fn=<id> lets a reader open " +
+      "it. Aim for 4-12 boxes, at most 24, each under 90 characters.\n" +
+      "Write the result as JSON text: {\"summary\": \"what it does, in one sentence\", \"steps\": [node, …], \"hidden\": [{\"what\": \"JSON output\", \"at\": \"path:line\"}]}, " +
+      "where node = {\"k\": \"step\"|\"decision\"|\"loop\"|\"end\", \"text\", \"at\": \"path:line\" or \"path:start-end\", " +
+      "decision: \"yes\": [...], \"no\": [...] (the question in text ends with ?); loop: \"body\": [...]; end: \"bad\": true for an error " +
+      "or refusal; optional \"fn\": \"<id>\" to open a called function}. A decision cites its if/switch line, an end " +
+      "its return/throw line. Every decision and exit in the entry's own code must be drawn or listed in hidden. " +
+      "No citations list is needed: the \"at\" fields are checked.",
   },
   step: {
     version: "step-1",
@@ -110,7 +128,7 @@ const squash = (s: string) => s.replace(/\s+/g, "");
 interface Target {
   hash: string;
   name: string;
-  scope: "function" | "file" | "folder" | "commit" | "doc" | "ticket";
+  scope: "function" | "file" | "folder" | "commit" | "doc" | "ticket" | "chart";
   ticketText?: string;
   docPath?: string;
   docLines?: [number, number];
@@ -130,6 +148,11 @@ function folderFiles(db: DB, dir: string): { files: string[]; hash: string } {
 }
 
 function targetOf(db: DB, kind: Kind, target: string, repo?: string): Target | null {
+  if (kind === "chart") {
+    if (!repo) return null;
+    const f = chartFacts(repo, db, target);
+    return f ? { hash: f.hash, name: target, scope: "chart" } : null;
+  }
   if (kind === "ticket") {
     // target "<ticket key>@<base sha>": the branch's change against its base, checked against one ticket
     const m = /^(.+)@([0-9a-f]{7,40})$/.exec(target);
@@ -190,6 +213,21 @@ export function record(db: DB, repo: string, input: RecordInput): { ok: true; id
   const errors: string[] = [];
   const kind = input.kind;
   if (!PROMPTS[kind]) return { ok: false, errors: [`unknown kind '${kind}'`] };
+  if (kind === "chart") {
+    // A drawn flowchart: its "at" fields are the citations, checked against the flow (chart.ts).
+    const f = chartFacts(repo, db, input.target);
+    if (!f) return { ok: false, errors: [`no entry point '${input.target}' (targets look like entry:<app>:<label>; see cis entries)`] };
+    const chart = parseChart(input.text);
+    if (!chart) return { ok: false, errors: ["text must be the chart as JSON: {\"steps\": [...], \"hidden\": [...]}"] };
+    const errs = checkChart(chart, f);
+    if (errs.length) return { ok: false, errors: errs };
+    const version = input.promptVersion ?? PROMPTS.chart.version;
+    db.prepare("DELETE FROM inferences WHERE kind = 'chart' AND target = ? AND content_hash = ? AND prompt_version = ?").run(input.target, f.hash, version);
+    const res = db
+      .prepare("INSERT INTO inferences (kind, target, content_hash, prompt_version, model, text, citations, confidence, created_at) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run("chart", input.target, f.hash, version, input.model ?? "unknown", JSON.stringify(chart), "[]", input.confidence ?? null, Math.floor(Date.now() / 1000));
+    return { ok: true, id: Number(res.lastInsertRowid) };
+  }
   const lineStr = kind === "branch" || kind === "step" ? /@(\d+)$/.exec(input.target)?.[1] : undefined;
   const t = targetOf(db, kind, input.target, repo);
   if (!t) return { ok: false, errors: [`no ${kind === "feature" ? "source file" : kind === "module" ? "folder with source files" : "function"} '${input.target}' in the index (re-run \`cis index\`?)`] };
@@ -324,6 +362,11 @@ export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; 
   if (kind === "finding") throw new UserError("findings come from a review (`/codeistory:review`), not from pending work");
   if (kind === "feature" || kind === "module") return pendingFiles(db, repo, kind, opts);
   if (kind === "why") return pendingWhy(db, repo, opts.limit ?? 20);
+  if (kind === "chart") {
+    const r = pendingCharts(repo, db, { app: opts.app, limit: opts.limit ?? 10 }, (t) => !!current(db, "chart", t, repo));
+    const est = { targets: r.items.length + r.remaining, tokensApprox: r.items.reduce((s, i) => s + Math.ceil(i.outline.length / 3.5) + 900, 0) };
+    return { instructions: PROMPTS.chart.instructions, promptVersion: PROMPTS.chart.version, items: r.items as any, remaining: r.remaining, estimate: est };
+  }
   if (kind === "doc") return pendingDocs(db, repo, opts.limit ?? 20);
   const limit = opts.limit ?? 20;
   let rows = db

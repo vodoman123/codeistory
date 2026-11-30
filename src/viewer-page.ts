@@ -216,7 +216,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
   var D = JSON.parse(document.getElementById("data").textContent);
   var $ = function (id) { return document.getElementById(id); };
   var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  var state = { app: 0, root: "", color: "untested", sel: null, q: "", flow: 0, t: -1, fview: "chart", code: true, stack: [], stackFor: "" };
+  var state = { app: 0, root: "", color: "untested", sel: null, q: "", flow: 0, t: -1, fview: "auto", code: true, stack: [], stackFor: "" };
 
   $("repo").textContent = D.repo;
   $("meta").textContent = "@" + D.head + " · indexed " + D.indexed + (D.coverage ? "" : " · no coverage report") + (D.changeMap ? "" : " · no change map");
@@ -472,7 +472,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
       if (f.entry.kind !== lastKind) { nav.appendChild(el("div", "k", f.entry.kind + "s")); lastKind = f.entry.kind; }
       var e = el("div", "entry" + (i === state.flow ? " sel" : ""), f.entry.label);
       e.appendChild(el("small", null, rel(f.entry.path) + ":" + f.entry.line));
-      e.onclick = function () { state.flow = i; drawEntries(); drawFlow(); };
+      e.onclick = function () { state.flow = i; state.fview = "auto"; drawEntries(); drawFlow(); };
       nav.appendChild(e);
     });
   }
@@ -583,11 +583,16 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     ["▾ call: click to open", "⇢ leaves the code", "→ another package", "?: unresolved", "↺ repeat", "✗ untested", "● changed", "⚑ fixed before"].forEach(function (k) { key.appendChild(el("span", null, k)); });
     head.appendChild(key);
     var bar = el("div", "chartbar"), tabs = el("div", "tabs");
-    ["chart", "outline"].forEach(function (v) {
-      var b = el("button", null, v === "chart" ? "Flowchart" : "Outline"); b.setAttribute("aria-selected", state.fview === v);
+    if (state.fview === "simple" && !f.chart) state.fview = "chart";
+    if (state.fview === "auto") state.fview = f.chart ? "simple" : "chart";
+    (f.chart ? ["simple", "chart", "outline"] : ["chart", "outline"]).forEach(function (v) {
+      var b = el("button", null, v === "simple" ? "Simplified" : v === "chart" ? "Every step" : "Outline"); b.setAttribute("aria-selected", state.fview === v);
       b.onclick = function () { state.fview = v; drawFlow(); }; tabs.appendChild(b);
     });
     bar.appendChild(tabs);
+    if (state.fview === "simple") {
+      bar.appendChild(el("span", "meta", "Drawn by " + (f.chart.model || "a model") + " from the code (inferred). Every box cites its lines, checked by codeistory; hover for them. Click a ▸ box to open that function."));
+    }
     if (state.fview === "chart") {
       var lab = el("label", "codet"), cb = el("input"); cb.type = "checkbox"; cb.checked = state.code;
       cb.onchange = function () { state.code = cb.checked; drawFlow(); };
@@ -597,6 +602,40 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     head.appendChild(bar);
     wrap.appendChild(head);
     if (state.fview === "outline") { key.style.display = ""; wrap.appendChild(stepList(f.root.steps, 0)); return; }
+    if (state.fview === "simple") {
+      key.style.display = "none";
+      var sbox = el("div", "chartwrap");
+      var flowOf = function (fid) {
+        var hit = null;
+        (function walk(x) {
+          if (!x || hit) return;
+          if (x.fid === fid) { hit = x; return; }
+          (function steps(ss) { (ss || []).forEach(function (s) { (s.targets || []).forEach(function (t) { if (t.flow) walk(t.flow); }); [s.then, s["else"], s.body, s["finally"], s["catch"] && s["catch"].body].forEach(function (b) { if (b) steps(b); }); (s.cases || []).forEach(function (c) { steps(c.body); }); }); })(x.steps);
+        })(f.root);
+        return hit;
+      };
+      var toSteps = function (nodes) {
+        return (nodes || []).map(function (n) {
+          var base = { chart: true, label: n.text, at: n.at, line: Number((n.at.match(/:(\d+)/) || [])[1]) };
+          var fl = n.fn ? flowOf(n.fn) : null;
+          if (fl) base.targets = [{ call: fl.name, kind: "fn", state: "expanded", flow: fl }];
+          if (n.k === "decision") { base.k = "if"; base.cond = ""; base.then = toSteps(n.yes); if (n.no && n.no.length) base["else"] = toSteps(n.no); return base; }
+          if (n.k === "loop") { base.k = "loop"; base.head = ""; base.body = toSteps(n.body); return base; }
+          if (n.k === "end") { base.k = n.bad ? "throw" : "return"; base.value = ""; return base; }
+          base.k = "do"; base.calls = []; base.lines = []; return base;
+        });
+      };
+      var simple = { name: f.root.name, path: f.root.path, start: f.root.start, summary: f.chart.summary || f.root.summary, steps: toSteps(f.chart.steps) };
+      sbox.appendChild(drawChart(simple, { code: true, title: f.entry.label }, function (t) {
+        state.fview = "chart"; state.stack = [{ name: t.call + "()", flow: t.flow }]; state.stackFor = state.app + ":" + state.flow; drawFlow(); $("flow").scrollTop = 0;
+      }));
+      wrap.appendChild(sbox);
+      if (f.chart.hidden && f.chart.hidden.length) {
+        var hid = el("div", "notes", "Left out as plumbing: " + f.chart.hidden.map(function (h) { return h.what + " (" + h.at.replace(/^.*\//, "") + ")"; }).join(" · "));
+        wrap.appendChild(hid);
+      }
+      return;
+    }
     key.style.display = "none";
     if (state.stackFor !== state.app + ":" + state.flow) { state.stack = []; state.stackFor = state.app + ":" + state.flow; }
     var crumbs = el("div", "crumbs");
@@ -648,6 +687,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     return cap(words(x));
   }
   function plainStep(s) {
+    if (s.chart) return { text: cap(s.label) + (s.k === "if" && !/\?$/.test(s.label) ? "?" : ""), code: String(s.at).replace(/^.*\//, ""), ai: true };
     var code = "", text = "", m;
     if (s.k === "if") { code = "if " + s.cond; text = plainExpr(s.cond) + "?"; }
     else if (s.k === "switch") { code = "switch " + s.subject; text = "Which " + words(s.subject) + "?"; }

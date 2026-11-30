@@ -174,9 +174,9 @@ export async function serveMcp(repo: string): Promise<void> {
       title: "AI work to do",
       description:
         "Targets that still need an inference for their current code: 'summary' (what a function does), 'branch' (plain-language labels for its decisions), 'step' (plain-English labels for its other steps, for flowcharts), 'feature' (which product feature a file belongs to), 'module' (what a folder is for). Each item has numbered code or context to cite, and the response has a cost estimate. Write results with record_inference.",
-      inputSchema: { kind: z.enum(["summary", "branch", "step", "feature", "module", "why", "doc"]), app: z.string().optional(), limit: z.number().int().optional() },
+      inputSchema: { kind: z.enum(["summary", "branch", "step", "chart", "feature", "module", "why", "doc"]), app: z.string().optional(), limit: z.number().int().optional() },
     },
-    guard(async (a: { kind: "summary" | "branch" | "step" | "feature" | "module" | "why" | "doc"; app?: string; limit?: number }) => {
+    guard(async (a: { kind: "summary" | "branch" | "step" | "chart" | "feature" | "module" | "why" | "doc"; app?: string; limit?: number }) => {
       await initParsers();
       const d = db();
       const decisions = (fid: string, kind?: string) => {
@@ -193,17 +193,18 @@ export async function serveMcp(repo: string): Promise<void> {
     {
       title: "Store an inference",
       description:
-        "Store what you inferred, with line citations. codeistory checks each citation (the file and lines exist, inside the target, and any quote appears there) and rejects the record if one fails. Targets: a function id for 'summary' and 'finding'; '<function id>@<decision line>' for 'branch'; a file path for 'feature'; a folder path for 'module'.",
+        "Store what you inferred, with line citations. codeistory checks each citation (the file and lines exist, inside the target, and any quote appears there) and rejects the record if one fails. Targets: a function id for 'summary' and 'finding'; '<function id>@<decision line>' for 'branch'; 'entry:<app>:<label>' for 'chart' (text is the chart's JSON); a file path for 'feature'; a folder path for 'module'.",
       inputSchema: {
-        kind: z.enum(["summary", "branch", "step", "feature", "module", "why", "doc", "ticket", "finding"]),
+        kind: z.enum(["summary", "branch", "step", "chart", "feature", "module", "why", "doc", "ticket", "finding"]),
         target: z.string(),
         text: z.string(),
-        citations: z.array(z.object({ path: z.string(), start: z.number().int(), end: z.number().int(), quote: z.string().optional() })).min(1),
+        citations: z.array(z.object({ path: z.string(), start: z.number().int(), end: z.number().int(), quote: z.string().optional() })).default([]).describe("required for every kind except 'chart', whose boxes cite their own lines"),
         model: z.string().optional().describe("the model that wrote it, e.g. claude-opus-5-5"),
         confidence: z.number().min(0).max(1).optional(),
       },
     },
     guard(async (a: any) => {
+      await initParsers(); // a chart is checked against the flow, which needs the parsers
       const r = record(db(), repo, { ...a, promptVersion: PROMPTS[a.kind as "summary"].version });
       return r.ok ? text(`stored (#${r.id})`) : { ...text(`rejected:\n- ${r.errors.join("\n- ")}`), isError: true };
     }),

@@ -252,7 +252,7 @@ export async function main(argv: string[]): Promise<number> {
       }
       if (rest[0] === "pending") {
         await initParsers();
-        const kind = (values.kind ?? "summary") as "summary" | "branch" | "step" | "feature" | "module" | "why" | "doc";
+        const kind = (values.kind ?? "summary") as "summary" | "branch" | "step" | "chart" | "feature" | "module" | "why" | "doc";
         const decisions = (fid: string, kind?: string) => {
           const r = db.prepare("SELECT path, name, start, end FROM functions WHERE id = ?").get(fid) as any;
           const f = r ? flowOf(r.path, readFileSync(join(repo, r.path), "utf8"), r.name, r.start, r.end) : null;
@@ -262,6 +262,7 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       }
       if (rest[0] === "record") {
+        await initParsers(); // a chart is checked against the flow, which needs the parsers
         const src = !rest[1] || rest[1] === "-" ? readFileSync(0, "utf8") : readFileSync(resolve(rest[1]), "utf8");
         const items = [JSON.parse(src)].flat();
         let stored = 0;

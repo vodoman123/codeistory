@@ -7,6 +7,7 @@
  * nothing fetched: the file works offline and shows exactly what `cis map` and `cis flow` show.
  */
 
+import { chartKey, parseChart } from "./chart.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { e2eFlow, type E2E, type Expanded, type FlowStart, type Target } from "./e2e.ts";
@@ -180,7 +181,9 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
       if (!f) continue;
       annotate(f);
       const { overlay, ...rest } = f;
-      flows.push({ ...rest, health: overlay?.stats ?? null });
+      // a model-drawn chart for this entry (inference kind "chart"), when one exists for the code as it is now
+      const drawn = current(db, "chart", chartKey(e.app, e.label), repo);
+      flows.push({ ...rest, health: overlay?.stats ?? null, chart: drawn ? { ...parseChart(drawn.text), model: drawn.model } : null });
       flowCount++;
     }
     data.push({

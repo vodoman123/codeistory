@@ -43,7 +43,26 @@ Then, with whatever budget is left:
 3. Record each one separately: `kind: "branch"`, `target: "<item target>@<line>"`, the label as `text`, and a
    citation of that decision's line.
 
-## Flowchart steps
+## Flowcharts (do these first)
+
+Each entry point (a route, a command, a tool) gets a flowchart a person would draw to explain it, not a copy of
+its syntax:
+
+1. Call `pending_inferences` with `kind: "chart"`. Each item has an `outline`: the entry's flow end to end, with
+   line numbers, and `fn=<id>` on the functions it calls.
+2. Decide what matters: the main steps, the decisions that change what happens to a user or the data, and every
+   way it can fail or refuse. Leave out plumbing (JSON vs text output, progress messages, opening and closing
+   connections, imports, logging) and list it in `hidden` with its line. Merge steps that are one idea into one
+   box citing their range. Aim for 4-12 boxes.
+3. Record it with `record_inference`, `kind: "chart"`, the item's `target`, and the chart as JSON in `text`:
+   `{"summary": "…", "steps": [...], "hidden": [{"what": "…", "at": "path:line"}]}`. Nodes are
+   `{"k": "step"|"decision"|"loop"|"end", "text", "at": "path:line" or "path:start-end"}`, decisions with `yes`/`no`
+   lists, loops with `body`, ends with `"bad": true` for errors and refusals, and `"fn"` to let a reader open a
+   called function. codeistory rejects a chart whose boxes cite lines that aren't on the flow, whose decisions
+   aren't real ifs, whose ends aren't real returns or throws, or that drops a decision or exit of the entry
+   without listing it in `hidden`. Fix what it names and record again.
+
+## Flowchart steps (optional, for "Every step")
 
 So `cis view` can draw each flow as a plain-English flowchart, label the other steps too:
 
