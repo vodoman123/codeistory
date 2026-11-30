@@ -197,6 +197,17 @@ review", `cis show` names them, and `cis map` counts them. `/codeistory:check-do
 verdict must quote both the doc and the code, which codeistory verifies, and `cis docs` shows the verdicts (✗
 contradicts, ✓ consistent) next to the flags, marked inferred.
 
+### Edge cases
+
+`cis edges [path]` finds state a function sets and undoes on some paths but not on others (#42): a
+`setLoading(true)` with no `setLoading(false)` when the awaited call fails, a lock released on the happy path
+but not on the early return, a listener or interval never removed, a transaction never committed or rolled
+back. It walks every path of each function's flow; `finally` and `catch` count. A value the function never
+undoes is a toggle by design, not a leak, and only fields named like temporary state (loading, busy, pending,
+cancelling…) count, so state machines aren't flagged. Each result is a candidate with its path; a test
+decides. More checks are planned in the Stage 4 milestone: failure paths that skip a step, check-then-act
+races, endpoints missing a guard their siblings have, risky inputs, and a model's what-if pass.
+
 ### Where execution starts
 
 `cis entries` lists each app's entry points and the function each one starts at:
