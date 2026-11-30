@@ -469,7 +469,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     var lastKind = null;
     a.flows.forEach(function (f, i) {
       if (q && f.entry.label.toLowerCase().indexOf(q) < 0 && f.root.name.toLowerCase().indexOf(q) < 0) return;
-      if (f.entry.kind !== lastKind) { nav.appendChild(el("div", "k", f.entry.kind + "s")); lastKind = f.entry.kind; }
+      if (f.entry.kind !== lastKind) { nav.appendChild(el("div", "k", ({ cli: "commands", api: "library functions", route: "routes", screen: "screens", tool: "tools", job: "jobs", handler: "handlers" })[f.entry.kind] || f.entry.kind + "s")); lastKind = f.entry.kind; }
       var e = el("div", "entry" + (i === state.flow ? " sel" : ""), f.entry.label);
       e.appendChild(el("small", null, rel(f.entry.path) + ":" + f.entry.line));
       e.onclick = function () { state.flow = i; state.fview = "auto"; drawEntries(); drawFlow(); };
@@ -567,9 +567,10 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     var f = a.flows[state.flow];
     if (!f) { wrap.appendChild(el("div", "empty", "Pick an entry point.")); return; }
     var head = el("div", "fhead");
-    head.appendChild(el("div", "t", f.entry.label + "  →  " + (f.root.name === f.entry.label ? "inline handler" : f.root.name + "()")));
-    head.appendChild(el("div", "w", fnHealth(f.root)));
-    if (f.root.summary) head.appendChild(el("div", "sum inferred", f.root.summary));
+    head.appendChild(el("div", "t", f.entry.label));
+    var said = (f.chart && f.chart.summary) || f.root.summary;
+    if (said) head.appendChild(el("div", "sum inferred", said));
+    head.appendChild(el("div", "w", (f.root.fid ? "handled by " + f.root.name + "() · " : "") + fnHealth(f.root)));
     var notes = [f.shown + " calls expanded (depth " + f.depth + ")"];
     if (f.collapsed) notes.push(f.collapsed + " past the depth");
     if (f.boundaries.length) notes.push("leaves the code: " + f.boundaries.join(", "));
@@ -578,7 +579,8 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     if (h) notes.push(!h.coverage ? "no coverage report" : (h.untestedBranches + " untested branches, " + h.untestedLines + " untested lines"));
     if (h && h.changed) notes.push(h.changed + " changed on this branch");
     if (h && h.fixed) notes.push(h.fixed + " last touched by a fix");
-    head.appendChild(el("div", "notes", notes.join(" · ")));
+    var notesEl = el("div", "notes", notes.join(" · "));
+    head.appendChild(notesEl);
     var key = el("div", "key");
     ["▾ call: click to open", "⇢ leaves the code", "→ another package", "?: unresolved", "↺ repeat", "✗ untested", "● changed", "⚑ fixed before"].forEach(function (k) { key.appendChild(el("span", null, k)); });
     head.appendChild(key);
@@ -591,7 +593,9 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     });
     bar.appendChild(tabs);
     if (state.fview === "simple") {
-      bar.appendChild(el("span", "meta", "Drawn by " + (f.chart.model || "a model") + " from the code (inferred). Every box cites its lines, checked by codeistory; hover for them. Click a ▸ box to open that function."));
+      notesEl.style.display = "none"; // depth, unresolved calls, coverage: for "Every step", not for the story
+      var drawn = el("span", "meta", "Drawn by a model, checked against the code"); drawn.title = (f.chart.model || "a model") + " · every box cites its lines; hover a box to see them";
+      bar.appendChild(drawn);
     }
     if (state.fview === "chart") {
       var lab = el("label", "codet"), cb = el("input"); cb.type = "checkbox"; cb.checked = state.code;
@@ -626,7 +630,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
         });
       };
       var simple = { name: f.root.name, path: f.root.path, start: f.root.start, summary: f.chart.summary || f.root.summary, steps: toSteps(f.chart.steps) };
-      sbox.appendChild(drawChart(simple, { code: true, title: f.entry.label }, function (t) {
+      sbox.appendChild(drawChart(simple, { code: true, title: f.entry.label, startText: f.entry.label }, function (t) {
         state.fview = "chart"; state.stack = [{ name: t.call + "()", flow: t.flow }]; state.stackFor = state.app + ":" + state.flow; drawFlow(); $("flow").scrollTop = 0;
       }));
       wrap.appendChild(sbox);
@@ -639,7 +643,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     key.style.display = "none";
     if (state.stackFor !== state.app + ":" + state.flow) { state.stack = []; state.stackFor = state.app + ":" + state.flow; }
     var crumbs = el("div", "crumbs");
-    var levels = [{ name: f.root.name === f.entry.label ? "inline handler" : f.root.name + "()", flow: f.root }].concat(state.stack);
+    var levels = [{ name: f.root.fid ? f.root.name + "()" : f.entry.label, flow: f.root }].concat(state.stack);
     levels.forEach(function (lv, i) {
       if (i) crumbs.appendChild(el("span", null, "›"));
       var a2 = el(i === levels.length - 1 ? "b" : "a", null, lv.name);
@@ -833,7 +837,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
   }
 
   function drawChart(f, ctx, onOpen) {
-    var start = { t: "start", x: 0, y: 0, w: BOX_W, h: 0, lines: wrapText(f.summary ? f.summary : "Start: " + (ctx.title || f.name), 34).slice(0, 3) };
+    var start = { t: "start", x: 0, y: 0, w: BOX_W, h: 0, lines: wrapText(ctx.startText || (f.summary ? f.summary : "Start: " + (ctx.title || f.name)), 34).slice(0, 3) };
     start.h = start.lines.length * LINE + 18;
     var body = seq(f.steps, ctx);
     var X = Math.max(start.w / 2, body.cx), els = [shift(start, X - start.w / 2, 0)];

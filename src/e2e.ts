@@ -439,7 +439,9 @@ export function renderE2E(e: E2E): string {
   const head =
     e.entry.kind === "function"
       ? `${e.root.name}()`
-      : `${e.entry.label} → ${e.root.name === e.entry.label ? "inline handler" : `${e.root.name}()`}`;
+      : e.root.fid
+        ? `${e.entry.label} → ${e.root.name}()`
+        : e.entry.label; // handled right where it's registered: the entry is the whole story
   const lines = [`${head}   ${health(e.root)}`];
   if (e.root.summary) lines.push(`“${e.root.summary}” (inferred)`);
   if (e.overlay) {

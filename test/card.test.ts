@@ -20,9 +20,13 @@ function write(repo: string, rel: string, text: string) {
   writeFileSync(join(repo, rel), text);
 }
 
+// Each commit a minute after the last: whether a doc is older than its code mustn't depend on how fast the test runs.
+let clock = 1_700_000_000;
 function commit(repo: string, msg: string) {
   git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", msg);
+  clock += 60;
+  const when = `${clock} +0000`;
+  execFileSync("git", ["-C", repo, "commit", "-q", "-m", msg], { stdio: "pipe", env: { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } });
 }
 
 /** main: pay() tested and documented, refund() with a past fix. */
@@ -66,7 +70,8 @@ test("a branch with uncommitted work: added, changed, lost tests, gaps opened", 
   assert.equal(by.refund.pastFixes, 1, "from the change map");
   assert.deepEqual(
     c.fixBeforeReview.map((f) => `${f.name}: ${f.problem}`),
-    ["retry: no tests", "retry: no doc", "pay: no tests", "pay: lost tests: src/pay.test.ts"],
+    // refund's doc comment predates the fix that changed its body: commits are a minute apart, so it always shows
+    ["retry: no tests", "retry: no doc", "pay: no tests", "pay: lost tests: src/pay.test.ts", "refund: doc may be stale: its doc comment"],
   );
 
   // docs/LANES.md v0: hotspot 1 (refund: 1 past fix) + untested 2 (retry, pay and refund: public, no tests)
@@ -84,7 +89,7 @@ test("a branch with uncommitted work: added, changed, lost tests, gaps opened", 
   assert.match(text, /Lane  3 untested functions · hotspot \(1 past fix\)/);
   assert.match(text, /Why   pay in cents  \(commit\)/, "the branch's reason, from its commit");
   assert.match(text, /1  src\/pay\.ts\s+pay\(\)\s+no tests · lost tests/);
-  assert.match(text, /… 1 more \(--all\)/, "at most three items per list");
+  assert.match(text, /… 2 more \(--all\)/, "at most three items per list");
   assert.ok(text.split("\n").length <= 16, "about ten lines");
   assert.match(renderCard(c, true), /\+  src\/retry\.ts\s+retry\(\)\s+new · no tests/, "--all lists every change");
 

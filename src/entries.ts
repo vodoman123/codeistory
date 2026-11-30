@@ -100,9 +100,20 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
   const pathOfKey = new Map<string, string>();
   for (const p of facts.keys()) pathOfKey.set(moduleKey(p), p);
   for (const a of apps) {
+    // A bin that dispatches to commands is just the doorway: each command is its own entry already, named the way
+    // you'd type it ("cis card"), after the program's shortest name.
+    const commands = out.filter((e) => e.app === a.name && e.kind === "cli" && e.label.startsWith("command "));
+    if (commands.length) {
+      const bin = [...a.bins].filter((b) => b.module && pathOfKey.get(b.module)).sort((x, y) => x.name.length - y.name.length)[0];
+      if (bin) for (const e of commands) e.label = `${bin.name} ${e.label.slice("command ".length)}`;
+      continue;
+    }
+    const seen = new Set<string>();
     for (const b of a.bins) {
       const path = b.module ? pathOfKey.get(b.module) : undefined;
       if (!path) continue;
+      if (seen.has(`${path}#${b.func ?? ""}`)) continue; // two names for the same program (cis, codeistory)
+      seen.add(`${path}#${b.func ?? ""}`);
       const lines = Math.max(1, ...(facts.get(path)?.functions ?? []).map((f) => f.end));
       out.push({
         app: a.name,

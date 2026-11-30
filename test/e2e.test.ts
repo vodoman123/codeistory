@@ -76,7 +76,7 @@ test("an entry's flow expands calls, collapses past the depth, and marks what it
   const text = renderE2E(e);
   db.close();
 
-  assert.match(text, /^POST \/checkout → inline handler/);
+  assert.match(text, /^POST \/checkout   /, "an inline handler is just the entry: no '→ inline handler'");
   assert.match(text, /if !req\.body\s+→ return res\.status\(400\)\.end\(\)/);
   assert.match(text, /▾ checkout\(\)/, "the handler's call is expanded");
   assert.match(text, /▾ validate\(\)/, "depth 2: checkout's own calls expand too");
