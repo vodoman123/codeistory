@@ -36,16 +36,29 @@ type Stored = Omit<FileFacts, "path" | "isTest">;
 
 /** Parse results by blob, in memory and in the database, so a file version is parsed once. */
 export class FactsCache {
+  /**
+   * Recent file versions, newest last. Bounded (#15): a long replay used to hold every version it had parsed,
+   * growing past 480 MB on hono; older versions are read back from the database on the rare later use.
+   */
   private mem = new Map<string, Stored>();
+  static LIMIT = Number(process.env.CIS_FACTS_CACHE ?? 3000);
   parsed = 0;
   private get: ReturnType<DB["prepare"]>;
+  private has: ReturnType<DB["prepare"]>;
   private put: ReturnType<DB["prepare"]>;
+
+  private remember(key: string, stored: Stored) {
+    this.mem.delete(key);
+    this.mem.set(key, stored);
+    if (this.mem.size > FactsCache.LIMIT) this.mem.delete(this.mem.keys().next().value!);
+  }
 
   private repo: string;
 
   constructor(repo: string, db: DB) {
     this.repo = repo;
     this.get = db.prepare("SELECT facts FROM blob_facts WHERE key = ?");
+    this.has = db.prepare("SELECT 1 FROM blob_facts WHERE key = ?");
     this.put = db.prepare("INSERT OR REPLACE INTO blob_facts VALUES (?, ?)");
   }
 
@@ -57,18 +70,19 @@ export class FactsCache {
     for (const [path, blob] of items) {
       const key = this.key(path, blob);
       if (this.mem.has(key) || missing.has(key)) continue;
-      const row = this.get.get(key) as { facts: string } | undefined;
-      if (row) this.mem.set(key, JSON.parse(row.facts));
-      else missing.set(key, path);
+      if (!this.has.get(key)) missing.set(key, path); // in the database already: read it when it's used
     }
     if (!missing.size) return;
     const t0 = Date.now();
     say?.(`parsing ${missing.size} file versions`);
-    const blobs = [...new Set([...missing.keys()].map((k) => k.slice(k.indexOf(":") + 1)))];
-    const contents = gitlog.readBlobs(this.repo, blobs);
     const every = Math.max(500, Math.ceil(missing.size / 10));
     let n = 0;
-    for (const [key, path] of missing) {
+    // Read and parse in chunks, so only a chunk's file contents are held at once (#15).
+    const entries = [...missing];
+    for (let c = 0; c < entries.length; c += 400) {
+      const chunk = entries.slice(c, c + 400);
+      const contents = gitlog.readBlobs(this.repo, [...new Set(chunk.map(([k]) => k.slice(k.indexOf(":") + 1)))]);
+      for (const [key, path] of chunk) {
       if (++n % every === 0) say?.(`  ${n}/${missing.size} parsed (${Math.round((Date.now() - t0) / 1000)}s)`);
       const data = contents.get(key.slice(key.indexOf(":") + 1));
       let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [], reexports: [], entries: [], bindings: [] };
@@ -77,8 +91,9 @@ export class FactsCache {
         if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports, reexports: ff.reexports, entries: ff.entries, defaultExport: ff.defaultExport, bindings: ff.bindings };
         this.parsed++;
       }
-      this.mem.set(key, stored);
+      this.remember(key, stored);
       this.put.run(key, JSON.stringify(stored));
+      }
     }
   }
 
@@ -89,7 +104,7 @@ export class FactsCache {
     if (this.mem.has(key)) return blob;
     const row = this.get.get(key) as { facts: string } | undefined;
     if (row) {
-      this.mem.set(key, JSON.parse(row.facts));
+      this.remember(key, JSON.parse(row.facts));
       return blob;
     }
     let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [], reexports: [], entries: [], bindings: [] };
@@ -98,14 +113,20 @@ export class FactsCache {
       if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports, reexports: ff.reexports, entries: ff.entries, defaultExport: ff.defaultExport, bindings: ff.bindings };
       this.parsed++;
     }
-    this.mem.set(key, stored);
+    this.remember(key, stored);
     this.put.run(key, JSON.stringify(stored));
     return blob;
   }
 
   facts(path: string, blob: string): FileFacts {
-    const stored = this.mem.get(this.key(path, blob));
-    if (!stored) throw new Error(`facts for ${path}@${blob} were not loaded`);
+    const key = this.key(path, blob);
+    let stored = this.mem.get(key);
+    if (!stored) {
+      const row = this.get.get(key) as { facts: string } | undefined; // evicted, or never read: it's in the database
+      if (!row) throw new Error(`facts for ${path}@${blob} were not loaded`);
+      stored = JSON.parse(row.facts) as Stored;
+      this.remember(key, stored);
+    }
     return { ...stored, path, isTest: isTestPath(path) };
   }
 }
