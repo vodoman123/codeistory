@@ -40,7 +40,7 @@ header { display: flex; align-items: center; gap: 14px; padding: 10px 16px; bord
 .back { display: inline-block; margin: 0 0 10px; color: var(--accent); cursor: pointer; font-size: 13px; }
 .entry.journey { font-family: system-ui, sans-serif; font-weight: 600; }
 svg.chart .rmarks { font-size: 10.5px; font-weight: 600; }
-svg.chart .rm-bad { fill: var(--bad); } svg.chart .rm-good { fill: var(--good); }
+svg.chart .rm-bad { fill: var(--bad); } svg.chart .rm-good { fill: var(--good); } svg.chart .rm-warn { fill: var(--warn); }
 .fhead .ready { font-size: 12.5px; margin-top: 6px; color: var(--ink); }
 svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important; stroke-width: 3.5 !important; }
 header h1 { font-size: 15px; margin: 0; font-weight: 600; }
@@ -603,8 +603,16 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     var marks = [];
     var silent = r.failures.filter(function (x) { var p = at(x.at); return !x.observed && !x.expected && !x.local && hit(p[0], p[1], p[1]); }).length;
     if (silent) marks.push({ t: "⚠ " + silent + " unreported", c: "bad" });
-    var untested = r.fns.filter(function (fn) { return !fn.tested && hit(fn.path, fn.start, fn.end); }).length;
-    if (untested) marks.push({ t: "✗ untested", c: "bad" });
+    if (r.cov) {
+      // a coverage report: the box's own lines, run or not
+      var coverable = 0, run = 0;
+      rs.forEach(function (q) { var c = r.cov[q[0]]; if (!c) return; for (var l = q[1]; l <= q[2]; l++) if (c[l] !== undefined) { coverable++; if (c[l] > 0) run++; } });
+      if (coverable && !run) marks.push({ t: "✗ never run by tests", c: "bad" });
+      else if (coverable && run < coverable) marks.push({ t: "◐ partly run", c: "warn" });
+    } else {
+      var untested = r.fns.filter(function (fn) { return !fn.tested && hit(fn.path, fn.start, fn.end); }).length;
+      if (untested) marks.push({ t: "✗ untested", c: "bad" });
+    }
     var kinds = {};
     r.spots.forEach(function (sp) { if (hit(sp.path, sp.start, sp.end)) sp.kinds.forEach(function (k) { kinds[k] = 1; }); });
     if (kinds.metric) marks.push({ t: "▲ metric", c: "good" });
@@ -618,7 +626,11 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     var silent = unexpected.filter(function (x) { return !x.observed; }).length;
     var parts = [r.failures.length + " ways to fail: " + (silent ? silent + " reported by nothing" : "all reported") + ", " + (r.failures.length - unexpected.length) + " expected (4xx)"];
     parts.push(r.success === "metric" || r.success === "event" ? "success emits " + (r.success === "event" ? "an event" : "a metric") : r.success === "log" ? "success is only logged: no metric to alert on" : "success emits nothing");
-    parts.push("tests reach " + r.tested.withTests + " of " + r.tested.functions + " functions");
+    if (r.cov) {
+      var all = 0, ran = 0;
+      Object.keys(r.cov).forEach(function (p) { Object.keys(r.cov[p]).forEach(function (l) { all++; if (r.cov[p][l] > 0) ran++; }); });
+      parts.push("tests run " + Math.round((100 * ran) / Math.max(all, 1)) + "% of its lines (coverage report)");
+    } else parts.push("tests reach " + r.tested.withTests + " of " + r.tested.functions + " functions");
     return parts.join(" · ");
   }
   function flowIndexOf(step) {

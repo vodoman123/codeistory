@@ -187,6 +187,7 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
     const first = all.filter(keep);
     const entries = [...first, ...all.filter((e) => !keep(e)).slice(0, Math.max(0, (opts.flowsPerApp ?? 60) - first.length))];
     const handlers = (handlersCache ??= globalHandlers(repo, db));
+    const covRows = db.prepare("SELECT line, hits FROM line_cov WHERE path = ? AND line BETWEEN ? AND ?");
     const flows = [];
     for (const e of entries) {
       const f = await e2eFlow(repo, db, e as FlowStart, opts.depth ?? 3, 120);
@@ -198,12 +199,19 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
       const drawn = current(db, "chart", key, repo);
       // production readiness (Stage 5): failures and where they're reported, signals, tested functions
       const rd = readinessOfFlow(db, f, e.kind, handlers);
+      // With a coverage report: which lines on the flow tests ran, per file ("12": hits). Marks a chart box
+      // "never run by tests" precisely, instead of from test links.
+      const cov: Record<string, Record<number, number>> = {};
+      for (const fn of rd.fns) {
+        for (const row of covRows.all(fn.path, fn.start, fn.end) as { line: number; hits: number }[]) (cov[fn.path] ??= {})[row.line] = row.hits;
+      }
       const readiness = {
         failures: rd.failures.map((x) => ({ at: x.at, what: x.what.slice(0, 80), observed: x.observed, expected: x.expected, swallowedAt: x.swallowedAt, local: x.handledLocally })),
         success: rd.successSignal,
         tested: rd.tested,
         spots: rd.spots,
         fns: rd.fns,
+        cov: Object.keys(cov).length ? cov : null,
       };
       flows.push({ ...rest, key, readiness, health: overlay?.stats ?? null, chart: drawn ? { ...parseChart(drawn.text), model: drawn.model } : null });
       flowCount++;
