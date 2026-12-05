@@ -1,0 +1,118 @@
+/** Production readiness (Stage 5): signals in code, and whether each failure emits one someone could alert on. */
+
+import "../src/quiet.ts";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+
+const { build } = await import("../src/indexer.ts");
+const { connect } = await import("../src/store.ts");
+const views = await import("../src/views.ts");
+const { signalOf, globalHandlers, readinessOf } = await import("../src/readiness.ts");
+
+test("signals: logs by level, captured errors, metrics, events, traces; a local log() helper isn't one", () => {
+  assert.deepEqual(signalOf("ctx.logger.error"), { kind: "log", level: "error", call: "ctx.logger.error" });
+  assert.equal(signalOf("console.warn")?.level, "warn");
+  assert.equal(signalOf("logging.exception")?.level, "error");
+  assert.equal(signalOf("Sentry.captureException")?.kind, "error");
+  assert.equal(signalOf("statsd.increment")?.kind, "metric");
+  assert.equal(signalOf("signupCounter.add")?.kind, "metric");
+  assert.equal(signalOf("posthog.capture")?.kind, "event");
+  assert.equal(signalOf("tracer.startActiveSpan")?.kind, "trace");
+  assert.equal(signalOf("process.stderr.write")?.level, "error");
+  assert.equal(signalOf("log"), null);
+  assert.equal(signalOf("items.add"), null, "a Set's add isn't a metric");
+});
+
+test("each failure is followed to where it's handled: a global handler, a log before it, a swallowing catch, a local fallback", async () => {
+  const r = mkdtempSync(join(tmpdir(), "cis-ready-"));
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  const w = (rel: string, t: string) => {
+    mkdirSync(dirname(join(r, rel)), { recursive: true });
+    writeFileSync(join(r, rel), t);
+  };
+  w("package.json", JSON.stringify({ name: "shop", dependencies: { express: "4" } }));
+  w(
+    "src/server.ts",
+    [
+      "import { pay, refund, lookup } from './pay';",
+      "app.post('/pay', (req, res) => {",
+      "  res.json(pay(req.body));",
+      "});",
+      "app.post('/refund', (req, res) => {",
+      "  res.json(refund(req.body));",
+      "});",
+      "app.get('/lookup', (req, res) => {",
+      "  res.json(lookup(req.query.id));",
+      "});",
+      "app.use((err, req, res, next) => {",
+      "  logger.error(err);",
+      "  res.status(500).end();",
+      "});",
+      "",
+    ].join("\n"),
+  );
+  w(
+    "src/pay.ts",
+    [
+      "export function pay(order) {",
+      "  if (!order.card) {",
+      "    logger.error('no card');",
+      "    throw new Error('no card');",
+      "  }",
+      "  if (!order.total) throw new Error('empty order');",
+      "  metrics.increment('payments');",
+      "  return charge(order);",
+      "}",
+      "export function refund(order) {",
+      "  try {",
+      "    return reverse(order);",
+      "  } catch (e) {",
+      "    return null;",
+      "  }",
+      "}",
+      "function reverse(order) {",
+      "  if (!order.id) throw new Error('no payment to reverse');",
+      "  return order.id;",
+      "}",
+      "export function lookup(id) {",
+      "  if (!id) throw new HttpError(404, 'NOT_FOUND');",
+      "  return parse(id);",
+      "}",
+      "function parse(id) {",
+      "  try {",
+      "    if (id.length > 9) throw new Error('too long');",
+      "    return Number(id);",
+      "  } catch {",
+      "    return 0;",
+      "  }",
+      "}",
+      "function charge(o) { return o; }",
+      "",
+    ].join("\n"),
+  );
+  await build(r);
+  const db = connect(r);
+  const handlers = globalHandlers(r, db);
+  assert.deepEqual(handlers.map((h) => [h.kind, h.path, h.line]), [["express", "src/server.ts", 11]]);
+  const of = (label: string) => readinessOf(r, db, views.entryRows(db).find((e: any) => e.label === label) as any, handlers)!;
+
+  const pay = of("POST /pay");
+  const by = (rd: any, line: number) => rd.failures.find((f: any) => f.at === `src/pay.ts:${line}`);
+  assert.equal(by(pay, 4).observed, "logged or reported just before");
+  assert.match(by(pay, 6).observed, /global express error handler at src\/server\.ts:11/);
+  assert.equal(pay.successSignal, "metric", "payments are counted");
+
+  const refund = of("POST /refund");
+  assert.equal(by(refund, 18).observed, null);
+  assert.equal(by(refund, 18).swallowedAt, "src/pay.ts:14", "refund()'s catch hides reverse()'s failure: nothing would know");
+  assert.equal(refund.successSignal, null);
+
+  const lookup = of("GET /lookup");
+  assert.equal(by(lookup, 22).expected, true, "a 404 is expected");
+  assert.equal(by(lookup, 27).handledLocally, true, "thrown and caught in parse(): a fallback, not a hidden failure");
+  db.close();
+});

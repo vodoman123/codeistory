@@ -130,6 +130,19 @@ it. Pick an app at the top:
 It follows the system's light or dark mode. Generating it for trpc (51 apps, 758 files, 396 flows) takes
 about 13 seconds.
 
+### Production readiness
+
+`cis readiness [app]` asks of each entry point, critical path first: does every failure emit a signal someone
+could alert on, does success emit a metric, and is the code on its path tested? It finds what code emits (logs
+by level, captured errors from Sentry and similar, metrics from StatsD, Prometheus, Datadog and OpenTelemetry,
+product events from PostHog and similar, and traces), then follows every throw and 4xx/5xx return on the
+flow to where it's handled: a log just before it, a catch up the call chain that logs (or one that swallows it),
+or the framework's global error handler (tRPC `onError`, Express error middleware, Hono, FastAPI, Flask, a
+CLI's top level) or Sentry for what's unhandled. It reports failures handled without any signal, expected 4xx
+failures separately, handlers that log at error level only for some failures, and critical-path steps that
+emit no metric or event, so nothing could tell you they stopped working. Alert rules (in code and in your
+monitoring tools) are planned in the Stage 5 milestone.
+
 ### Share what models wrote
 
 Summaries, labels, charts and journeys cost model tokens, so they're kept and reused until the code they describe

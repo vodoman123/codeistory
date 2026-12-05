@@ -43,6 +43,8 @@ Commands:
   docs --backtest                  were doc comments that later got fixed flagged before the fix?
   ai export | ai import [file]      share what models wrote (summaries, charts…) through codeistory-ai.jsonl:
                                    export what's valid now; import checks each one against this code
+  readiness [app]                  production readiness per entry: failures that nothing logs or reports,
+                                   expected (4xx) failures, success metrics, tested functions on the path
   search <words>                   find code by what it says and what it means: names, code words, error
                                    messages, docs, and what models wrote (summaries, chart boxes)
   edges [path]                     edge cases: state left set on some path; check-then-act races
@@ -337,6 +339,26 @@ export async function main(argv: string[]): Promise<number> {
         if (!r) throw new UserError(`no ${file} to import`);
         print(`Imported ${r.imported}; ${r.known} already here; ${r.stale} for code that has changed${r.rejected ? `; ${r.rejected} rejected by the checks` : ""}.`);
       } else throw new UserError("cis ai export | cis ai import [file]");
+      return 0;
+    }
+    case "readiness": {
+      const { globalHandlers, readinessOf, renderReadiness } = await import("./readiness.ts");
+      const { current } = await import("./infer.ts");
+      await initParsers();
+      const db = connect(repo);
+      const handlers = globalHandlers(repo, db);
+      const rows = views.entryRows(db, rest[0] ?? values.app) as any[];
+      // the app's critical path first, then routes and procedures, then the rest
+      const onPath = new Set<string>();
+      for (const a of new Set(rows.map((r) => r.app))) {
+        const j = current(db, "journey", `app:${a}`, repo);
+        for (const s of j ? JSON.parse(j.text).steps : []) onPath.add(`${a}\t${s.entry}`);
+      }
+      const rank = (r: any) => (onPath.has(`${r.app}\t${r.label}`) ? 0 : r.kind === "route" || r.kind === "procedure" ? 1 : r.kind === "api" ? 3 : 2);
+      rows.sort((a, b) => rank(a) - rank(b));
+      const rs = rows.map((e) => readinessOf(repo, db, e, handlers)).filter((r): r is NonNullable<typeof r> => !!r);
+      if (values.json) printJson({ handlers, entries: rs });
+      else print(renderReadiness(rs, handlers, limit ?? 25));
       return 0;
     }
     case "search": {
