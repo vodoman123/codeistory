@@ -118,3 +118,10 @@ the commit touched. These appear as the reason in `cis why` and history, marked 
 Say how many summaries and labels you stored, how many were rejected and why, and how many are still pending.
 Suggest `cis flow "<entry>"` or the `flow` tool to see them. Don't claim anything was stored that the tool
 didn't confirm.
+
+## Share it
+
+When you're done, run `cis ai export` (Bash). It writes what's valid for the code as it is now to
+`codeistory-ai.jsonl` at the repo root. Suggest the user commits it: teammates and CI then get these results
+from `cis index`, each one checked against their code, instead of paying for them again.
+

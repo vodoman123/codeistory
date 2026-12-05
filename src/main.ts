@@ -41,6 +41,8 @@ Commands:
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
   docs --backtest                  were doc comments that later got fixed flagged before the fix?
+  ai export | ai import [file]      share what models wrote (summaries, charts…) through codeistory-ai.jsonl:
+                                   export what's valid now; import checks each one against this code
   search <words>                   find code by what it says and what it means: names, code words, error
                                    messages, docs, and what models wrote (summaries, chart boxes)
   edges [path]                     edge cases: state left set on some path; check-then-act races
@@ -320,6 +322,21 @@ export async function main(argv: string[]): Promise<number> {
       const t = trend(connect(repo), { every: values.every === "month" ? "month" : "week", since: values.since, prefix: rest[0] });
       if (values.json) printJson(t);
       else print(renderTrend(t, { prefix: rest[0], limit: limit ?? 25 }));
+      return 0;
+    }
+    case "ai": {
+      const { exportAI, importAI, SHARED_FILE } = await import("./share.ts");
+      await initParsers();
+      const db = connect(repo);
+      const file = rest[1] ? resolve(rest[1]) : join(repo, SHARED_FILE);
+      if (rest[0] === "export") {
+        const r = exportAI(repo, db, file);
+        print(`Wrote ${r.written} result${r.written === 1 ? "" : "s"} to ${r.file}${r.skipped ? ` (${r.skipped} left out: made for code that has changed)` : ""}. Commit it to share them.`);
+      } else if (rest[0] === "import") {
+        const r = importAI(repo, db, file);
+        if (!r) throw new UserError(`no ${file} to import`);
+        print(`Imported ${r.imported}; ${r.known} already here; ${r.stale} for code that has changed${r.rejected ? `; ${r.rejected} rejected by the checks` : ""}.`);
+      } else throw new UserError("cis ai export | cis ai import [file]");
       return 0;
     }
     case "search": {

@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DB } from "./store.ts";
 import { UserError } from "./store.ts";
-import { chartFacts, chartKey, checkChart, checkJourney, journeyFacts, parseChart, pendingCharts, type Journey } from "./chart.ts";
+import { chartDeps, chartFacts, chartHashNow, chartKey, checkChart, checkJourney, currentChart, journeyFacts, parseChart, pendingCharts, type Journey } from "./chart.ts";
 import * as gitlog from "./gitlog.ts";
 
 export type Kind = "summary" | "branch" | "step" | "chart" | "journey" | "finding" | "feature" | "module" | "why" | "doc" | "ticket";
@@ -136,6 +136,8 @@ export interface RecordInput {
   model?: string;
   promptVersion?: string;
   confidence?: number; // findings only, 0..1
+  /** Shared results (cis ai import): only accept it if the code still hashes the same as when it was made. */
+  expectHash?: string;
 }
 
 const squash = (s: string) => s.replace(/\s+/g, "");
@@ -163,7 +165,7 @@ function folderFiles(db: DB, dir: string): { files: string[]; hash: string } {
   return { files: rows.map((r) => r.path), hash: createHash("sha1").update(rows.map((r) => `${r.path}:${r.blob}`).join("\n")).digest("hex").slice(0, 16) };
 }
 
-function targetOf(db: DB, kind: Kind, target: string, repo?: string): Target | null {
+export function targetOf(db: DB, kind: Kind, target: string, repo?: string): Target | null {
   if (kind === "journey") {
     const f = journeyFacts(db, target);
     return f ? { hash: f.hash, name: target, scope: "chart" } : null;
@@ -250,6 +252,7 @@ function recordInner(db: DB, repo: string, input: RecordInput): { ok: true; id: 
     if (!j) return { ok: false, errors: ['text must be the journey as JSON: {"summary": "...", "steps": [{"text", "entry"}]}'] };
     const errs = checkJourney(j, f);
     if (errs.length) return { ok: false, errors: errs };
+    if (input.expectHash && input.expectHash !== f.hash) return { ok: false, errors: ["stale: the app's entry points have changed since it was made"] };
     const version = input.promptVersion ?? PROMPTS.journey.version;
     db.prepare("DELETE FROM inferences WHERE kind = 'journey' AND target = ? AND content_hash = ? AND prompt_version = ?").run(input.target, f.hash, version);
     const res = db
@@ -265,16 +268,22 @@ function recordInner(db: DB, repo: string, input: RecordInput): { ok: true; id: 
     if (!chart) return { ok: false, errors: ["text must be the chart as JSON: {\"steps\": [...], \"hidden\": [...]}"] };
     const errs = checkChart(chart, f);
     if (errs.length) return { ok: false, errors: errs };
+    // Stored under the code it draws, not the whole flow: a change past a closed box doesn't make it stale.
+    const deps = chartDeps(chart, f);
+    const hash = chartHashNow(repo, db, input.target, deps);
+    if (!hash) return { ok: false, errors: ["a function this chart draws isn't in the index (re-run `cis index`?)"] };
+    if (input.expectHash && input.expectHash !== hash) return { ok: false, errors: ["stale: the code it draws has changed since it was made"] };
     const version = input.promptVersion ?? PROMPTS.chart.version;
-    db.prepare("DELETE FROM inferences WHERE kind = 'chart' AND target = ? AND content_hash = ? AND prompt_version = ?").run(input.target, f.hash, version);
+    db.prepare("DELETE FROM inferences WHERE kind = 'chart' AND target = ? AND content_hash = ? AND prompt_version = ?").run(input.target, hash, version);
     const res = db
       .prepare("INSERT INTO inferences (kind, target, content_hash, prompt_version, model, text, citations, confidence, created_at) VALUES (?,?,?,?,?,?,?,?,?)")
-      .run("chart", input.target, f.hash, version, input.model ?? "unknown", JSON.stringify(chart), "[]", input.confidence ?? null, Math.floor(Date.now() / 1000));
+      .run("chart", input.target, hash, version, input.model ?? "unknown", JSON.stringify(chart), JSON.stringify(deps), input.confidence ?? null, Math.floor(Date.now() / 1000));
     return { ok: true, id: Number(res.lastInsertRowid) };
   }
   const lineStr = kind === "branch" || kind === "step" ? /@(\d+)$/.exec(input.target)?.[1] : undefined;
   const t = targetOf(db, kind, input.target, repo);
   if (!t) return { ok: false, errors: [`no ${kind === "feature" ? "source file" : kind === "module" ? "folder with source files" : "function"} '${input.target}' in the index (re-run \`cis index\`?)`] };
+  if (input.expectHash && input.expectHash !== t.hash) return { ok: false, errors: ["stale: the code it describes has changed since it was made"] };
   if ((kind === "branch" || kind === "step") && !lineStr) errors.push(`a ${kind} label's target is '<function id>@<line>'`);
   if (!input.text.trim()) errors.push("text is empty");
   if (!input.citations?.length) errors.push("at least one citation is required");
@@ -346,10 +355,15 @@ function recordInner(db: DB, repo: string, input: RecordInput): { ok: true; id: 
 
 /** The current inference of a kind for a target: only if it was made for the code as it is now. */
 export function current(db: DB, kind: Kind, target: string, repo?: string): { text: string; model: string; citations: Citation[] } | null {
+  if (kind === "chart") {
+    if (!repo) return null;
+    const c = currentChart(repo, db, target, PROMPTS.chart.version);
+    return c ? { ...c, citations: [] } : null;
+  }
   const t = targetOf(db, kind, target, repo);
   if (!t) return null;
-  // A chart drawn under older rules (a looser prompt version) doesn't count: it may hide branches the rules now require.
-  const row = (kind === "chart" || kind === "journey"
+  // A journey from older rules (a looser prompt version) doesn't count; charts are checked the same way above.
+  const row = (kind === "journey"
     ? db.prepare("SELECT text, model, citations FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? AND prompt_version = ? ORDER BY created_at DESC, id DESC LIMIT 1").get(kind, target, t.hash, PROMPTS[kind].version)
     : db.prepare("SELECT text, model, citations FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? ORDER BY created_at DESC, id DESC LIMIT 1").get(kind, target, t.hash)) as
     | { text: string; model: string; citations: string }

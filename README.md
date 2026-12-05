@@ -130,6 +130,18 @@ it. Pick an app at the top:
 It follows the system's light or dark mode. Generating it for trpc (51 apps, 758 files, 396 flows) takes
 about 13 seconds.
 
+### Share what models wrote
+
+Summaries, labels, charts and journeys cost model tokens, so they're kept and reused until the code they describe
+changes. A chart depends only on the code it draws (the entry's own code and the functions it opens), not on
+everything past a closed box, and its line references follow that code when lines are added above it.
+
+`cis ai export` writes every result that's valid now to `codeistory-ai.jsonl` at the repo root: sorted, one per
+line, small (5 Documenso charts and a journey are 10 KB). Commit it. `cis index` imports it (or run
+`cis ai import`), and nothing in it is trusted: each line goes through the same checks as a fresh result, against
+the code in that checkout, and is dropped unless that code still hashes the same as the code it was made for. A
+team pays for each result once per change, not once per person or CI run.
+
 ### Drill down, and search
 
 When a model has drawn them (`/codeistory:index-ai`), the page opens on the app's **critical path**: the main

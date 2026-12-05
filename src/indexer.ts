@@ -33,6 +33,7 @@ export interface IndexStats {
   coverageReports: string[];
   seconds: number;
   history: ReplayStats | null; // null when no change map was built or updated
+  shared?: { imported: number; known: number; stale: number; rejected: number }; // codeistory-ai.jsonl
 }
 
 const blobHash = (data: Buffer) =>
@@ -349,6 +350,13 @@ export async function build(
   db.exec("BEGIN");
   saveStaleDocs(db, stale);
   db.exec("COMMIT");
+  // ---- what teammates' models already wrote (codeistory-ai.jsonl), checked against this code before it's kept
+  const { importAI } = await import("./share.ts");
+  const shared = importAI(repo, db);
+  if (shared) {
+    stats.shared = shared;
+    say?.(`shared AI results: ${shared.imported} imported, ${shared.known} already here, ${shared.stale} for code that has changed${shared.rejected ? `, ${shared.rejected} rejected` : ""}`);
+  }
   // ---- search (src/search.ts): last, so it covers entries, functions and what models wrote
   buildSearch(repo, db);
   db.prepare("INSERT OR REPLACE INTO meta VALUES ('search_stale', '0')").run();

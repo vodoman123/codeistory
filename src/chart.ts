@@ -330,3 +330,112 @@ export function checkJourney(j: Journey, f: NonNullable<ReturnType<typeof journe
   });
   return errors;
 }
+
+// ---- what a chart depends on (so it stays valid as long as the code it draws does)
+
+/** A function (or the entry's own block) a chart draws: the root, and every function it cites a line in. */
+export interface ChartDep {
+  fid?: string;
+  path: string;
+  start: number;
+  end: number;
+  root?: boolean;
+}
+
+/** The entry's own code, plus the functions a chart goes into. Closed boxes (an `fn` cited only at its call) aren't. */
+export function chartDeps(chart: Chart, f: Facts): ChartDep[] {
+  const cited: [string, number, number][] = [];
+  const walk = (nodes: ChartNode[] | undefined) => {
+    for (const n of nodes ?? []) {
+      const m = AT.exec(n.at ?? "");
+      if (m) cited.push([m[1], Number(m[2]), Number(m[3] ?? m[2])]);
+      for (const k of ["yes", "no", "body", "detail"] as const) walk(n[k]);
+    }
+  };
+  walk(chart.steps);
+  return f.fns
+    .map((fn, i) => ({ fn, i, r: f.ranges.find((r) => r.path === fn.path && r.start === fn.start) }))
+    .filter(({ fn, i }) => i === 0 || cited.some(([p, a, b]) => p === fn.path && a >= fn.start && b <= fn.end))
+    .map(({ fn, i, r }) => ({ ...(r?.fid ? { fid: r.fid } : {}), path: fn.path, start: fn.start, end: fn.end, ...(i === 0 ? { root: true } : {}) }));
+}
+
+/** The deps as they are now: a function by its id (it may have moved), the root by the entry's current span. */
+function resolveDeps(repo: string, db: DB, target: string, deps: ChartDep[]): { dep: ChartDep; now: ChartDep; content: string }[] | null {
+  const out: { dep: ChartDep; now: ChartDep; content: string }[] = [];
+  for (const d of deps) {
+    if (d.fid) {
+      const r = db.prepare("SELECT path, start, end, body_hash FROM functions WHERE id = ?").get(d.fid) as { path: string; start: number; end: number; body_hash: string } | undefined;
+      if (!r) return null; // gone or renamed: the chart is stale
+      out.push({ dep: d, now: { fid: d.fid, path: r.path, start: r.start, end: r.end, root: d.root }, content: r.body_hash });
+    } else {
+      const s = startOf(db, target);
+      if (!s?.span) return null;
+      let text = "";
+      try {
+        text = readFileSync(join(repo, s.path), "utf8").split("\n").slice(s.span[0] - 1, s.span[1]).join("\n");
+      } catch {
+        return null;
+      }
+      out.push({ dep: d, now: { path: s.path, start: s.span[0], end: s.span[1], root: true }, content: text });
+    }
+  }
+  return out;
+}
+
+export function depsHash(contents: string[]): string {
+  const h = createHash("sha1");
+  for (const c of contents) h.update(c).update("\0");
+  return h.digest("hex").slice(0, 16);
+}
+
+/** The hash a chart is stored under, for deps as they are right now; null if one of them is gone. */
+export function chartHashNow(repo: string, db: DB, target: string, deps: ChartDep[]): string | null {
+  const r = resolveDeps(repo, db, target, deps);
+  return r ? depsHash(r.map((x) => x.content)) : null;
+}
+
+/**
+ * The newest stored chart for an entry that's still valid: every function it draws has the same code as when it
+ * was drawn. Its line references move with those functions (code added above them doesn't invalidate it).
+ */
+export function currentChart(repo: string, db: DB, target: string, version: string): { text: string; model: string } | null {
+  const rows = db
+    .prepare("SELECT text, model, citations, content_hash FROM inferences WHERE kind = 'chart' AND target = ? AND prompt_version = ? ORDER BY created_at DESC, id DESC LIMIT 5")
+    .all(target, version) as { text: string; model: string; citations: string; content_hash: string }[];
+  for (const row of rows) {
+    let deps: ChartDep[] = [];
+    try {
+      deps = JSON.parse(row.citations);
+    } catch {}
+    if (!deps.length) {
+      // drawn before charts recorded what they draw: fall back to the whole flow's hash, as it was stored then
+      const f = chartFacts(repo, db, target);
+      if (f && f.hash === row.content_hash) return { text: row.text, model: row.model };
+      continue;
+    }
+    const now = resolveDeps(repo, db, target, deps);
+    if (!now || depsHash(now.map((x) => x.content)) !== row.content_hash) continue;
+    const chart = parseChart(row.text);
+    if (!chart) continue;
+    const shift = (at: string) => {
+      const m = AT.exec(at ?? "");
+      if (!m) return at;
+      const a = Number(m[2]);
+      const b = Number(m[3] ?? m[2]);
+      const d = now.find((x) => x.dep.path === m[1] && a >= x.dep.start && b <= x.dep.end);
+      if (!d) return at;
+      const delta = d.now.start - d.dep.start;
+      return `${d.now.path}:${a + delta}${m[3] ? `-${b + delta}` : ""}`;
+    };
+    const walk = (nodes: ChartNode[] | undefined) => {
+      for (const n of nodes ?? []) {
+        n.at = shift(n.at);
+        for (const k of ["yes", "no", "body", "detail"] as const) walk(n[k]);
+      }
+    };
+    walk(chart.steps);
+    for (const h of chart.hidden ?? []) h.at = shift(h.at);
+    return { text: JSON.stringify(chart), model: row.model };
+  }
+  return null;
+}
