@@ -143,6 +143,17 @@ failures separately, handlers that log at error level only for some failures, an
 emit no metric or event, so nothing could tell you they stopped working. Alert rules (in code and in your
 monitoring tools) are planned in the Stage 5 milestone.
 
+### Alerts
+
+`cis alerts` finds alert rules kept as code: Prometheus and Alertmanager rules (and PrometheusRule resources),
+Grafana alert provisioning, Terraform for Datadog monitors, Sentry issue and metric alerts, Grafana rule groups,
+New Relic NRQL conditions and CloudWatch alarms and log metric filters, Datadog monitors as JSON, and AWS CDK
+alarms. Each rule is reduced to what it watches (metric names, log text, errors in general) and matched to the
+code that emits it, across naming styles (`payments.failed` in StatsD is `payments_failed_total` in
+Prometheus). It reports rules nothing in the code feeds (left behind by a rename) and metrics no rule watches.
+Rules usually live in an infrastructure repo: `--rules <path>` reads one alongside this code. `cis readiness`
+then says whether reported errors would page anyone.
+
 ### Share what models wrote
 
 Summaries, labels, charts and journeys cost model tokens, so they're kept and reused until the code they describe

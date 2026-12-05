@@ -43,6 +43,8 @@ Commands:
   docs --backtest                  were doc comments that later got fixed flagged before the fix?
   ai export | ai import [file]      share what models wrote (summaries, charts…) through codeistory-ai.jsonl:
                                    export what's valid now; import checks each one against this code
+  alerts [--rules <path>]          alert rules kept as code (Prometheus, Grafana, Datadog, Sentry, New Relic,
+                                   CloudWatch; --rules reads another repo) and the code that feeds each one
   readiness [app]                  production readiness per entry: failures that nothing logs or reports,
                                    expected (4xx) failures, success metrics, tested functions on the path
   search <words>                   find code by what it says and what it means: names, code words, error
@@ -86,6 +88,7 @@ export async function main(argv: string[]): Promise<number> {
       C: { type: "string", short: "C" },
       json: { type: "boolean", default: false },
       backtest: { type: "boolean", default: false },
+      rules: { type: "string", multiple: true },
       coverage: { type: "string", multiple: true },
       limit: { type: "string" },
       all: { type: "boolean", default: false },
@@ -341,6 +344,16 @@ export async function main(argv: string[]): Promise<number> {
       } else throw new UserError("cis ai export | cis ai import [file]");
       return 0;
     }
+    case "alerts": {
+      const { findRules, emittedNames, matchAlerts, renderAlerts } = await import("./alerts.ts");
+      const db = connect(repo);
+      const rules = findRules(repo, (values.rules ?? []).map((p) => resolve(p)));
+      const paths = (db.prepare("SELECT path FROM files WHERE is_test = 0").all() as { path: string }[]).map((r) => r.path);
+      const m = matchAlerts(rules, emittedNames(repo, paths));
+      if (values.json) printJson(m);
+      else print(renderAlerts(m, { errorsWatched: rules.some((r) => r.errors) }));
+      return 0;
+    }
     case "readiness": {
       const { globalHandlers, readinessOf, renderReadiness } = await import("./readiness.ts");
       const { current } = await import("./infer.ts");
@@ -357,8 +370,12 @@ export async function main(argv: string[]): Promise<number> {
       const rank = (r: any) => (onPath.has(`${r.app}\t${r.label}`) ? 0 : r.kind === "route" || r.kind === "procedure" ? 1 : r.kind === "api" ? 3 : 2);
       rows.sort((a, b) => rank(a) - rank(b));
       const rs = rows.map((e) => readinessOf(repo, db, e, handlers)).filter((r): r is NonNullable<typeof r> => !!r);
-      if (values.json) printJson({ handlers, entries: rs });
-      else print(renderReadiness(rs, handlers, limit ?? 25));
+      const { findRules, emittedNames, matchAlerts } = await import("./alerts.ts");
+      const rules = findRules(repo, (values.rules ?? []).map((p) => resolve(p)));
+      const am = matchAlerts(rules, emittedNames(repo, (db.prepare("SELECT path FROM files WHERE is_test = 0").all() as { path: string }[]).map((r) => r.path)));
+      const alerts = { rules: rules.length, errorsWatched: rules.some((r) => r.errors), watchedMetrics: new Set(am.rules.flatMap((x) => x.feeds.filter((f) => f.kind !== "log").map((f) => f.name))).size, unwatchedMetrics: am.unwatched.length };
+      if (values.json) printJson({ handlers, alerts, entries: rs });
+      else print(renderReadiness(rs, handlers, limit ?? 25, alerts));
       return 0;
     }
     case "search": {

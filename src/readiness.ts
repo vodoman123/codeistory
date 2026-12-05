@@ -322,8 +322,14 @@ export function readinessOfFlow(db: DB, flow: E2E, entryKind: string, handlers: 
   };
 }
 
-export function renderReadiness(rs: Readiness[], handlers: GlobalHandler[], limit = 25): string {
+export function renderReadiness(rs: Readiness[], handlers: GlobalHandler[], limit = 25, alerts?: { rules: number; errorsWatched: boolean; watchedMetrics: number; unwatchedMetrics: number }): string {
   const out: string[] = [];
+  if (alerts)
+    out.push(
+      alerts.rules
+        ? `Alerts in code: ${alerts.rules} rule${alerts.rules === 1 ? "" : "s"}; ${alerts.errorsWatched ? "reported errors page someone" : "nothing alerts on reported errors"}; ${alerts.watchedMetrics} metric${alerts.watchedMetrics === 1 ? "" : "s"} watched, ${alerts.unwatchedMetrics} not (cis alerts).`
+        : "Alerts in code: none found (cis alerts --rules <infra repo>; alerts kept in monitoring tools come with #55). A logged failure pages no one unless an alert watches it.",
+    );
   const h = handlers.filter((x) => x.signals.some(errorLevel));
   out.push(
     h.length
