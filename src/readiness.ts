@@ -15,6 +15,7 @@
  * unalerted, but worth seeing.
  */
 
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { e2eFlowSync, type E2E, type Expanded, type FlowStart } from "./e2e.ts";
@@ -244,6 +245,10 @@ export function failuresOf(flow: E2E, handlers: GlobalHandler[], entryKind: stri
 export interface Readiness {
   entry: { app: string; kind: string; label: string; path: string; line: number };
   failures: Failure[];
+  /** Where signals fire on the flow, by line range: what the page marks on each chart box. */
+  spots: { path: string; start: number; end: number; kinds: string[] }[];
+  /** Functions on the flow, and whether a test reaches them. */
+  fns: { path: string; start: number; end: number; tested: boolean }[];
   signals: Record<SignalKind, number>; // across the whole flow
   successSignal: "metric" | "event" | "log" | null; // the strongest signal outside catch blocks and failure branches
   tested: { functions: number; withTests: number };
@@ -256,21 +261,33 @@ export function readinessOf(repo: string, db: DB, start: FlowStart, handlers: Gl
   } catch {
     return null;
   }
-  if (!flow) return null;
+  return flow ? readinessOfFlow(db, flow, start.kind, handlers) : null;
+}
+
+/** Readiness for a flow already traced (the page traces each entry once). */
+export function readinessOfFlow(db: DB, flow: E2E, entryKind: string, handlers: GlobalHandler[]): Readiness {
   const counts: Record<SignalKind, number> = { log: 0, error: 0, metric: 0, event: 0, trace: 0 };
   let success: Readiness["successSignal"] = null;
   const rank = { log: 1, event: 2, metric: 3 } as const;
   const fns = new Map<string, boolean>();
+  const fnRanges: Readiness["fns"] = [];
+  const spots: Readiness["spots"] = [];
   const testsOf = db.prepare("SELECT tests FROM functions WHERE id = ?");
   const indirect = db.prepare("SELECT 1 FROM indirect_tests WHERE fid = ? LIMIT 1");
   const visit = (x: Expanded) => {
     if (x.fid && !fns.has(x.fid)) {
       const t = (testsOf.get(x.fid) as { tests: string } | undefined)?.tests ?? "[]";
       fns.set(x.fid, t !== "[]" || !!indirect.get(x.fid));
+      fnRanges.push({ path: x.path, start: x.start, end: x.end, tested: fns.get(x.fid)! });
     }
     const walk = (steps: Step[], failing: boolean) => {
       for (const s of steps) {
-        for (const sig of "calls" in s ? signalsIn(s.calls) : []) {
+        const here = "calls" in s ? signalsIn(s.calls) : [];
+        if (here.length) {
+          const lines = s.k === "do" ? s.lines : [s.line];
+          spots.push({ path: x.path, start: Math.min(...lines), end: Math.max(...lines), kinds: [...new Set(here.map((g) => (g.kind === "log" ? `log:${g.level}` : g.kind)))] });
+        }
+        for (const sig of here) {
           counts[sig.kind]++;
           if (!failing && (sig.kind === "metric" || sig.kind === "event" || (sig.kind === "log" && sig.level !== "error" && sig.level !== "debug"))) {
             const k = sig.kind as keyof typeof rank;
@@ -292,7 +309,9 @@ export function readinessOf(repo: string, db: DB, start: FlowStart, handlers: Gl
   visit(flow.root);
   return {
     entry: flow.entry,
-    failures: failuresOf(flow, handlers, start.kind),
+    failures: failuresOf(flow, handlers, entryKind),
+    spots,
+    fns: fnRanges,
     signals: counts,
     successSignal: success,
     tested: { functions: fns.size, withTests: [...fns.values()].filter(Boolean).length },
@@ -335,4 +354,80 @@ export function renderReadiness(rs: Readiness[], handlers: GlobalHandler[], limi
   }
   out.push("", "failures: throws and 4xx/5xx returns on the flow · silent: unexpected ones no log, report or handler sees · expected: 4xx (not found, forbidden, invalid, limits) · success signal: the strongest signal outside failure paths (metric > event > log) · tested: functions on the flow with tests, direct or through a caller");
   return out.join("\n");
+}
+
+// ---- on the review card (#56): what a change does to readiness
+
+export interface ChangeWarning {
+  id: string; // the function, or the file when no function contains the line
+  name: string;
+  problem: string;
+}
+
+/** Added and removed lines of a change, from `git diff -U0` (head null = the working tree). */
+function diffLines(repo: string, base: string, head: string | null): { added: Map<string, Set<number>>; removed: { path: string; text: string }[]; addedText: Map<string, string[]> } {
+  const out = execFileSync("git", ["-C", repo, "diff", "-U0", "--no-color", base, ...(head ? [head] : [])], { maxBuffer: 1 << 28 }).toString();
+  const added = new Map<string, Set<number>>();
+  const addedText = new Map<string, string[]>();
+  const removed: { path: string; text: string }[] = [];
+  let path = "";
+  let line = 0;
+  for (const l of out.split("\n")) {
+    if (l.startsWith("+++ ")) path = l.slice(4).replace(/^b\//, "");
+    else if (l.startsWith("@@")) line = Number(/\+(\d+)/.exec(l)?.[1] ?? 0);
+    else if (l.startsWith("+") && !l.startsWith("+++")) {
+      if (!added.has(path)) (added.set(path, new Set()), addedText.set(path, []));
+      added.get(path)!.add(line++);
+      addedText.get(path)!.push(l.slice(1));
+    } else if (l.startsWith("-") && !l.startsWith("---")) removed.push({ path, text: l.slice(1) });
+  }
+  return { added, removed, addedText };
+}
+
+/**
+ * Readiness problems a change introduces: a failure it adds that nothing reports (traced through every entry
+ * whose flow reaches it), and a metric or event it removes. Needs the index to match the code under review.
+ */
+export function changeWarnings(repo: string, db: DB, base: string, head: string | null, changedPaths: string[]): ChangeWarning[] {
+  const out: ChangeWarning[] = [];
+  let d: ReturnType<typeof diffLines>;
+  try {
+    d = diffLines(repo, base, head);
+  } catch {
+    return out;
+  }
+  const fnAt = db.prepare("SELECT id, name FROM functions WHERE path = ? AND start <= ? AND end >= ? ORDER BY end - start LIMIT 1");
+  // removed metrics and events: a signal call on a removed line that no added line in that file calls again
+  for (const r of d.removed) {
+    for (const m of r.text.matchAll(/([\w$.]+)\s*\(/g)) {
+      const sig = signalOf(m[1]);
+      if (!sig || (sig.kind !== "metric" && sig.kind !== "event")) continue;
+      if ((d.addedText.get(r.path) ?? []).some((t) => t.includes(m[1] + "("))) continue;
+      out.push({ id: r.path, name: r.path.split("/").at(-1)!, problem: `removes a ${sig.kind}: ${r.text.trim().slice(0, 60)}` });
+    }
+  }
+  // added failures nothing reports: trace the entries whose flows go through the changed files
+  const touched = new Set(changedPaths.filter((p) => d.added.has(p)));
+  if (!touched.size) return out;
+  const handlers = globalHandlers(repo, db);
+  const seen = new Set<string>();
+  for (const e of db.prepare("SELECT * FROM entries").all() as any[]) {
+    const start: FlowStart = { app: e.app, kind: e.kind, label: e.label, path: e.path, line: e.line, targetId: e.target_id, span: e.span_start ? [e.span_start, e.span_end] : null, module: !!e.module };
+    const rd = readinessOf(repo, db, start, handlers);
+    for (const f of rd?.failures ?? []) {
+      if (f.observed || f.expected || f.handledLocally || seen.has(f.at)) continue;
+      const i = f.at.lastIndexOf(":");
+      const path = f.at.slice(0, i);
+      const line = Number(f.at.slice(i + 1));
+      if (!d.added.get(path)?.has(line)) continue;
+      seen.add(f.at);
+      const fn = fnAt.get(path, line, line) as { id: string; name: string } | undefined;
+      out.push({
+        id: fn?.id ?? path,
+        name: fn?.name ?? path,
+        problem: `adds a failure nothing reports: ${f.what.slice(0, 50)} (line ${line}${f.swallowedAt ? `, swallowed at ${f.swallowedAt}` : ""}; via ${e.label})`,
+      });
+    }
+  }
+  return out;
 }

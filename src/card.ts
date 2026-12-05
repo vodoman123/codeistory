@@ -162,6 +162,13 @@ export async function buildCard(repo: string, range: CardRange, opts: { lanes?: 
       card.tickets = ticketsOf(db, gitlog.revParse(repo, range.head) ?? range.head);
     }
     card.why = await cardWhy(repo, db, range, card.tickets);
+    // Readiness (#56): failures this change adds that nothing reports, metrics and events it removes. The trace
+    // reads the code as indexed, so only when the index is of what's being reviewed: the working tree, or HEAD.
+    if (range.head === null || gitlog.revParse(repo, range.head) === gitlog.revParse(repo, "HEAD")) {
+      const { changeWarnings } = await import("./readiness.ts");
+      const paths = [...new Set(card.items.map((i) => i.path))];
+      for (const w of changeWarnings(repo, db, range.base, range.head, paths)) card.fixBeforeReview.push(w);
+    }
     if (range.head === null) {
       const { ticketChecks } = await import("./infer.ts");
       for (const t of card.tickets.filter((x) => x.how !== "key")) {
@@ -418,7 +425,7 @@ export function renderCard(card: Card, all = false): string {
   const seen = new Map<string, Set<string>>();
   for (const x of [...card.items, ...card.closed, ...card.whereToLook, ...card.findings.map((f) => ({ name: f.name, id: f.target }))]) seen.set(x.name, (seen.get(x.name) ?? new Set()).add(x.id));
   const label = (x: { id: string; name: string }) =>
-    seen.get(x.name)!.size > 1 ? `${x.id.split("::")[0]}:${x.name}()` : `${x.name}()`;
+    !x.id.includes("::") ? x.name : (seen.get(x.name)?.size ?? 1) > 1 ? `${x.id.split("::")[0]}:${x.name}()` : `${x.name}()`; // a file-level item has no ::
 
   const title = `${card.head.ref} vs ${card.base.ref} (${short(card.base.sha)})`;
   const lane = `${card.lane.lane.toUpperCase()} LANE`;

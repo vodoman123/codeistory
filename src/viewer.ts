@@ -9,6 +9,7 @@
 
 import { chartKey, parseChart } from "./chart.ts";
 import * as searchMod from "./search.ts";
+import { globalHandlers, readinessOfFlow, type GlobalHandler } from "./readiness.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { e2eFlow, type E2E, type Expanded, type FlowStart, type Target } from "./e2e.ts";
@@ -151,6 +152,7 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
   let fileCount = 0;
   let flowCount = 0;
   const data = [];
+  let handlersCache: GlobalHandler[] | undefined;
   for (const app of apps) {
     const rows = views.fileRows(db, "", app.name);
     const files: ViewFile[] = rows.map((r) => {
@@ -184,6 +186,7 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
     const keep = (e: (typeof all)[number]) => onPath.has(e.label) || charted.has(chartKey(db, e.app, e.label, e.path));
     const first = all.filter(keep);
     const entries = [...first, ...all.filter((e) => !keep(e)).slice(0, Math.max(0, (opts.flowsPerApp ?? 60) - first.length))];
+    const handlers = (handlersCache ??= globalHandlers(repo, db));
     const flows = [];
     for (const e of entries) {
       const f = await e2eFlow(repo, db, e as FlowStart, opts.depth ?? 3, 120);
@@ -193,7 +196,16 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
       // a model-drawn chart for this entry (inference kind "chart"), when one exists for the code as it is now
       const key = chartKey(db, e.app, e.label, e.path);
       const drawn = current(db, "chart", key, repo);
-      flows.push({ ...rest, key, health: overlay?.stats ?? null, chart: drawn ? { ...parseChart(drawn.text), model: drawn.model } : null });
+      // production readiness (Stage 5): failures and where they're reported, signals, tested functions
+      const rd = readinessOfFlow(db, f, e.kind, handlers);
+      const readiness = {
+        failures: rd.failures.map((x) => ({ at: x.at, what: x.what.slice(0, 80), observed: x.observed, expected: x.expected, swallowedAt: x.swallowedAt, local: x.handledLocally })),
+        success: rd.successSignal,
+        tested: rd.tested,
+        spots: rd.spots,
+        fns: rd.fns,
+      };
+      flows.push({ ...rest, key, readiness, health: overlay?.stats ?? null, chart: drawn ? { ...parseChart(drawn.text), model: drawn.model } : null });
       flowCount++;
     }
     data.push({

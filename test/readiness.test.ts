@@ -116,3 +116,31 @@ test("each failure is followed to where it's handled: a global handler, a log be
   assert.equal(by(lookup, 27).handledLocally, true, "thrown and caught in parse(): a fallback, not a hidden failure");
   db.close();
 });
+
+test("the review card warns when a change adds a failure nothing reports, or removes a metric", async () => {
+  const { buildCard, resolveRange, renderCard } = await import("../src/card.ts");
+  const r = mkdtempSync(join(tmpdir(), "cis-ready-card-"));
+  const git = (...a: string[]) => execFileSync("git", ["-C", r, ...a], { stdio: "pipe" });
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "t@example.com");
+  git("config", "user.name", "Tester");
+  const w = (rel: string, t: string) => {
+    mkdirSync(dirname(join(r, rel)), { recursive: true });
+    writeFileSync(join(r, rel), t);
+  };
+  w("package.json", JSON.stringify({ name: "shop", dependencies: { express: "4" } }));
+  w("src/server.ts", "import { pay } from './pay';\napp.post('/pay', (req, res) => {\n  res.json(pay(req.body));\n});\n");
+  const before = "export function pay(order) {\n  metrics.increment('payments');\n  return safeCharge(order);\n}\nfunction safeCharge(order) {\n  try {\n    return charge(order);\n  } catch (e) {\n    return null;\n  }\n}\nfunction charge(order) {\n  return order.total;\n}\n";
+  w("src/pay.ts", before);
+  git("add", "-A");
+  git("commit", "-qm", "pay");
+  git("checkout", "-qb", "change");
+  // the change: charge() can now fail, and safeCharge() swallows it; the payments metric is gone
+  w("src/pay.ts", before.replace("  metrics.increment('payments');\n", "").replace("  return order.total;", "  if (!order.total) throw new Error('nothing to charge');\n  return order.total;"));
+  await build(r);
+  const card = await buildCard(r, resolveRange(r));
+  const problems = card.fixBeforeReview.map((f: any) => `${f.name}: ${f.problem}`);
+  assert.ok(problems.some((p: string) => /^charge: adds a failure nothing reports: throw new Error\('nothing to charge'\) \(line \d+, swallowed at src\/pay\.ts:\d+; via POST \/pay\)/.test(p)), problems.join("\n"));
+  assert.ok(problems.some((p: string) => /removes a metric: metrics\.increment\('payments'\)/.test(p)), problems.join("\n"));
+  assert.match(renderCard(card, true), /adds a failure nothing reports/);
+});

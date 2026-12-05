@@ -39,6 +39,9 @@ header { display: flex; align-items: center; gap: 14px; padding: 10px 16px; bord
 .hit small { display: block; color: var(--muted); margin-left: 58px; }
 .back { display: inline-block; margin: 0 0 10px; color: var(--accent); cursor: pointer; font-size: 13px; }
 .entry.journey { font-family: system-ui, sans-serif; font-weight: 600; }
+svg.chart .rmarks { font-size: 10.5px; font-weight: 600; }
+svg.chart .rm-bad { fill: var(--bad); } svg.chart .rm-good { fill: var(--good); }
+.fhead .ready { font-size: 12.5px; margin-top: 6px; color: var(--ink); }
 svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important; stroke-width: 3.5 !important; }
 header h1 { font-size: 15px; margin: 0; font-weight: 600; }
 header .meta { color: var(--muted); font-size: 12px; }
@@ -580,6 +583,44 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     box.appendChild(stepList(f.steps, depth));
     return box;
   }
+  // ---------------------------------------------------------------- readiness marks (Stage 5)
+  // A box covers its own lines and everything in its detail and branches; it's marked for what happens in there.
+  function rangesOf(n) {
+    var out = [];
+    (function walk(x) {
+      var m = /^(.+):(\d+)(?:-(\d+))?$/.exec(x.at || "");
+      if (m) out.push([m[1], Number(m[2]), Number(m[3] || m[2])]);
+      ["yes", "no", "body", "detail"].forEach(function (k) { (x[k] || []).forEach(walk); });
+    })(n);
+    return out;
+  }
+  function readyMarks(f, n) {
+    var r = f.readiness;
+    if (!r) return null;
+    var rs = rangesOf(n);
+    var hit = function (path, a, b) { return rs.some(function (q) { return q[0] === path && a <= q[2] && b >= q[1]; }); };
+    var at = function (s) { var i = s.lastIndexOf(":"); return [s.slice(0, i), Number(s.slice(i + 1))]; };
+    var marks = [];
+    var silent = r.failures.filter(function (x) { var p = at(x.at); return !x.observed && !x.expected && !x.local && hit(p[0], p[1], p[1]); }).length;
+    if (silent) marks.push({ t: "⚠ " + silent + " unreported", c: "bad" });
+    var untested = r.fns.filter(function (fn) { return !fn.tested && hit(fn.path, fn.start, fn.end); }).length;
+    if (untested) marks.push({ t: "✗ untested", c: "bad" });
+    var kinds = {};
+    r.spots.forEach(function (sp) { if (hit(sp.path, sp.start, sp.end)) sp.kinds.forEach(function (k) { kinds[k] = 1; }); });
+    if (kinds.metric) marks.push({ t: "▲ metric", c: "good" });
+    if (kinds.event) marks.push({ t: "◆ event", c: "good" });
+    return marks.length ? marks : null;
+  }
+  function readyLine(f) {
+    var r = f.readiness;
+    if (!r) return null;
+    var unexpected = r.failures.filter(function (x) { return !x.expected && !x.local; });
+    var silent = unexpected.filter(function (x) { return !x.observed; }).length;
+    var parts = [r.failures.length + " ways to fail: " + (silent ? silent + " reported by nothing" : "all reported") + ", " + (r.failures.length - unexpected.length) + " expected (4xx)"];
+    parts.push(r.success === "metric" || r.success === "event" ? "success emits " + (r.success === "event" ? "an event" : "a metric") : r.success === "log" ? "success is only logged: no metric to alert on" : "success emits nothing");
+    parts.push("tests reach " + r.tested.withTests + " of " + r.tested.functions + " functions");
+    return parts.join(" · ");
+  }
   function flowIndexOf(step) {
     var a = app(), hit = -1;
     a.flows.forEach(function (fl, i) { if (hit < 0 && fl.entry.label === step.entry && (!step.path || fl.entry.path === step.path)) hit = i; });
@@ -628,6 +669,8 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     if (h && h.fixed) notes.push(h.fixed + " last touched by a fix");
     var notesEl = el("div", "notes", notes.join(" · "));
     head.appendChild(notesEl);
+    var rl = readyLine(f);
+    if (rl) head.appendChild(el("div", "ready", "Readiness: " + rl));
     var key = el("div", "key");
     ["▾ call: click to open", "⇢ leaves the code", "→ another package", "?: unresolved", "↺ repeat", "✗ untested", "● changed", "⚑ fixed before"].forEach(function (k) { key.appendChild(el("span", null, k)); });
     head.appendChild(key);
@@ -671,7 +714,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
       var toSteps = function (nodes, prefix) {
         return (nodes || []).map(function (n, i) {
           var np = prefix ? prefix + "." + i : String(i);
-          var base = { chart: true, label: n.text, at: n.at, line: Number((n.at.match(/:(\d+)/) || [])[1]), detail: n.detail, npath: np };
+          var base = { chart: true, label: n.text, at: n.at, line: Number((n.at.match(/:(\d+)/) || [])[1]), detail: n.detail, npath: np, marks: readyMarks(f, n) };
           var fl = n.fn ? flowOf(n.fn) : null;
           if (fl) base.targets = [{ call: fl.name, kind: "fn", state: "expanded", flow: fl }];
           if (n.k === "decision") { base.k = "if"; base.cond = ""; base.then = toSteps(n.yes, np + ".yes"); if (n.no && n.no.length) base["else"] = toSteps(n.no, np + ".no"); return base; }
@@ -811,10 +854,11 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     var p = plainStep(s), lines = wrapText(p.text, kind === "dia" ? 24 : 32);
     var showCode = ctx.code && p.code;
     var codeLines = showCode ? wrapText(p.code.length > 70 ? p.code.slice(0, 69) + "…" : p.code, 38).slice(0, 2) : [];
-    var h = lines.length * LINE + codeLines.length * 13 + 18 + (extra && extra.tag ? 16 : 0);
+    var marks = s.marks && s.marks.length ? s.marks : null;
+    var h = lines.length * LINE + codeLines.length * 13 + 18 + (extra && extra.tag ? 16 : 0) + (marks ? 15 : 0);
     var w = kind === "dia" ? 250 : BOX_W;
     if (kind === "dia") h = Math.max(70, h + 30);
-    return { t: kind, x: 0, y: 0, w: w, h: h, lines: lines, code: codeLines, ai: p.ai, step: s, tag: extra && extra.tag, open: extra && extra.open, ends: extra && extra.ends };
+    return { t: kind, x: 0, y: 0, w: w, h: h, lines: lines, code: codeLines, ai: p.ai, step: s, tag: extra && extra.tag, open: extra && extra.open, ends: extra && extra.ends, marks: marks };
   }
   function layStep(s, ctx) {
     var targets = s.targets || [];
@@ -944,10 +988,16 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
       else g.appendChild(sv("rect", { x: e.x, y: e.y, width: e.w, height: e.h, rx: e.t === "end" || e.t === "start" ? Math.min(e.h / 2, 18) : 7 }));
       if (e.loop) g.appendChild(sv("text", { x: e.x + 8, y: e.y + 15, "class": "loopg" }, "↻"));
       var n = (e.lines || []).length + (e.code || []).length + (e.tag ? 1 : 0);
-      var ty = e.y + e.h / 2 - ((e.lines || []).length * LINE + (e.code || []).length * 13 + (e.tag ? 16 : 0)) / 2 + 12;
+      var ty = e.y + e.h / 2 - ((e.lines || []).length * LINE + (e.code || []).length * 13 + (e.tag ? 16 : 0) + (e.marks ? 15 : 0)) / 2 + 12;
       (e.lines || []).forEach(function (l) { g.appendChild(sv("text", { x: cx, y: ty, "text-anchor": "middle", "class": "lbl" }, l)); ty += LINE; });
       (e.code || []).forEach(function (l) { g.appendChild(sv("text", { x: cx, y: ty, "text-anchor": "middle", "class": "code" }, l)); ty += 13; });
-      if (e.tag) { g.appendChild(sv("text", { x: cx, y: ty + 3, "text-anchor": "middle", "class": "ntag" }, e.tag)); }
+      if (e.tag) { g.appendChild(sv("text", { x: cx, y: ty + 3, "text-anchor": "middle", "class": "ntag" }, e.tag)); ty += 16; }
+      if (e.marks) {
+        // readiness marks: problems in red, signals in green
+        var mt = sv("text", { x: cx, y: ty + 2, "text-anchor": "middle", "class": "rmarks" });
+        e.marks.forEach(function (m, i) { var sp = sv("tspan", { "class": "rm-" + m.c }, (i ? "  " : "") + m.t); mt.appendChild(sp); });
+        g.appendChild(mt);
+      }
       if (e.step && e.step.health && e.step.health.length) {
         var hv = e.step.health.join(" ");
         g.appendChild(sv("text", { x: e.x + e.w - 4, y: e.y + 12, "text-anchor": "end", "class": "hmark" }, (hv.indexOf("✗") >= 0 ? "✗" : "") + (hv.indexOf("⚑") >= 0 ? "⚑" : "") + (hv.indexOf("●") >= 0 ? "●" : "")));
