@@ -487,7 +487,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     var lastKind = null;
     a.flows.forEach(function (f, i) {
       if (q && f.entry.label.toLowerCase().indexOf(q) < 0 && f.root.name.toLowerCase().indexOf(q) < 0) return;
-      if (f.entry.kind !== lastKind) { nav.appendChild(el("div", "k", ({ cli: "commands", api: "library functions", route: "routes", screen: "screens", tool: "tools", job: "jobs", handler: "handlers" })[f.entry.kind] || f.entry.kind + "s")); lastKind = f.entry.kind; }
+      if (f.entry.kind !== lastKind) { nav.appendChild(el("div", "k", ({ cli: "commands", procedure: "API procedures", api: "library functions", route: "routes", screen: "screens", tool: "tools", job: "jobs", handler: "handlers" })[f.entry.kind] || f.entry.kind + "s")); lastKind = f.entry.kind; }
       var e = el("div", "entry" + (i === state.flow ? " sel" : ""), f.entry.label);
       e.appendChild(el("small", null, rel(f.entry.path) + ":" + f.entry.line));
       e.onclick = function () { state.flow = i; state.fview = "auto"; drawEntries(); drawFlow(); };

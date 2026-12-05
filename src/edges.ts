@@ -62,6 +62,8 @@ export function eventsOf(line: string): Ev[] {
   for (const m of code.matchAll(SETTER)) {
     const v = /true/i.test(m[2]);
     const name = m[1].slice(3);
+    // like fields: only temporary states (loading, submitting, busy…); setIsError/setIsOpen describe the UI
+    if (!TEMPORARY.test(name)) continue;
     out.push({ at: m.index!, ev: { key: `${m[1]}`, open: v, what: `${name.charAt(0).toLowerCase()}${name.slice(1)} is left ${v ? "on" : "off"}` } });
   }
   for (const m of code.matchAll(ASSIGN)) {
@@ -106,6 +108,9 @@ interface Ctx {
   resting: Map<string, boolean>; // key → its value before the function sets it (the first value it's set to is the "on" value)
   exits: Exit[];
   tries: { throws: State[] }[]; // innermost last
+  inCatch: number; // inside a catch block: its awaits failing is a failure while handling one, not a new path
+  undoneInCatch: Map<string, number>; // how many of a key's undos happen inside a catch
+  undoneOutside: Map<string, number>;
   budget: number;
 }
 
@@ -121,10 +126,12 @@ function apply(ctx: Ctx, st: State, lineNo: number, opts: { awaitExits: boolean 
       // an undo counts only when it closes a set on the same path: set … undo is a bracket the function means to close
       st.open.delete(ev.key);
       ctx.undone.set(ev.key, [...(ctx.undone.get(ev.key) ?? []), lineNo]);
+      const where = ctx.inCatch ? ctx.undoneInCatch : ctx.undoneOutside;
+      where.set(ev.key, (where.get(ev.key) ?? 0) + 1);
     }
   }
   // an awaited call can fail: control jumps to the nearest catch, or out of the function
-  if (opts.awaitExits && st.open.size && /\bawait\b/.test(text)) throwFrom(ctx, st, lineNo, "await-fails");
+  if (opts.awaitExits && !ctx.inCatch && st.open.size && /\bawait\b/.test(text)) throwFrom(ctx, st, lineNo, "await-fails");
 }
 
 function throwFrom(ctx: Ctx, st: State, line: number, kind: Leak["exit"]) {
@@ -190,7 +197,9 @@ function walk(ctx: Ctx, steps: Step[], st: State | null): State | null {
           for (const t of frame.throws) caught = merge(caught, t);
           if (caught) {
             caught.path.push({ line: s.catch.body[0]?.line ?? s.line, took: "the call failed" });
+            ctx.inCatch++;
             after = merge(after, walk(ctx, s.catch.body, caught));
+            ctx.inCatch--;
           }
         } else for (const t of frame.throws) throwFrom(ctx, t, s.line, "await-fails");
         if (s.finally) {
@@ -240,7 +249,7 @@ function nestedLines(path: string, source: string, start: number, end: number): 
 export function leaksOf(path: string, source: string, fn: { id: string; name: string; start: number; end: number }): Leak[] {
   const flow = flowOf(path, source, fn.name, fn.start, fn.end);
   if (!flow) return [];
-  const ctx: Ctx = { lines: source.split("\n"), skip: nestedLines(path, source, fn.start, fn.end), lang: path, undone: new Map(), resting: new Map(), exits: [], tries: [], budget: 4000 };
+  const ctx: Ctx = { lines: source.split("\n"), skip: nestedLines(path, source, fn.start, fn.end), lang: path, undone: new Map(), resting: new Map(), exits: [], tries: [], budget: 4000, inCatch: 0, undoneInCatch: new Map(), undoneOutside: new Map() };
   const end = walk(ctx, flow.steps, { open: new Map(), path: [] });
   if (end) ctx.exits.push({ line: fn.end, kind: "end", state: end });
   const byKey = new Map<string, Leak>();
@@ -248,6 +257,9 @@ export function leaksOf(path: string, source: string, fn: { id: string; name: st
     for (const [key, o] of e.state.open) {
       const undone = ctx.undone.get(key);
       if (!undone?.length) continue; // never undone here: a toggle, not a leak
+      // Undone only when something failed: on success it's left on deliberately (the page navigates away, a
+      // "submitting" state that should stay). The bug is the other way round: undone on success, not on failure.
+      if (e.kind === "end" && !ctx.undoneOutside.get(key)) continue;
       const prev = byKey.get(key);
       if (prev) {
         prev.others++;
@@ -318,7 +330,7 @@ export interface Race {
   check: string; // the condition on what was read
   writeLine: number;
   write: string; // the call that writes
-  kind: "duplicate" | "lost-update"; // creating what the check said didn't exist, or changing what was read
+  kind: "duplicate" | "lost-update" | "double-transition"; // created twice; a change lost; a status change made twice
 }
 
 const READ_CALL = /^(get|find|fetch|select|exists|count|lookup|query|load|read|retrieve|first|one|scalar|search|check)|_by_|By[A-Z]/;
@@ -346,6 +358,12 @@ function exitsAtEnd(steps: Step[]): boolean {
   return false;
 }
 
+/** `prisma.emailDomain.findUnique` / `tx.user.create` → "emailDomain" / "user": the table an ORM call touches. */
+const modelOf = (call: string): string | null => {
+  const parts = call.split(".");
+  return parts.length >= 3 && /^(prisma|tx|db|trx|client|ctx)$/.test(parts[0]) ? parts.at(-2)! : null;
+};
+
 /** Check-then-act in one function: read into a variable, a guard on it that exits, then a write of the same thing. */
 export function racesOf(path: string, source: string, fn: { id: string; name: string; start: number; end: number }): Race[] {
   const lines = source.split("\n");
@@ -354,7 +372,7 @@ export function racesOf(path: string, source: string, fn: { id: string; name: st
   const flow = flowOf(path, source, fn.name, fn.start, fn.end);
   if (!flow) return [];
   const skip = nestedLines(path, source, fn.start, fn.end);
-  type Env = { reads: Map<string, { line: number; call: string }>; guards: Map<string, { line: number; cond: string }> };
+  type Env = { reads: Map<string, { line: number; call: string }>; guards: Map<string, { line: number; cond: string; on: "exists" | "missing" | "state" }> };
   const out: Race[] = [];
   const text = (l: number) => (skip.has(l) ? "" : (lines[l - 1] ?? "").replace(/\/\/.*$|#(?![^'"]*['"]).*$/, ""));
   const onLine = (env: Env, l: number) => {
@@ -380,13 +398,18 @@ export function racesOf(path: string, source: string, fn: { id: string; name: st
         if (!viaStorage(m[1])) continue;
         const args = t.slice(m.index! + m[0].length);
         const savesRead = new RegExp(`^\\s*${v}\\s*[,)]`).test(args); // session.add(item): saving what was read
-        const isCreate = CREATE_CALL.test(last) && !savesRead;
-        const isUpdate = UPDATE_CALL.test(last) && new RegExp(`\\b${v}\\b`).test(t);
-        if (!isCreate && !isUpdate) continue;
         if (m[1] === r.call) continue;
-        const shared = [...tokens(`${r.call} ${v}`)].some((x) => tokens(`${m[1]} ${t}`).has(x));
-        if (!shared) continue;
-        out.push({ fid: fn.id, path, name: fn.name, readLine: r.line, read: r.call, checkLine: g.line, check: g.cond, writeLine: l, write: m[1], kind: isCreate ? "duplicate" : "lost-update" });
+        // the same table: by ORM model when both calls name one, else by shared words
+        const rm = modelOf(r.call);
+        const wm = modelOf(m[1]);
+        const same = rm && wm ? rm === wm : [...tokens(`${r.call} ${v}`)].some((x) => tokens(`${m[1]} ${t}`).has(x));
+        if (!same) continue;
+        // Created twice: the check said "already exists? stop", then it creates the thing.
+        const isCreate = CREATE_CALL.test(last) && !savesRead && g.on === "exists";
+        // A status change made twice: the check looked at its state ("already signed?"), then it changes it.
+        const isTransition = UPDATE_CALL.test(last) && g.on === "state" && new RegExp(`\\b${v}\\b`).test(t);
+        if (!isCreate && !isTransition) continue;
+        out.push({ fid: fn.id, path, name: fn.name, readLine: r.line, read: r.call, checkLine: g.line, check: g.cond, writeLine: l, write: m[1], kind: isCreate ? "duplicate" : "double-transition" });
         return;
       }
       // in-place change of what was read: `item.stock -= qty`, `account.balance = account.balance - x`
@@ -406,7 +429,18 @@ export function racesOf(path: string, source: string, fn: { id: string; name: st
         const thenExits = exitsAtEnd(s.then);
         const elseExits = exitsAtEnd(s.else ?? []);
         if (mentioned.length && (thenExits || elseExits)) {
-          for (const v of mentioned) env.guards.set(v, { line: s.line, cond: s.cond });
+          for (const v of mentioned) {
+            // what the check is about: the thing existing, missing, or one of its fields (its state)
+            const c = s.cond.replace(/\s+/g, " ").trim();
+            const negated = new RegExp(`^(!|not )\\s*${v}$|^${v} (===?|is) (null|undefined|None)$`).test(c);
+            const bare = new RegExp(`^${v}$|^${v} (!==?|is not) (null|undefined|None)$|^Boolean\\(${v}\\)$`).test(c);
+            // `if (user) throw` stops when it exists; `if (!user) throw` stops when it's missing (else-branches flip it)
+            let on: "exists" | "missing" | "state" = "missing";
+            if (new RegExp(`\\b${v}\\.[A-Za-z_]`).test(c)) on = "state";
+            else if (bare) on = thenExits ? "exists" : "missing";
+            else if (negated) on = thenExits ? "missing" : "exists";
+            env.guards.set(v, { line: s.line, cond: s.cond, on });
+          }
           // the arm that continues carries the guard; writes inside the exiting arm don't count
           walkR(thenExits ? (s.else ?? []) : s.then, env);
         } else {
@@ -452,7 +486,7 @@ export function renderRaces(rs: Race[], limit = 30): string {
   for (const r of rs.slice(0, limit)) {
     out.push(`  ${r.name}()  ${r.path}:${r.readLine}`);
     out.push(`    reads ${r.read}() (${r.readLine}), checks \`${r.check.length > 60 ? r.check.slice(0, 59) + "…" : r.check}\` (${r.checkLine}), then ${r.kind === "duplicate" ? "creates" : "changes"} with ${r.write}${r.write.includes("…") ? "" : "()"} (${r.writeLine})`);
-    out.push(`    ${r.kind === "duplicate" ? "two at once can both find nothing and both create: a duplicate, or a crash on a unique constraint" : "two at once can both read the old value: one change is lost, or a limit is passed"}`);
+    out.push(`    ${r.kind === "duplicate" ? "two at once can both find nothing and both create: a duplicate, or a crash on a unique constraint" : r.kind === "double-transition" ? "two at once can both pass the status check: the change happens twice (accepted, signed or sent twice)" : "two at once can both read the old value: one change is lost, or a limit is passed"}`);
   }
   if (rs.length > limit) out.push(`  … ${rs.length - limit} more (--limit)`);
   return out.join("\n");

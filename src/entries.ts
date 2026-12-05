@@ -14,7 +14,7 @@ import type { FileFacts } from "./parse.ts";
 
 export interface Entry {
   app: string;
-  kind: "route" | "screen" | "handler" | "cli" | "job" | "api" | "tool";
+  kind: "route" | "screen" | "handler" | "cli" | "job" | "api" | "tool" | "procedure";
   label: string;
   path: string;
   line: number;
@@ -25,6 +25,25 @@ export interface Entry {
 
 const HTTP_VERBS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const NOT_SCREENS = /(^|\/)(_layout|layout|loading|error|not-found|template|default|global-error|\+html|\+not-found|_app|_document|_error|middleware)\.[jt]sx?$/;
+
+/**
+ * A Remix / React Router flat-routes file, relative to app/routes and without its extension, as a URL; null for
+ * a layout. "_recipient+/sign.$token+/_index" → "/sign/:token"; "o.$orgUrl.settings.billing" →
+ * "/o/:orgUrl/settings/billing". Segments starting with "_" are pathless; "$" alone is a splat.
+ */
+export function remixUrl(rel: string): string | null {
+  const name = rel
+    .split("/")
+    .map((s) => s.replace(/\+$/, ""))
+    .join(".");
+  const segs = name.split(".").filter(Boolean);
+  if (segs.at(-1) === "_layout" || segs.at(-1) === "layout") return null;
+  if (segs.at(-1) === "route" || segs.at(-1) === "_index" || segs.at(-1) === "index") segs.pop();
+  const parts = segs
+    .filter((s) => !s.startsWith("_"))
+    .map((s) => (s === "$" ? "*" : s.startsWith("$") ? `:${s.slice(1)}` : s.replace(/_$/, "").replace(/^\((.+)\)$/, "$1?")));
+  return "/" + parts.join("/");
+}
 
 /** "app/(tabs)/event/[id].tsx" → "/event/[id]"; "app/index.tsx" → "/". */
 export function routeFromPath(rel: string): string {
@@ -67,7 +86,23 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
     const nextApp = /(?:^|\/)(?:src\/)?app\/(.*)$/.exec(path);
     const pagesDir = /(?:^|\/)(?:src\/)?pages\/(.*)$/.exec(path);
     const exported = ff.functions.filter((f) => f.exported && !f.nested);
-    if (nextApp && /(^|\/)route\.[jt]s$/.test(path)) {
+    const fw = appOf(apps, path)?.framework ?? null;
+    const remixRoute = fw === "remix" ? /(?:^|\/)app\/routes\/(.*)\.[jt]sx?$/.exec(path) : null;
+    if (remixRoute) {
+      // Remix / React Router file routes (flat routes, and remix-flat-routes' "folder+/" hybrid): the page, its
+      // loader (what a GET loads) and its action (what a form POST does).
+      const url = remixUrl(remixRoute[1]);
+      if (url !== null) {
+        const d = ff.defaultExport;
+        if (d && /\.[jt]sx$/.test(path)) out.push({ app, kind: "screen", label: `screen ${url}`, path, line: d.start, targetId: idAt(path, d.name, [d.start, d.end]), span: [d.start, d.end], module: false });
+        for (const [fn, verb] of [["loader", "GET"], ["action", "POST"]] as const) {
+          const f = exported.find((x) => x.name === fn);
+          if (f) out.push({ app, kind: "route", label: `${verb} ${url}`, path, line: f.start, targetId: idAt(path, fn), span: null, module: false });
+        }
+      }
+    } else if (fw === "remix" || (fw === "next" && nextApp && !/(^|\/)(page|route)\.[jt]sx?$/.test(path))) {
+      // the rest of a Remix app, and a Next.js app's components: not routes
+    } else if (nextApp && /(^|\/)route\.[jt]s$/.test(path)) {
       for (const f of exported.filter((f) => HTTP_VERBS.includes(f.name))) {
         out.push({ app, kind: "route", label: `${f.name} ${routeFromPath(nextApp[1])}`, path, line: f.start, targetId: idAt(path, f.name), span: null, module: false });
       }
@@ -143,7 +178,7 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
     out.push(...api.slice(0, 200));
   }
 
-  const order = { route: 0, screen: 1, handler: 2, job: 3, cli: 4, tool: 5, api: 6 };
+  const order = { route: 0, screen: 1, procedure: 2, handler: 3, job: 4, cli: 5, tool: 6, api: 7 };
   out.sort((x, y) => x.app.localeCompare(y.app) || order[x.kind] - order[y.kind] || x.label.localeCompare(y.label) || x.path.localeCompare(y.path));
   return out;
 }

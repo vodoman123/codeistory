@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 export type DB = DatabaseSync;
 
-const SCHEMA_VERSION = "16"; // bump whenever parse output or the schema changes, to drop stale cache
+const SCHEMA_VERSION = "17"; // bump whenever parse output or the schema changes, to drop stale cache
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -154,6 +154,12 @@ export function connect(repo: string, create = false): DB {
   const db = new DatabaseSync(path);
   db.exec(SCHEMA);
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string } | undefined;
+  // An index from another version of codeistory: rebuilding wipes it, so only `cis index` (create) may do that.
+  // Anything else would read an empty index and report "nothing found".
+  if (row && row.value !== SCHEMA_VERSION && !create) {
+    db.close();
+    throw new NoIndexError(`The index at ${path} was built by another version of codeistory. Run \`cis index\` to rebuild it.`);
+  }
   if (row?.value !== SCHEMA_VERSION) {
     db.exec(
       "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; DELETE FROM entries; DELETE FROM line_cov; DELETE FROM branch_cov; DELETE FROM stale_docs; DELETE FROM indirect_tests; DELETE FROM search; " +

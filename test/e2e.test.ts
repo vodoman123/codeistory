@@ -82,7 +82,7 @@ test("an entry's flow expands calls, collapses past the depth, and marks what it
   assert.match(text, /▾ validate\(\)/, "depth 2: checkout's own calls expand too");
   assert.match(text, /db\.query\(\) ⇢ database/, "db comes from a module that wraps pg");
   assert.match(text, /fetch\(\) ⇢ http/);
-  assert.match(text, /format\(\) → @shop\/money/, "a workspace package is one box");
+  assert.match(text, /▾ format\(\)\s+packages\/money\/src\/index\.ts:1/, "a workspace package's code is followed");
   assert.match(text, /\?mystery\(\)/, "an unresolved call is shown, not guessed");
   assert.doesNotMatch(text, /\?done\(\)/, "a parameter is a callback, not unknown code");
   assert.match(text, /▸ discount\(\)/, "past the depth: collapsed");

@@ -121,7 +121,7 @@ test("rejected: a made-up decision, a fake exit, a dropped failure path, a funct
 
   const e = clone();
   e.steps[1].fn = "app/other.py::nope";
-  assert.match(String(errs(e)), /isn't a function on this flow/);
+  assert.match(String(errs(e)), /isn't a function this flow calls/);
 
   const f = clone();
   f.steps[1].at = "app/routes.py:1";

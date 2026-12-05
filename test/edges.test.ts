@@ -203,3 +203,30 @@ test("check-then-act (#44): a duplicate after an existence check, an oversell af
   assert.deepEqual(r("rename"), [], "saving what was read, with no arithmetic on it, isn't a race");
   assert.deepEqual(r("memo"), [], "an in-memory cache isn't shared storage");
 });
+
+const REDIRECT = `
+export async function submit(form) {
+  setIsSubmitting(true);
+  try {
+    await onSubmit(form);
+  } catch {
+    setIsSubmitting(false);
+  }
+  // Do not reset to false since we do a redirect.
+}
+
+export async function verify(token) {
+  setIsLoading(true);
+  try {
+    await api.verify(token);
+  } catch (err) {
+    await navigate('/verify');
+  }
+  setIsLoading(false);
+}
+`;
+
+test("not leaks: left on after success on purpose (the page navigates away), or a failure while handling a failure", () => {
+  assert.deepEqual(leaks("r.ts", REDIRECT, "submit"), [], "undone only on failure: success keeps it on deliberately");
+  assert.deepEqual(leaks("r.ts", REDIRECT, "verify"), [], "an await inside the catch failing isn't a new path");
+});

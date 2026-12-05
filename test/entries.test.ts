@@ -97,3 +97,50 @@ test("one detector per framework, each resolving to the function the flow starts
   assert.ok(!got.some((g) => g.includes("Layout")), "layouts aren't screens");
   assert.ok(!got.some((g) => g.includes("internal")), "unexported functions aren't a library's API");
 });
+
+test("Remix / React Router routes, tRPC procedures, and Next.js components that aren't pages", async () => {
+  const { remixUrl } = await import("../src/entries.ts");
+  assert.equal(remixUrl("_recipient+/sign.$token+/_index"), "/sign/:token");
+  assert.equal(remixUrl("_authenticated+/o.$orgUrl.settings.billing"), "/o/:orgUrl/settings/billing");
+  assert.equal(remixUrl("_unauthenticated+/_layout"), null, "a layout isn't a page");
+  assert.equal(remixUrl("files.$"), "/files/*");
+
+  const r = mkdtempSync(join(tmpdir(), "cis-entries-fw-"));
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  const w = (rel: string, text: string) => {
+    mkdirSync(dirname(join(r, rel)), { recursive: true });
+    writeFileSync(join(r, rel), text);
+  };
+  w("package.json", JSON.stringify({ name: "root", workspaces: ["apps/*", "packages/*"] }));
+  w("apps/web/package.json", JSON.stringify({ name: "web", dependencies: { "react-router": "7" } }));
+  w("apps/web/app/routes/_recipient+/sign.$token+/_index.tsx", "export async function loader() { return 1; }\nexport async function action() { return 2; }\nexport default function SigningPage() { return null; }\n");
+  w("apps/web/app/components/dialog.tsx", "export default function Dialog() { return null; }\n");
+  w("apps/site/package.json", JSON.stringify({ name: "site", dependencies: { next: "15" } }));
+  w("apps/site/app/about/page.tsx", "export default function About() { return null; }\n");
+  w("apps/site/app/about/card.tsx", "export default function Card() { return null; }\n");
+  w("packages/trpc/package.json", JSON.stringify({ name: "trpc" }));
+  w(
+    "packages/trpc/server/sign.ts",
+    "export const signFieldRoute = authenticatedProcedure.input(z).mutation(async ({ input }) => {\n  return input;\n});\n" +
+      "export const router = t.router({\n  getField: procedure.input(z).query(async () => 1),\n});\n",
+  );
+  await build(r);
+  const db = connect(r);
+  const labels = (app: string) => views.entryRows(db, app).map((e: any) => e.label).sort();
+  assert.deepEqual(labels("web"), ["GET /sign/:token", "POST /sign/:token", "screen /sign/:token"], "a component isn't a screen");
+  assert.deepEqual(labels("site"), ["screen /about"], "in Next.js only page.tsx is a page");
+  assert.deepEqual(labels("trpc"), ["mutation signField", "query getField"]);
+  db.close();
+});
+
+test("an index from another version isn't read as empty: it says to re-index", async () => {
+  const r = mkdtempSync(join(tmpdir(), "cis-version-"));
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  writeFileSync(join(r, "a.ts"), "export function a() { return 1; }\n");
+  await build(r);
+  const db = connect(r);
+  db.prepare("UPDATE meta SET value = 'old' WHERE key = 'schema'").run();
+  db.close();
+  assert.throws(() => connect(r), /built by another version of codeistory\. Run `cis index`/);
+  connect(r, true).close(); // cis index may rebuild it
+});

@@ -175,7 +175,15 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
       };
     });
     fileCount += files.length;
-    const entries = views.entryRows(db, app.name).slice(0, opts.flowsPerApp ?? 60);
+    // A page with every entry of a big app would be huge: keep 60, but never drop one that's on the app's critical
+    // path or has a drawn chart; those are the ones a reader opens.
+    const all = views.entryRows(db, app.name);
+    const journey = current(db, "journey", `app:${app.name}`, repo);
+    const onPath = new Set<string>(journey ? (JSON.parse(journey.text).steps ?? []).map((st: { entry: string }) => st.entry) : []);
+    const charted = new Set((db.prepare("SELECT DISTINCT target FROM inferences WHERE kind = 'chart'").all() as { target: string }[]).map((r) => r.target));
+    const keep = (e: (typeof all)[number]) => onPath.has(e.label) || charted.has(chartKey(db, e.app, e.label, e.path));
+    const first = all.filter(keep);
+    const entries = [...first, ...all.filter((e) => !keep(e)).slice(0, Math.max(0, (opts.flowsPerApp ?? 60) - first.length))];
     const flows = [];
     for (const e of entries) {
       const f = await e2eFlow(repo, db, e as FlowStart, opts.depth ?? 3, 120);

@@ -52,6 +52,7 @@ interface Facts {
   decisions: Set<string>; // "path:line" of if/switch
   loops: Set<string>;
   jumps: Set<string>; // continue/break lines
+  called: Set<string>; // every function the flow calls, opened or not (a box's fn may name any of them)
   exits: Set<string>; // return/throw
   rootDecisions: string[];
   rootExits: string[];
@@ -91,7 +92,7 @@ export function chartFacts(repo: string, db: DB, target: string): Facts | null {
     return null; // parsers not loaded, or the file is gone
   }
   if (!flow) return null;
-  const f: Facts = { hash: "", fns: [], flow, ranges: [], decisions: new Set(), loops: new Set(), jumps: new Set(), exits: new Set(), rootDecisions: [], rootExits: [], rootEnd: `${flow.root.path}:${flow.root.end}` };
+  const f: Facts = { hash: "", fns: [], flow, ranges: [], decisions: new Set(), loops: new Set(), jumps: new Set(), called: new Set(), exits: new Set(), rootDecisions: [], rootExits: [], rootEnd: `${flow.root.path}:${flow.root.end}` };
   const h = createHash("sha1");
   const seen = new Set<string>();
   const visit = (x: Expanded, root: boolean) => {
@@ -115,7 +116,10 @@ export function chartFacts(repo: string, db: DB, target: string): Facts | null {
         if (s.k === "loop") f.loops.add(at);
         if (s.k === "jump") f.jumps.add(at);
         if (s.k === "return" || s.k === "throw") (f.exits.add(at), own.exits.push(at), root && f.rootExits.push(at));
-        for (const t of (s as any).targets ?? []) if (t.flow) visit(t.flow as Expanded, false);
+        for (const t of (s as any).targets ?? []) {
+          if (t.fid) f.called.add(t.fid);
+          if (t.flow) visit(t.flow as Expanded, false);
+        }
         for (const b of subSteps(s)) walk(b);
       }
     };
@@ -145,7 +149,7 @@ export function checkChart(chart: Chart, f: Facts): string[] {
   const touched: [string, number, number][] = [];
   const hiddenAt: [string, number, number][] = [];
   let total = 0;
-  const fids = new Set(f.ranges.map((r) => r.fid).filter(Boolean));
+  const fids = new Set([...f.ranges.map((r) => r.fid).filter(Boolean), ...f.called]);
   const inFlow = (path: string, a: number, b: number) => f.ranges.some((r) => r.path === path && a >= r.start && b <= r.end);
   const range = (c: [string, number, number]) => Array.from({ length: c[2] - c[1] + 1 }, (_, k) => `${c[0]}:${c[1] + k}`);
   const parse = (at: string, what: string): [string, number, number] | null => {
@@ -188,7 +192,7 @@ export function checkChart(chart: Chart, f: Facts): string[] {
           drawnEnds.push(c);
         }
       }
-      if (n.fn && !fids.has(n.fn)) errors.push(`${what}: fn ${n.fn} isn't a function on this flow`);
+      if (n.fn && !fids.has(n.fn)) errors.push(`${what}: fn ${n.fn} isn't a function this flow calls`);
       if (n.k === "decision") (walk(n.yes, `${where}[${i}].yes`), walk(n.no, `${where}[${i}].no`));
       if (n.k === "loop") walk(n.body, `${where}[${i}].body`);
       if (n.detail?.length) level(n.detail, `${where}[${i}].detail`);

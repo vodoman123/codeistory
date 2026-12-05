@@ -23,6 +23,8 @@ export interface App {
   dependsOn: string[]; // names of other workspace packages it depends on
   /** Command-line entries: package.json `bin`, Python console scripts. `module` is a source module key. */
   bins: { name: string; module: string | null; func?: string }[];
+  /** The routing framework, from its dependencies: which files are screens and routes depends on it. */
+  framework?: "next" | "expo" | "remix" | null;
 }
 
 export interface Workspace {
@@ -192,6 +194,7 @@ export function detectApps(repo: string, files: string[], sourceKeys: Set<string
     const pkg = pkgs.get(a.dir);
     const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}), ...(pkg?.peerDependencies ?? {}) };
     a.dependsOn = Object.keys(deps).filter((n) => names.has(n) && n !== a.name).sort();
+    a.framework = "expo-router" in deps ? "expo" : "next" in deps ? "next" : ["@remix-run/react", "@remix-run/node", "react-router", "@react-router/dev", "remix-flat-routes"].some((d) => d in deps) ? "remix" : null;
   }
 
   // 2. Python packages with their own pyproject.toml or setup.py.

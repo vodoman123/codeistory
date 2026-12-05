@@ -243,7 +243,9 @@ function resolveCall(ctx: Ctx, path: string, call: string, locals: Set<string> =
 
 function fnTarget(ctx: Ctx, call: string, fid: string, path: string): Target {
   const app = appOf(ctx.apps, path);
-  if (app && app.name !== ctx.app && app.kind === "library" && ctx.app !== "") return { call, kind: "package", pkg: app.name, fid, path };
+  // Another workspace package is still this repo's code: follow it (the depth and budget keep flows bounded),
+  // and say which package it's in. In monorepos like Documenso the logic lives in a shared lib package.
+  if (app && app.name !== ctx.app && app.kind === "library" && ctx.app !== "") return { call, kind: "fn", pkg: app.name, fid, path };
   return { call, kind: "fn", fid, path };
 }
 
@@ -400,7 +402,7 @@ function hooksFor(overlay?: Overlay): Parameters<typeof renderWith>[0] {
       if (t.kind === "boundary") return `${call}() ⇢ ${t.boundary}`;
       if (t.kind === "package") return `${call}() → ${t.pkg}`;
       if (t.kind === "unknown") return `?${call}()`;
-      return `${t.state === "expanded" ? "▾" : t.state === "repeat" ? "↺" : "▸"} ${call}()`;
+      return `${t.state === "expanded" ? "▾" : t.state === "repeat" ? "↺" : "▸"} ${call}()${t.pkg ? ` · ${t.pkg}` : ""}`;
     },
     open(s: Step) {
       return targetsOf(s).some((t) => t.state === "expanded");

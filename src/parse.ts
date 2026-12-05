@@ -138,7 +138,7 @@ function importBindings(root: Node, lang: Lang): Binding[] {
 
 /** An entry point seen in the syntax: a route registration, a serve() call, a __main__ block, a CLI command. */
 export interface EntryFact {
-  kind: "route" | "handler" | "cli" | "job" | "tool";
+  kind: "route" | "handler" | "cli" | "job" | "tool" | "procedure";
   label: string; // "GET /users/:id", "serve", "cli main"
   line: number;
   target?: string; // a function name to resolve, when the handler is named
@@ -194,6 +194,15 @@ function findEntries(root: Node, lang: Lang): { entries: EntryFact[]; defaultExp
             entries.push({ kind: "handler", label: `${text(field(fn, "object"))}.serve`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
           } else if (method === "schedule" && args.length >= 2 && args[0].type === "string") {
             entries.push({ kind: "job", label: `cron ${unquote(args[0].text)}`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
+          }
+          else if (/^(query|mutation|subscription)$/.test(method) && args.length >= 1 && /[Pp]rocedure\b/.test(text(field(fn, "object")))) {
+            // tRPC: export const getUserRoute = authenticatedProcedure.input(...).mutation(async ({ input }) => …),
+            // or `getUser: publicProcedure.query(…)` inside a router
+            let up: Node | null = n.parent;
+            while (up && up.type !== "variable_declarator" && up.type !== "pair" && up.type !== "program") up = up.parent;
+            const raw = up && up.type !== "program" ? text(field(up, up.type === "pair" ? "key" : "name")).replace(/^['"]|['"]$/g, "") : "";
+            const name = raw.replace(/(Route|Procedure|Handler)$/, "") || "procedure";
+            entries.push({ kind: "procedure", label: `${method} ${name}`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
           }
           else if (/^(registerTool|tool|addTool)$/.test(method) && args.length >= 2 && args[0].type === "string" && /^\w[\w-]*$/.test(unquote(args[0].text))) {
             // MCP servers: server.registerTool("name", {...}, handler) / server.tool("name", ..., handler)
