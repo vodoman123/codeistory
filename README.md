@@ -154,6 +154,15 @@ Prometheus). It reports rules nothing in the code feeds (left behind by a rename
 Rules usually live in an infrastructure repo: `--rules <path>` reads one alongside this code. `cis readiness`
 then says whether reported errors would page anyone.
 
+Most rules live in the monitoring tool itself. `cis alerts sync` reads them, read-only, with credentials from the
+environment (never stored or printed): Sentry issue and metric alerts plus the top unresolved issues, each
+located at the in-app line it fires on (`SENTRY_AUTH_TOKEN`, `SENTRY_ORG`); Datadog monitors (`DD_API_KEY`,
+`DD_APP_KEY`); Grafana alert rules (`GRAFANA_URL`, `GRAFANA_TOKEN`); Prometheus's loaded rules
+(`PROMETHEUS_URL`); New Relic NRQL conditions (`NEW_RELIC_API_KEY`, `NEW_RELIC_ACCOUNT_ID`); PagerDuty services
+and recent incidents (`PAGERDUTY_TOKEN`); CloudWatch alarms through the `aws` CLI. `cis alerts` and
+`cis readiness` then use them alongside the rules kept as code, and `cis alerts` lists the errors firing
+most, at the code in this repo they come from.
+
 ### Share what models wrote
 
 Summaries, labels, charts and journeys cost model tokens, so they're kept and reused until the code they describe

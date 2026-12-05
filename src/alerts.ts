@@ -58,7 +58,7 @@ export function promMetrics(expr: string): string[] {
 }
 
 /** Datadog: `avg(last_5m):sum:payments.failed{env:prod}` → payments.failed; log queries → their quoted text. */
-function datadogWatch(query: string): Pick<AlertRule, "metrics" | "logText" | "errors"> {
+export function datadogWatch(query: string): Pick<AlertRule, "metrics" | "logText" | "errors"> {
   const metrics = [...query.matchAll(/(?:^|[(:,\s])(?:avg|sum|min|max|count|p\d+|pct\d+):([\w.]+)\{/g)].map((m) => m[1]);
   const isLog = /^\s*logs\(/.test(query) || /\blogs\(/.test(query);
   // the search inside logs("…"): quoted phrases in it are the log text it matches

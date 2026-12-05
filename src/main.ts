@@ -43,6 +43,8 @@ Commands:
   docs --backtest                  were doc comments that later got fixed flagged before the fix?
   ai export | ai import [file]      share what models wrote (summaries, charts…) through codeistory-ai.jsonl:
                                    export what's valid now; import checks each one against this code
+  alerts sync                      read alert rules, issues and incidents from Sentry, Datadog, Grafana,
+                                   Prometheus, New Relic, PagerDuty and CloudWatch (tokens from the environment)
   alerts [--rules <path>]          alert rules kept as code (Prometheus, Grafana, Datadog, Sentry, New Relic,
                                    CloudWatch; --rules reads another repo) and the code that feeds each one
   readiness [app]                  production readiness per entry: failures that nothing logs or reports,
@@ -346,12 +348,33 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "alerts": {
       const { findRules, emittedNames, matchAlerts, renderAlerts } = await import("./alerts.ts");
+      const { syncMonitors, saveMonitors, loadMonitors } = await import("./monitors.ts");
       const db = connect(repo);
-      const rules = findRules(repo, (values.rules ?? []).map((p) => resolve(p)));
+      if (rest[0] === "sync") {
+        const files = (db.prepare("SELECT path FROM files").all() as { path: string }[]).map((r) => r.path);
+        const m = await syncMonitors(process.env, files);
+        if (!m.tools.length) throw new UserError("no monitoring tool configured: set SENTRY_AUTH_TOKEN + SENTRY_ORG, DD_API_KEY + DD_APP_KEY, GRAFANA_URL + GRAFANA_TOKEN, PROMETHEUS_URL, NEW_RELIC_API_KEY + NEW_RELIC_ACCOUNT_ID, PAGERDUTY_TOKEN, or AWS credentials (see cis help)");
+        saveMonitors(db, m);
+        for (const t of m.tools) print(`  ${t.ok ? "✓" : "✗"} ${t.tool.padEnd(11)} ${t.note}`);
+        print(`Stored ${m.rules.length} alert rules, ${m.issues.length} issues, ${m.incidents.length} incidents. cis alerts / cis readiness use them.`);
+        return 0;
+      }
+      const synced = loadMonitors(db);
+      const rules = [...findRules(repo, (values.rules ?? []).map((p) => resolve(p))), ...(synced?.rules ?? [])];
       const paths = (db.prepare("SELECT path FROM files WHERE is_test = 0").all() as { path: string }[]).map((r) => r.path);
       const m = matchAlerts(rules, emittedNames(repo, paths));
-      if (values.json) printJson(m);
-      else print(renderAlerts(m, { errorsWatched: rules.some((r) => r.errors) }));
+      if (values.json) printJson({ ...m, issues: synced?.issues ?? [], incidents: synced?.incidents ?? [] });
+      else {
+        print(renderAlerts(m, { errorsWatched: rules.some((r) => r.errors) }));
+        if (synced) {
+          const firing = synced.issues.filter((i) => i.at).sort((a, b) => b.count - a.count);
+          if (firing.length) {
+            print(`\nErrors firing in the last 14 days, at code in this repo (Sentry, synced ${synced.synced.slice(0, 10)}):`);
+            for (const i of firing.slice(0, 10)) print(`  ${String(i.count).padStart(7)}×  ${i.at}  ${i.title.slice(0, 70)}`);
+          }
+          if (synced.incidents.length) print(`\n${synced.incidents.length} PagerDuty incidents in 30 days; most recent: ${synced.incidents[0].title.slice(0, 80)}`);
+        }
+      }
       return 0;
     }
     case "readiness": {
@@ -371,7 +394,8 @@ export async function main(argv: string[]): Promise<number> {
       rows.sort((a, b) => rank(a) - rank(b));
       const rs = rows.map((e) => readinessOf(repo, db, e, handlers)).filter((r): r is NonNullable<typeof r> => !!r);
       const { findRules, emittedNames, matchAlerts } = await import("./alerts.ts");
-      const rules = findRules(repo, (values.rules ?? []).map((p) => resolve(p)));
+      const { loadMonitors } = await import("./monitors.ts");
+      const rules = [...findRules(repo, (values.rules ?? []).map((p) => resolve(p))), ...(loadMonitors(db)?.rules ?? [])];
       const am = matchAlerts(rules, emittedNames(repo, (db.prepare("SELECT path FROM files WHERE is_test = 0").all() as { path: string }[]).map((r) => r.path)));
       const alerts = { rules: rules.length, errorsWatched: rules.some((r) => r.errors), watchedMetrics: new Set(am.rules.flatMap((x) => x.feeds.filter((f) => f.kind !== "log").map((f) => f.name))).size, unwatchedMetrics: am.unwatched.length };
       if (values.json) printJson({ handlers, alerts, entries: rs });
