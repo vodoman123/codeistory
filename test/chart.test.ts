@@ -52,7 +52,9 @@ const chartOf = (o: object) => JSON.stringify(o);
 const good = {
   summary: "Creates an account unless the email is banned.",
   steps: [
-    { k: "decision", text: "Email banned?", at: "app/routes.py:7", yes: [{ k: "end", bad: true, text: "Stop: not allowed (403)", at: "app/routes.py:8" }] },
+    { k: "step", text: "Make sure the email is allowed", at: "app/routes.py:7-8", detail: [
+      { k: "decision", text: "Email banned?", at: "app/routes.py:7", yes: [{ k: "end", bad: true, text: "Stop: not allowed (403)", at: "app/routes.py:8" }] },
+    ] },
     { k: "step", text: "Save the new user", at: "app/routes.py:9", fn: "app/crud.py::create_user" },
     { k: "end", text: "Send back the user", at: "app/routes.py:11-12" },
   ],
@@ -93,15 +95,22 @@ test("rejected: a made-up decision, a fake exit, a dropped failure path, a funct
   const clone = () => JSON.parse(JSON.stringify(good));
 
   const a = clone();
-  a.steps[1] = { k: "decision", text: "Is the user new?", at: "app/routes.py:9", yes: [] };
+  a.steps[0].detail[0] = { k: "decision", text: "Is the user new?", at: "app/routes.py:9", yes: [{ k: "step", text: "x", at: "app/routes.py:9" }] };
   assert.match(String(errs(a)), /a decision cites an if or switch/);
+
+  const top = clone();
+  top.steps[0] = top.steps[0].detail[0];
+  assert.match(String(errs(top)), /the top level is the critical path, steps only; put this decision in the detail/);
+  const unhappy = clone();
+  unhappy.steps[2].bad = true;
+  assert.match(String(errs(unhappy)), /the top level ends in success/);
 
   const b = clone();
   b.steps[2].at = "app/routes.py:9";
   assert.match(String(errs(b)), /an end cites a return or throw/);
 
   const c = clone();
-  c.steps[0] = { k: "step", text: "Check the email", at: "app/routes.py:7" };
+  c.steps[0].detail = [{ k: "step", text: "Check the email", at: "app/routes.py:7" }];
   // the 403 stop is gone: line 7's step covers the decision, but nothing accounts for the throw on line 8
   assert.match(String(errs(c)), /app\/routes\.py:8 \(exit\): .*not drawn/);
   assert.match(String(errs(c)), /app\/routes\.py:7 \(decision\): .*not drawn/, "a step on the decision's line doesn't draw it");
@@ -128,15 +137,15 @@ test("rejected: a made-up decision, a fake exit, a dropped failure path, a funct
   assert.deepEqual(errs(h), []);
 
   const i = clone();
-  i.steps[0].yes = [];
+  i.steps[0].detail[0].yes = [];
   assert.match(String(errs(i)), /say what happens when the answer is yes/);
 
   const j = clone();
-  j.steps[0].yes = [{ k: "next", text: "Skip to the next one", at: "app/routes.py:8" }];
+  j.steps[0].detail[0].yes = [{ k: "next", text: "Skip to the next one", at: "app/routes.py:8" }];
   assert.match(String(errs(j)), /"next" cites a continue or break/);
 
   const k = clone();
-  k.steps[0].detail = [{ k: "step", text: "x", at: "app/routes.py:120" }];
+  k.steps[1].detail = [{ k: "step", text: "x", at: "app/routes.py:120" }];
   assert.match(String(errs(k)), /isn't inside a function on this flow/);
   db.close();
 });
@@ -175,5 +184,28 @@ test("going into a function means showing all its branches: a step over a range 
     }),
     "",
   );
+  db.close();
+});
+
+test("journey: the app's critical path names real entry points, in order, and says which when labels repeat", async () => {
+  const db = connect(repo);
+  const app = (db.prepare("SELECT app FROM entries WHERE label = 'POST /signup'").get() as { app: string }).app;
+  const j = (steps: object[]) => record(db, repo, { kind: "journey", target: `app:${app}`, text: JSON.stringify({ summary: "Sign-ups.", steps }) });
+  assert.match((j([{ text: "Sign up", entry: "POST /signup" }]) as any).errors.join(), /at least 2 entry points/);
+  assert.match((j([{ text: "Sign up", entry: "POST /signup" }, { text: "Pay", entry: "POST /pay" }]) as any).errors.join(), /no entry point "POST \/pay"/);
+  db.close();
+});
+
+test("search: names, code words, strings and what models wrote, ranked; a chart box is a hit you can open", async () => {
+  const { searchFresh } = await import("../src/search.ts");
+  const db = connect(repo);
+  const byWords = searchFresh(repo, db, "create user");
+  assert.equal(byWords[0].kind, "fn");
+  assert.match(byWords.map((h) => h.ref).join(), /app\/crud\.py::create_user/);
+  const byMeaning = searchFresh(repo, db, "banned");
+  assert.ok(byMeaning.some((h) => h.kind === "box" && /#0\.detail\.0$/.test(h.ref) && h.name === "Email banned?"), JSON.stringify(byMeaning));
+  assert.ok(byMeaning.some((h) => h.kind === "fn" && h.ref === "app/routes.py::create_user"), "the box's words are on the function it cites");
+  assert.ok(searchFresh(repo, db, "users").length > 0, "stemmed: users finds user");
+  assert.deepEqual(searchFresh(repo, db, "zebra"), []);
   db.close();
 });

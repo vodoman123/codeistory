@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 export type DB = DatabaseSync;
 
-const SCHEMA_VERSION = "15"; // bump whenever parse output or the schema changes, to drop stale cache
+const SCHEMA_VERSION = "16"; // bump whenever parse output or the schema changes, to drop stale cache
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -54,6 +54,13 @@ CREATE TABLE IF NOT EXISTS change_tickets (sha TEXT, key TEXT, how TEXT, PRIMARY
 
 -- The inferred layer (#37): what a model wrote, with verified citations. Separate from the facts, keyed by
 -- the target's content hash and the prompt version, so it's never stale and never mistaken for a fact.
+-- Search (src/search.ts): what code says and what it means, ranked by FTS5.
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
+  kind UNINDEXED, ref UNINDEXED, path UNINDEXED, line UNINDEXED,
+  name, meaning, docs, strings, code, place,
+  tokenize = "porter unicode61"
+);
+
 CREATE TABLE IF NOT EXISTS inferences (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT, target TEXT, content_hash TEXT, prompt_version TEXT, model TEXT,
@@ -149,7 +156,7 @@ export function connect(repo: string, create = false): DB {
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string } | undefined;
   if (row?.value !== SCHEMA_VERSION) {
     db.exec(
-      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; DELETE FROM entries; DELETE FROM line_cov; DELETE FROM branch_cov; DELETE FROM stale_docs; DELETE FROM indirect_tests; " +
+      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; DELETE FROM entries; DELETE FROM line_cov; DELETE FROM branch_cov; DELETE FROM stale_docs; DELETE FROM indirect_tests; DELETE FROM search; " +
         "DELETE FROM commits; DELETE FROM lineages; DELETE FROM fn_events; DELETE FROM meta;",
     );
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('schema', ?)").run(SCHEMA_VERSION);

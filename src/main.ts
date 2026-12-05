@@ -41,6 +41,8 @@ Commands:
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
   docs --backtest                  were doc comments that later got fixed flagged before the fix?
+  search <words>                   find code by what it says and what it means: names, code words, error
+                                   messages, docs, and what models wrote (summaries, chart boxes)
   edges [path]                     edge cases: state left set on some path; check-then-act races
   tickets sync                     link changes to their PRs, issues and tracker keys (GitHub via gh or GITHUB_TOKEN)
   why <function|commit>            why a function's changes happened (a reason trail), or why one commit did
@@ -252,7 +254,7 @@ export async function main(argv: string[]): Promise<number> {
       }
       if (rest[0] === "pending") {
         await initParsers();
-        const kind = (values.kind ?? "summary") as "summary" | "branch" | "step" | "chart" | "feature" | "module" | "why" | "doc";
+        const kind = (values.kind ?? "summary") as "summary" | "branch" | "step" | "chart" | "journey" | "feature" | "module" | "why" | "doc";
         const decisions = (fid: string, kind?: string) => {
           const r = db.prepare("SELECT path, name, start, end FROM functions WHERE id = ?").get(fid) as any;
           const f = r ? flowOf(r.path, readFileSync(join(repo, r.path), "utf8"), r.name, r.start, r.end) : null;
@@ -318,6 +320,15 @@ export async function main(argv: string[]): Promise<number> {
       const t = trend(connect(repo), { every: values.every === "month" ? "month" : "week", since: values.since, prefix: rest[0] });
       if (values.json) printJson(t);
       else print(renderTrend(t, { prefix: rest[0], limit: limit ?? 25 }));
+      return 0;
+    }
+    case "search": {
+      const q = rest.join(" ").trim();
+      if (!q) throw new UserError("search for something: cis search <words>");
+      const { searchFresh, renderHits } = await import("./search.ts");
+      const hits = searchFresh(repo, connect(repo), q, limit ?? 20);
+      if (values.json) printJson(hits);
+      else print(renderHits(hits, q));
       return 0;
     }
     case "edges": {

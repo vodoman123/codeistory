@@ -58,12 +58,21 @@ interface Facts {
   rootEnd: string;
 }
 
-export const chartKey = (app: string, label: string) => `entry:${app}:${label}`;
+/**
+ * An entry point's key: `entry:<app>:<label>`, or `entry:<app>:<label> @ <path>` when two entries of the app share
+ * a label (a `GET /` for items and another for users).
+ */
+export function chartKey(db: DB, app: string, label: string, path: string): string {
+  const n = (db.prepare("SELECT COUNT(DISTINCT path) AS n FROM entries WHERE app = ? AND label = ?").get(app, label) as { n: number }).n;
+  return n > 1 ? `entry:${app}:${label} @ ${path}` : `entry:${app}:${label}`;
+}
 
 function startOf(db: DB, target: string): FlowStart | null {
-  const m = /^entry:([^:]*):(.+)$/.exec(target);
+  const m = /^entry:([^:]*):(.+?)(?: @ (.+))?$/.exec(target);
   if (!m) return null;
-  const r = db.prepare("SELECT * FROM entries WHERE app = ? AND label = ? ORDER BY path, line LIMIT 1").get(m[1], m[2]) as any;
+  const r = (m[3]
+    ? db.prepare("SELECT * FROM entries WHERE app = ? AND label = ? AND path = ? ORDER BY line LIMIT 1").get(m[1], m[2], m[3])
+    : db.prepare("SELECT * FROM entries WHERE app = ? AND label = ? ORDER BY path, line LIMIT 1").get(m[1], m[2])) as any;
   if (!r) return null;
   return { app: r.app, kind: r.kind, label: r.label, path: r.path, line: r.line, targetId: r.target_id, span: r.span_start ? [r.span_start, r.span_end] : null, module: !!r.module };
 }
@@ -188,6 +197,13 @@ export function checkChart(chart: Chart, f: Facts): string[] {
   if (!Array.isArray(chart?.steps) || !chart.steps.length) return ["steps must be a non-empty list"];
   if (chart.summary !== undefined && (typeof chart.summary !== "string" || chart.summary.length > 160)) errors.push("summary: one sentence, under 160 characters");
   level(chart.steps, "steps");
+  // The top level is the critical path: what happens when everything goes right, in order, ending in success.
+  // Checks, loops, failures and skips are branches: they go in the detail of the step they belong to.
+  chart.steps.forEach((n, i) => {
+    const last = i === chart.steps.length - 1;
+    if (last && !(n?.k === "end" && !n.bad)) errors.push(`steps: the top level ends in success: make its last box an end that isn't bad (got ${n?.k}${n?.bad ? ", bad" : ""})`);
+    if (!last && n?.k !== "step") errors.push(`steps[${i}] "${String(n?.text ?? "").slice(0, 40)}": the top level is the critical path, steps only; put this ${n?.k} in the detail of the step it belongs to`);
+  });
   if (total > LIMITS.total) errors.push(`${total} boxes in all; keep it under ${LIMITS.total}`);
   for (const [i, h] of (chart.hidden ?? []).entries()) {
     const c = parse(h?.at, `hidden[${i}] "${String(h?.what ?? "").slice(0, 40)}"`);
@@ -248,13 +264,13 @@ export function outlineOf(flow: E2E): string {
 
 /** Entry points without a chart for their current code. */
 export function pendingCharts(repo: string, db: DB, opts: { app?: string; limit?: number }, current: (target: string) => boolean) {
-  const rows = (opts.app ? db.prepare("SELECT app, label FROM entries WHERE app = ?").all(opts.app) : db.prepare("SELECT app, label FROM entries").all()) as { app: string; label: string }[];
+  const rows = (opts.app ? db.prepare("SELECT app, label, path FROM entries WHERE app = ?").all(opts.app) : db.prepare("SELECT app, label, path FROM entries").all()) as { app: string; label: string; path: string }[];
   const order = (l: string) => (/^(GET|POST|PUT|PATCH|DELETE|ANY) /.test(l) ? 0 : /^(command|tool|screen|cli) /.test(l) ? 1 : 2);
   const items: { kind: "chart"; target: string; outline: string }[] = [];
   let remaining = 0;
   const seen = new Set<string>();
   for (const r of rows.sort((a, b) => order(a.label) - order(b.label) || a.label.localeCompare(b.label))) {
-    const target = chartKey(r.app, r.label);
+    const target = chartKey(db, r.app, r.label, r.path);
     if (seen.has(target)) continue;
     seen.add(target);
     if (current(target)) continue;
@@ -276,4 +292,37 @@ export function parseChart(text: string): Chart | null {
   } catch {
     return null;
   }
+}
+
+// ---- the app's journey (inference kind "journey"): its critical path across entry points
+
+export interface Journey {
+  summary?: string;
+  steps: { text: string; entry: string; path?: string }[];
+}
+
+/** What a journey for this app may name: its entry points, and a hash that changes when they do. */
+export function journeyFacts(db: DB, target: string): { app: string; hash: string; entries: { label: string; path: string }[] } | null {
+  const m = /^app:(.*)$/.exec(target);
+  if (!m) return null;
+  const entries = db.prepare("SELECT label, path FROM entries WHERE app = ? ORDER BY label, path").all(m[1]) as { label: string; path: string }[];
+  if (!entries.length) return null;
+  const hash = createHash("sha1").update(entries.map((e) => `${e.label}\t${e.path}`).join("\n")).digest("hex").slice(0, 16);
+  return { app: m[1], hash, entries };
+}
+
+export function checkJourney(j: Journey, f: NonNullable<ReturnType<typeof journeyFacts>>): string[] {
+  const errors: string[] = [];
+  if (!Array.isArray(j?.steps) || j.steps.length < 2) return ["steps: name at least 2 entry points, in the order a user or the code goes through them"];
+  if (j.steps.length > LIMITS.perLevel) errors.push(`steps: ${j.steps.length}; the critical path is at most ${LIMITS.perLevel} entry points`);
+  if (j.summary !== undefined && (typeof j.summary !== "string" || j.summary.length > 160)) errors.push("summary: one sentence, under 160 characters");
+  j.steps.forEach((s, i) => {
+    const what = `steps[${i}] "${String(s?.text ?? "").slice(0, 40)}"`;
+    if (!s?.text?.trim()) errors.push(`${what}: text is empty`);
+    else if (s.text.length > LIMITS.text) errors.push(`${what}: keep labels under ${LIMITS.text} characters`);
+    const hits = f.entries.filter((e) => e.label === s?.entry && (!s.path || e.path === s.path));
+    if (!hits.length) errors.push(`${what}: no entry point "${s?.entry}"${s?.path ? ` in ${s.path}` : ""} in app ${f.app}`);
+    else if (new Set(hits.map((h) => h.path)).size > 1) errors.push(`${what}: "${s.entry}" is in ${hits.map((h) => h.path).join(" and ")}; add "path" to say which`);
+  });
+  return errors;
 }

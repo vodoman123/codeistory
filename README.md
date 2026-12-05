@@ -130,6 +130,20 @@ it. Pick an app at the top:
 It follows the system's light or dark mode. Generating it for trpc (51 apps, 758 files, 396 flows) takes
 about 13 seconds.
 
+### Drill down, and search
+
+When a model has drawn them (`/codeistory:index-ai`), the page opens on the app's **critical path**: the main
+journey through it, such as sign up → log in → create an item, or index → review a change → explore. Click a
+step to see how that entry point works: its own critical path, in a few plain-English steps. Click a step there
+to open its branches: the checks, failures and skips, down to every decision in the code.
+
+The search box (and `cis search <words>`, and the MCP `search` tool) finds code by what it says and what it
+means, ranked: function names split into words (`getUserByEmail` is "get user by email"), the words in its code,
+its string literals (error messages, log lines, SQL), its doc comment, and what models wrote about it (its
+summary and the chart boxes that cite it). Words match by prefix and stem ("passwords" finds "password"). A hit
+on a chart box opens that chart at the right level with the box highlighted; a function opens its file on the
+map.
+
 ### How a function runs
 
 `cis flow <function>` shows a function as branching logic, from its syntax alone:

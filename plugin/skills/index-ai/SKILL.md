@@ -48,6 +48,10 @@ Then, with whatever budget is left:
 Each entry point (a route, a command, a tool) gets the flowchart a person would draw to explain it. It has to be
 both **readable** and **complete**, and codeistory checks both:
 
+- **Critical path first:** the top level is what happens when everything goes right: steps in order, ending in
+  an end that isn't bad. Checks, loops, failures and skips are branches: put each in the `detail` of the step it
+  belongs to ("Make sure the email is free" holds "Already registered?").
+
 - **Readable:** at most 7 boxes on any level (a decision's yes/no branches count on its level). Labels are
   plain sentences under 60 characters, with no code words: "Check the password", not "verify_password()".
   A box that stands for several steps gets `detail`, its own small chart that opens when clicked, so the top
@@ -65,6 +69,14 @@ both **readable** and **complete**, and codeistory checks both:
    skip to a loop's next item (citing its continue/break), `detail` for the steps inside a box, `fn` optional.
 3. `record_inference` with `kind: "chart"`, the item's `target` and the JSON as `text`. If it's rejected, the
    errors name each missing branch or crowded level: fix those and record again.
+
+## The app's critical path (after its charts)
+
+`pending_inferences` with `kind: "journey"` lists each app's entry points (with what their charts say they do).
+Order the main ones into the journey a user, or the code, goes through, in 2-7 steps, leaving out admin and
+secondary entry points, and record it with `kind: "journey"`, target `app:<name>`, and JSON text
+`{"summary": "…", "steps": [{"text": "Sign up", "entry": "POST /signup"}]}` (add `"path"` when two entry
+points share a label). The page opens on this, and each step opens that entry's chart.
 
 ## Flowchart steps (optional, for "Every step")
 

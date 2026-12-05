@@ -29,7 +29,17 @@ export const PAGE = String.raw`<!doctype html>
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body { background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; display: flex; flex-direction: column; }
-header { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+header { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; position: relative; }
+.results { display: none; position: absolute; top: 48px; right: 16px; width: 480px; max-height: 70vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.12); z-index: 20; }
+.results.on { display: block; }
+.hit { padding: 7px 12px; cursor: pointer; border-bottom: 1px solid var(--line); font-size: 13px; }
+.hit:hover, .hit.sel { background: var(--soft); }
+.hit .kind { display: inline-block; min-width: 54px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.hit b { font-weight: 600; }
+.hit small { display: block; color: var(--muted); margin-left: 58px; }
+.back { display: inline-block; margin: 0 0 10px; color: var(--accent); cursor: pointer; font-size: 13px; }
+.entry.journey { font-family: system-ui, sans-serif; font-weight: 600; }
+svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important; stroke-width: 3.5 !important; }
 header h1 { font-size: 15px; margin: 0; font-weight: 600; }
 header .meta { color: var(--muted); font-size: 12px; }
 select, input[type=search] { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
@@ -181,7 +191,8 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     <button role="tab" id="tab-flows" aria-selected="false">Flows</button>
   </div>
   <span class="spacer"></span>
-  <input type="search" id="q" placeholder="Find a file, function or entry" aria-label="Search">
+  <input type="search" id="q" placeholder="Search the code: names, words, error messages, what it does" aria-label="Search" autocomplete="off">
+  <div class="results" id="results" role="listbox"></div>
 </header>
 <main>
   <section class="view on" id="view-map">
@@ -224,6 +235,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
   if (D.apps.length < 2) $("app").style.display = "none";
   var big = 0; D.apps.forEach(function (a, i) { if (a.files.length > D.apps[big].files.length) big = i; });
   var want = decodeURIComponent((location.hash.match(/app=([^&]+)/) || [])[1] || "");
+  D.apps.forEach(function (a, i) { if (a.journey && !D.apps[big].journey) big = i; }); // open on an app with a critical path
   D.apps.forEach(function (a, i) { if (a.name === want) big = i; });
   state.app = big; $("app").value = big;
 
@@ -466,6 +478,12 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
   function drawEntries() {
     var nav = $("entries"), a = app(), q = state.q.toLowerCase(); nav.innerHTML = "";
     if (!a.flows.length) { nav.appendChild(el("div", "empty", "No entry points found for this app.")); return; }
+    if (a.journey) {
+      var cp = el("div", "entry journey" + (state.flow === -1 ? " sel" : ""), "★ Critical path");
+      cp.appendChild(el("small", null, a.journey.steps.map(function (s) { return s.text; }).join(" → ")));
+      cp.onclick = function () { state.flow = -1; state.hl = null; drawEntries(); drawFlow(); };
+      nav.appendChild(cp);
+    }
     var lastKind = null;
     a.flows.forEach(function (f, i) {
       if (q && f.entry.label.toLowerCase().indexOf(q) < 0 && f.root.name.toLowerCase().indexOf(q) < 0) return;
@@ -562,9 +580,38 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     box.appendChild(stepList(f.steps, depth));
     return box;
   }
+  function flowIndexOf(step) {
+    var a = app(), hit = -1;
+    a.flows.forEach(function (fl, i) { if (hit < 0 && fl.entry.label === step.entry && (!step.path || fl.entry.path === step.path)) hit = i; });
+    return hit;
+  }
+  function drawJourney() {
+    var a = app(), wrap = $("flow"), j = a.journey;
+    var head = el("div", "fhead");
+    head.appendChild(el("div", "t", a.name + " · critical path"));
+    if (j.summary) head.appendChild(el("div", "sum inferred", j.summary));
+    head.appendChild(el("div", "w", "The main journey through this app, start to finish. Click a step to see how it works; inside, click a step to open its branches."));
+    wrap.appendChild(head);
+    var steps = j.steps.map(function (s, i) {
+      var idx = flowIndexOf(s), fl = a.flows[idx];
+      var said = fl && ((fl.chart && fl.chart.summary) || fl.root.summary);
+      return { chart: true, k: "do", calls: [], lines: [], label: s.text, at: s.entry + (said ? " · " + said : ""), npath: "j" + i, targets: [], journeyFlow: idx };
+    });
+    var box = el("div", "chartwrap");
+    box.appendChild(drawChart({ name: a.name, steps: steps }, { code: true, startText: "Start", endText: "Done" }, function (t) {
+      if (t.journey >= 0) { state.flow = t.journey; state.fview = "auto"; state.sstack = []; state.hl = null; drawEntries(); drawFlow(); $("flow").scrollTop = 0; }
+    }));
+    wrap.appendChild(box);
+  }
   function drawFlow() {
     var a = app(), wrap = $("flow"); wrap.innerHTML = "";
+    if (state.flow === -1 && a.journey) { drawJourney(); return; }
     var f = a.flows[state.flow];
+    if (a.journey) {
+      var back = el("a", "back", "← " + a.name + " critical path");
+      back.onclick = function () { state.flow = -1; state.hl = null; drawEntries(); drawFlow(); };
+      wrap.appendChild(back);
+    }
     if (!f) { wrap.appendChild(el("div", "empty", "Pick an entry point.")); return; }
     var head = el("div", "fhead");
     head.appendChild(el("div", "t", f.entry.label));
@@ -621,20 +668,21 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
         })(f.root);
         return hit;
       };
-      var toSteps = function (nodes) {
-        return (nodes || []).map(function (n) {
-          var base = { chart: true, label: n.text, at: n.at, line: Number((n.at.match(/:(\d+)/) || [])[1]), detail: n.detail };
+      var toSteps = function (nodes, prefix) {
+        return (nodes || []).map(function (n, i) {
+          var np = prefix ? prefix + "." + i : String(i);
+          var base = { chart: true, label: n.text, at: n.at, line: Number((n.at.match(/:(\d+)/) || [])[1]), detail: n.detail, npath: np };
           var fl = n.fn ? flowOf(n.fn) : null;
           if (fl) base.targets = [{ call: fl.name, kind: "fn", state: "expanded", flow: fl }];
-          if (n.k === "decision") { base.k = "if"; base.cond = ""; base.then = toSteps(n.yes); if (n.no && n.no.length) base["else"] = toSteps(n.no); return base; }
-          if (n.k === "loop") { base.k = "loop"; base.head = ""; base.body = toSteps(n.body); return base; }
+          if (n.k === "decision") { base.k = "if"; base.cond = ""; base.then = toSteps(n.yes, np + ".yes"); if (n.no && n.no.length) base["else"] = toSteps(n.no, np + ".no"); return base; }
+          if (n.k === "loop") { base.k = "loop"; base.head = ""; base.body = toSteps(n.body, np + ".body"); return base; }
           if (n.k === "end") { base.k = n.bad ? "throw" : "return"; base.value = ""; return base; }
           if (n.k === "next") { base.k = "jump"; base.word = "continue"; return base; }
           base.k = "do"; base.calls = []; base.lines = []; return base;
         });
       };
       if (state.sFor !== state.app + ":" + state.flow) { state.sstack = []; state.sFor = state.app + ":" + state.flow; }
-      var lv = [{ name: f.entry.label, nodes: f.chart.steps }].concat(state.sstack);
+      var lv = [{ name: f.entry.label, nodes: f.chart.steps, prefix: "" }].concat(state.sstack);
       if (lv.length > 1) {
         var sc = el("div", "crumbs");
         lv.forEach(function (x, i) {
@@ -646,9 +694,9 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
         wrap.appendChild(sc);
       }
       var here = lv[lv.length - 1];
-      var simple = { name: f.root.name, path: f.root.path, start: f.root.start, summary: f.chart.summary || f.root.summary, steps: toSteps(here.nodes) };
+      var simple = { name: f.root.name, path: f.root.path, start: f.root.start, summary: f.chart.summary || f.root.summary, steps: toSteps(here.nodes, here.prefix) };
       sbox.appendChild(drawChart(simple, { code: !!state.slines, title: here.name, startText: here.name, endText: lv.length > 1 ? "Continue" : "Done" }, function (t) {
-        if (t.detail) { state.sstack = state.sstack.concat([{ name: t.call, nodes: t.detail }]); drawFlow(); $("flow").scrollTop = 0; return; }
+        if (t.detail) { state.sstack = state.sstack.concat([{ name: t.call, nodes: t.detail, prefix: t.npath + ".detail" }]); state.hl = null; drawFlow(); $("flow").scrollTop = 0; return; }
         state.fview = "chart"; state.stack = [{ name: t.call + "()", flow: t.flow }]; state.stackFor = state.app + ":" + state.flow; drawFlow(); $("flow").scrollTop = 0;
       }));
       wrap.appendChild(sbox);
@@ -709,7 +757,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     return cap(words(x));
   }
   function plainStep(s) {
-    if (s.chart) return { text: cap(s.label) + (s.k === "if" && !/\?$/.test(s.label) ? "?" : ""), code: String(s.at).replace(/^.*\//, ""), ai: true };
+    if (s.chart) return { text: cap(s.label) + (s.k === "if" && !/\?$/.test(s.label) ? "?" : ""), code: s.journeyFlow !== undefined ? s.at : String(s.at).replace(/^.*\//, ""), ai: true };
     var code = "", text = "", m;
     if (s.k === "if") { code = "if " + s.cond; text = plainExpr(s.cond) + "?"; }
     else if (s.k === "switch") { code = "switch " + s.subject; text = "Which " + words(s.subject) + "?"; }
@@ -773,11 +821,15 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     var bound = targets.filter(function (t) { return t.kind === "boundary"; }).map(function (t) { return t.boundary; });
     var opens = targets.filter(function (t) { return t.state === "expanded" && t.flow; });
     var tag = bound.length ? "⇢ " + bound.filter(function (b, i) { return bound.indexOf(b) === i; }).join(", ") : opens.length ? "▸ open " + opens.map(function (t) { return t.call + "()"; }).slice(0, 2).join(", ") : null;
+    if (s.journeyFlow !== undefined) {
+      tag = s.journeyFlow >= 0 ? "▸ see how it works" : null;
+      opens = s.journeyFlow >= 0 ? [{ call: s.label, journey: s.journeyFlow }] : [];
+    }
     if (s.detail && s.detail.length) {
       // a model-drawn box with steps inside: clicking opens them as their own small chart
       var inside = (function n(xs) { return xs.reduce(function (a, x) { return a + 1 + n(x.yes || []) + n(x.no || []) + n(x.body || []); }, 0); })(s.detail);
       tag = "▸ " + inside + " step" + (inside === 1 ? "" : "s") + " inside";
-      opens = [{ call: s.label, detail: s.detail }];
+      opens = [{ call: s.label, detail: s.detail, npath: s.npath }];
     }
     if (s.k === "if") {
       var d = textBox("dia", s, ctx, { tag: null });
@@ -886,7 +938,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     els.forEach(function (e) {
       if (e.t === "tag") { svg.appendChild(sv("text", { x: e.x, y: e.y, "class": "yn " + e.cls }, e.text)); return; }
       if (e.t !== "box" && e.t !== "dia" && e.t !== "end" && e.t !== "start") return;
-      var g = sv("g", { "class": "n " + e.t + (e.bad ? " bad" : "") + (e.done ? " done" : "") + (e.bound ? " b-" + e.bound : "") + (e.open ? " opens" : "") + (e.ai ? " ai" : "") });
+      var g = sv("g", { "class": "n " + e.t + (e.bad ? " bad" : "") + (e.done ? " done" : "") + (e.bound ? " b-" + e.bound : "") + (e.open ? " opens" : "") + (e.ai ? " ai" : "") + (e.step && e.step.npath && state.hl && state.hl === e.step.npath ? " hl" : "") });
       var cx = e.x + e.w / 2;
       if (e.t === "dia") g.appendChild(sv("polygon", { points: [[cx, e.y], [e.x + e.w, e.y + e.h / 2], [cx, e.y + e.h], [e.x, e.y + e.h / 2]].map(function (q) { return q.join(","); }).join(" ") }));
       else g.appendChild(sv("rect", { x: e.x, y: e.y, width: e.w, height: e.h, rx: e.t === "end" || e.t === "start" ? Math.min(e.h / 2, 18) : 7 }));
@@ -917,11 +969,108 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
   }
   $("tab-map").onclick = function () { setTab("map"); };
   $("tab-flows").onclick = function () { setTab("flows"); };
-  $("app").onchange = function () { state.app = Number(this.value); state.root = ""; state.sel = null; state.flow = 0; state.t = -1; $("panel").innerHTML = '<div class="empty">Click a file to see its functions, tests and history.</div>'; setTab($("view-map").classList.contains("on") ? "map" : "flows"); };
+  $("app").onchange = function () { state.app = Number(this.value); state.root = ""; state.sel = null; state.flow = app().journey ? -1 : 0; state.t = -1; $("panel").innerHTML = '<div class="empty">Click a file to see its functions, tests and history.</div>'; setTab($("view-map").classList.contains("on") ? "map" : "flows"); };
   $("color").onchange = function () { state.color = this.value; drawMap(); };
-  $("q").oninput = function () { state.q = this.value; if ($("view-map").classList.contains("on")) drawMap(); else drawEntries(); };
+  // ---------------------------------------------------------------- search
+  // The same rows and weights as "cis search": name 10, meaning 6, docs 4, strings 3, code 1.5. Every word must
+  // match the start of a word in the row ("pass" finds "password"); a trailing s is ignored ("passwords").
+  var S = null, W = [10, 6, 4, 3, 1.5], hits = [], hitSel = 0;
+  function prepared() {
+    if (S) return S;
+    S = (D.search || []).map(function (r) {
+      return { k: r[0], ref: r[1], path: r[2], line: r[3], name: r[0] === "fn" ? String(r[4]).split(" ")[0] : r[4], meaning: r[5], strings: r[7], f: [r[4], r[5], r[6], r[7], r[8]].map(function (t) { return String(t || "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean); }) };
+    });
+    return S;
+  }
+  function find(q) {
+    var terms = (q.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).filter(function (t) { return t.length > 1; }).map(function (t) { return t.length > 3 && /s$/.test(t) ? t.slice(0, -1) : t; });
+    if (!terms.length) return [];
+    var out = [];
+    prepared().forEach(function (r) {
+      var score = 0;
+      for (var i = 0; i < terms.length; i++) {
+        var best = 0;
+        for (var c = 0; c < 5; c++) {
+          if (W[c] <= best) continue;
+          var ws = r.f[c];
+          for (var k = 0; k < ws.length; k++) if (ws[k].indexOf(terms[i]) === 0) { best = W[c]; break; }
+        }
+        if (!best) return;
+        score += best;
+      }
+      out.push({ r: r, s: score + (r.k === "box" ? 0.5 : 0) });
+    });
+    out.sort(function (a, b) { return b.s - a.s; });
+    return out.slice(0, 14).map(function (x) { return x.r; });
+  }
+  function entryLabelOf(key) { return key.replace(/^entry:[^:]*:/, "").replace(/ @ .*$/, ""); }
+  function showHits() {
+    var box = $("results"); box.innerHTML = "";
+    if (!hits.length) { box.classList.toggle("on", !!$("q").value.trim()); if ($("q").value.trim()) box.appendChild(el("div", "hit", "Nothing matches.")); return; }
+    hits.forEach(function (r, i) {
+      var h = el("div", "hit" + (i === hitSel ? " sel" : ""));
+      h.appendChild(el("span", "kind", r.k === "fn" ? "function" : r.k === "box" ? "chart" : "entry"));
+      h.appendChild(el("b", null, r.k === "fn" ? r.name + "()" : r.k === "box" ? r.name : entryLabelOf(r.ref)));
+      var sub = r.k === "box" ? "in " + entryLabelOf(r.ref.split("#")[0]) + " · " + rel(r.path) + ":" + r.line : r.path + ":" + r.line;
+      if (r.k === "fn" && r.meaning) sub += " · " + r.meaning.split(" · ")[0].slice(0, 80);
+      else if (r.k === "entry" && r.meaning) sub = r.meaning.slice(0, 90);
+      h.appendChild(el("small", null, sub));
+      h.onmousedown = function (e) { e.preventDefault(); go(r); };
+      box.appendChild(h);
+    });
+    box.classList.add("on");
+  }
+  function go(r) {
+    $("results").classList.remove("on");
+    if (r.k === "box" || r.k === "entry") {
+      var key = r.ref.split("#")[0], npath = r.ref.split("#")[1];
+      for (var ai = 0; ai < D.apps.length; ai++) {
+        var fi = -1;
+        D.apps[ai].flows.forEach(function (f, i) { if (fi < 0 && f.key === key) fi = i; });
+        if (fi < 0) continue;
+        var f = D.apps[ai].flows[fi];
+        state.app = ai; $("app").value = ai; state.flow = fi; state.fview = f.chart ? "simple" : "auto";
+        state.sFor = ai + ":" + fi; state.sstack = []; state.hl = null;
+        if (npath && f.chart) {
+          // open each level on the way to the box, then highlight it
+          var toks = npath.split("."), cur = f.chart.steps, prefix = "", stack = [];
+          for (var i = 0; i < toks.length; i++) {
+            var idx = Number(toks[i]), node = cur && cur[idx], p = prefix ? prefix + "." + idx : String(idx), k = toks[i + 1];
+            if (!node) break;
+            if (!k) { state.hl = p; break; }
+            i++;
+            if (k === "detail") { stack.push({ name: node.text, nodes: node.detail, prefix: p + ".detail" }); prefix = p + ".detail"; cur = node.detail; }
+            else { prefix = p + "." + k; cur = node[k]; }
+          }
+          state.sstack = stack;
+        }
+        setTab("flows");
+        setTimeout(function () { var x = document.querySelector("svg.chart .n.hl"); if (x) x.scrollIntoView({ block: "center" }); }, 30);
+        return;
+      }
+    }
+    for (var aj = 0; aj < D.apps.length; aj++) {
+      var file = D.apps[aj].files.filter(function (x) { return x.path === r.path; })[0];
+      if (!file) continue;
+      state.app = aj; $("app").value = aj; state.root = ""; state.sel = r.path;
+      setTab("map"); showFile(file);
+      return;
+    }
+  }
+  $("q").oninput = function () {
+    hits = find(this.value); hitSel = 0; showHits();
+  };
+  $("q").onkeydown = function (e) {
+    if (e.key === "Escape") { $("results").classList.remove("on"); this.blur(); }
+    else if (e.key === "ArrowDown" && hits.length) { hitSel = Math.min(hits.length - 1, hitSel + 1); showHits(); e.preventDefault(); }
+    else if (e.key === "ArrowUp" && hits.length) { hitSel = Math.max(0, hitSel - 1); showHits(); e.preventDefault(); }
+    else if (e.key === "Enter" && hits[hitSel]) go(hits[hitSel]);
+  };
+  $("q").onblur = function () { setTimeout(function () { $("results").classList.remove("on"); }, 150); };
+  $("q").onfocus = function () { if (hits.length) showHits(); };
   window.addEventListener("resize", function () { if ($("view-map").classList.contains("on")) drawMap(); });
-  setTab("map");
+  // Open on the critical path when a model has drawn one: the story first, the map a tab away.
+  if (app().journey) { state.flow = -1; setTab("flows"); } else setTab("map");
 })();
 </script>
 </body>

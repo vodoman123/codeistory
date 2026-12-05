@@ -16,10 +16,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DB } from "./store.ts";
 import { UserError } from "./store.ts";
-import { chartFacts, checkChart, parseChart, pendingCharts } from "./chart.ts";
+import { chartFacts, chartKey, checkChart, checkJourney, journeyFacts, parseChart, pendingCharts, type Journey } from "./chart.ts";
 import * as gitlog from "./gitlog.ts";
 
-export type Kind = "summary" | "branch" | "step" | "chart" | "finding" | "feature" | "module" | "why" | "doc" | "ticket";
+export type Kind = "summary" | "branch" | "step" | "chart" | "journey" | "finding" | "feature" | "module" | "why" | "doc" | "ticket";
 
 /** Instructions per kind, versioned: changing the words makes a new version, so old inferences don't pass as new. */
 export const PROMPTS: Record<Kind, { version: string; instructions: string }> = {
@@ -37,11 +37,14 @@ export const PROMPTS: Record<Kind, { version: string; instructions: string }> = 
       "`!verifySignature(req)` → \"signature is invalid\". Describe the condition, not the action. Cite the decision's line.",
   },
   chart: {
-    version: "chart-2",
+    version: "chart-3",
     instructions:
       "Draw the flowchart a person would draw to explain what this entry point does, from the outline (numbered " +
       "lines; ▾ marks a function it calls, with fn=<id>). Two rules pull against each other, and both are checked:\n" +
-      "READABLE: the top level is the story in at most 7 boxes, and so is every level below it. Labels are short plain " +
+      "CRITICAL PATH FIRST: the top level is what happens when everything goes right: steps in order, ending in an " +
+      "end that isn't bad. No decisions, loops, failures or skips at the top: those are branches, and each goes in " +
+      "the detail of the step it belongs to (\"Make sure the email is free\" holds the \"Already registered?\" check).\n" +
+      "READABLE: at most 7 boxes on the top level and on every level below it. Labels are short plain " +
       "sentences under 60 characters with no code words (no function names, no parentheses): \"Check the password\", not " +
       "\"verify_password()\". A decision is a yes/no question. A box that stands for several steps gets \"detail\": " +
       "its own small chart, which opens when the reader clicks it.\n" +
@@ -56,6 +59,15 @@ export const PROMPTS: Record<Kind, { version: string; instructions: string }> = 
       "\"yes\"/\"no\" for a decision, \"body\" for a loop, \"bad\": true for an end that's an error or refusal, " +
       "\"detail\": [node...] for the steps inside a box, and optionally \"fn\". A decision cites its if/switch line, an end " +
       "its return/throw line. codeistory rejects the chart with a list of what to fix.",
+  },
+  journey: {
+    version: "journey-1",
+    instructions:
+      "Order this app's entry points into its critical path: the main journey a user (or the code, for a CLI) goes " +
+      "through, start to finish, in 2-7 steps. Leave out admin, maintenance and secondary entry points. Each step " +
+      "is a short plain sentence under 60 characters and names the entry point it opens. JSON text: " +
+      "{\"summary\": \"what the app does, one sentence\", \"steps\": [{\"text\": \"Sign up\", \"entry\": \"POST /signup\"}]}; add " +
+      "\"path\" to a step when two entry points share a label. No citations list is needed.",
   },
   step: {
     version: "step-1",
@@ -152,6 +164,10 @@ function folderFiles(db: DB, dir: string): { files: string[]; hash: string } {
 }
 
 function targetOf(db: DB, kind: Kind, target: string, repo?: string): Target | null {
+  if (kind === "journey") {
+    const f = journeyFacts(db, target);
+    return f ? { hash: f.hash, name: target, scope: "chart" } : null;
+  }
   if (kind === "chart") {
     if (!repo) return null;
     const f = chartFacts(repo, db, target);
@@ -213,10 +229,34 @@ function readLines(repo: string, path: string): string[] | null {
 }
 
 /** Store one inference after checking its target and every citation. */
+/** Store a model's result if it checks out. Recording changes what search knows, so it's marked for a rebuild. */
 export function record(db: DB, repo: string, input: RecordInput): { ok: true; id: number } | { ok: false; errors: string[] } {
+  const r = recordInner(db, repo, input);
+  if (r.ok) db.prepare("INSERT OR REPLACE INTO meta VALUES ('search_stale', '1')").run();
+  return r;
+}
+
+function recordInner(db: DB, repo: string, input: RecordInput): { ok: true; id: number } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   const kind = input.kind;
   if (!PROMPTS[kind]) return { ok: false, errors: [`unknown kind '${kind}'`] };
+  if (kind === "journey") {
+    const f = journeyFacts(db, input.target);
+    if (!f) return { ok: false, errors: [`no app '${input.target}' with entry points (targets look like app:<name>; see cis apps)`] };
+    let j: Journey | null = null;
+    try {
+      j = JSON.parse(input.text);
+    } catch {}
+    if (!j) return { ok: false, errors: ['text must be the journey as JSON: {"summary": "...", "steps": [{"text", "entry"}]}'] };
+    const errs = checkJourney(j, f);
+    if (errs.length) return { ok: false, errors: errs };
+    const version = input.promptVersion ?? PROMPTS.journey.version;
+    db.prepare("DELETE FROM inferences WHERE kind = 'journey' AND target = ? AND content_hash = ? AND prompt_version = ?").run(input.target, f.hash, version);
+    const res = db
+      .prepare("INSERT INTO inferences (kind, target, content_hash, prompt_version, model, text, citations, confidence, created_at) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run("journey", input.target, f.hash, version, input.model ?? "unknown", JSON.stringify(j), "[]", input.confidence ?? null, Math.floor(Date.now() / 1000));
+    return { ok: true, id: Number(res.lastInsertRowid) };
+  }
   if (kind === "chart") {
     // A drawn flowchart: its "at" fields are the citations, checked against the flow (chart.ts).
     const f = chartFacts(repo, db, input.target);
@@ -309,8 +349,8 @@ export function current(db: DB, kind: Kind, target: string, repo?: string): { te
   const t = targetOf(db, kind, target, repo);
   if (!t) return null;
   // A chart drawn under older rules (a looser prompt version) doesn't count: it may hide branches the rules now require.
-  const row = (kind === "chart"
-    ? db.prepare("SELECT text, model, citations FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? AND prompt_version = ? ORDER BY created_at DESC, id DESC LIMIT 1").get(kind, target, t.hash, PROMPTS.chart.version)
+  const row = (kind === "chart" || kind === "journey"
+    ? db.prepare("SELECT text, model, citations FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? AND prompt_version = ? ORDER BY created_at DESC, id DESC LIMIT 1").get(kind, target, t.hash, PROMPTS[kind].version)
     : db.prepare("SELECT text, model, citations FROM inferences WHERE kind = ? AND target = ? AND content_hash = ? ORDER BY created_at DESC, id DESC LIMIT 1").get(kind, target, t.hash)) as
     | { text: string; model: string; citations: string }
     | undefined;
@@ -369,6 +409,25 @@ export function pending(db: DB, repo: string, kind: Kind, opts: { app?: string; 
   if (kind === "finding") throw new UserError("findings come from a review (`/codeistory:review`), not from pending work");
   if (kind === "feature" || kind === "module") return pendingFiles(db, repo, kind, opts);
   if (kind === "why") return pendingWhy(db, repo, opts.limit ?? 20);
+  if (kind === "journey") {
+    const apps = (opts.app ? [{ name: opts.app }] : db.prepare("SELECT name FROM apps").all()) as { name: string }[];
+    const items: any[] = [];
+    for (const a of apps) {
+      const target = `app:${a.name}`;
+      if (current(db, "journey", target, repo)) continue;
+      const entries = db.prepare("SELECT kind, label, path FROM entries WHERE app = ? ORDER BY kind, label").all(a.name) as { kind: string; label: string; path: string }[];
+      if (entries.length < 2) continue;
+      items.push({
+        kind: "journey",
+        target,
+        entries: entries.map((e) => {
+          const c = current(db, "chart", chartKey(db, a.name, e.label, e.path), repo);
+          return { kind: e.kind, entry: e.label, path: e.path, does: c ? (JSON.parse(c.text).summary ?? null) : null };
+        }),
+      });
+    }
+    return { instructions: PROMPTS.journey.instructions, promptVersion: PROMPTS.journey.version, items, remaining: 0, estimate: { targets: items.length, tokensApprox: items.length * 1500 } };
+  }
   if (kind === "chart") {
     const r = pendingCharts(repo, db, { app: opts.app, limit: opts.limit ?? 10 }, (t) => !!current(db, "chart", t, repo));
     const est = { targets: r.items.length + r.remaining, tokensApprox: r.items.reduce((s, i) => s + Math.ceil(i.outline.length / 3.5) + 900, 0) };

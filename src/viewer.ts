@@ -8,6 +8,7 @@
  */
 
 import { chartKey, parseChart } from "./chart.ts";
+import * as searchMod from "./search.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { e2eFlow, type E2E, type Expanded, type FlowStart, type Target } from "./e2e.ts";
@@ -182,8 +183,9 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
       annotate(f);
       const { overlay, ...rest } = f;
       // a model-drawn chart for this entry (inference kind "chart"), when one exists for the code as it is now
-      const drawn = current(db, "chart", chartKey(e.app, e.label), repo);
-      flows.push({ ...rest, health: overlay?.stats ?? null, chart: drawn ? { ...parseChart(drawn.text), model: drawn.model } : null });
+      const key = chartKey(db, e.app, e.label, e.path);
+      const drawn = current(db, "chart", key, repo);
+      flows.push({ ...rest, key, health: overlay?.stats ?? null, chart: drawn ? { ...parseChart(drawn.text), model: drawn.model } : null });
       flowCount++;
     }
     data.push({
@@ -202,6 +204,11 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
       files,
       entries: entries.map((e) => ({ kind: e.kind, label: e.label, path: e.path, line: e.line, tests: e.tests })),
       flows,
+      // the app's critical path across its entry points, if a model has ordered them (inference kind "journey")
+      journey: (() => {
+        const j = current(db, "journey", `app:${app.name}`, repo);
+        return j ? { ...JSON.parse(j.text), model: j.model } : null;
+      })(),
     });
   }
   const payload = {
@@ -211,6 +218,17 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
     changeMap: !!meta.replay_head,
     coverage: JSON.parse(meta.coverage_reports ?? "[]").length > 0,
     apps: data,
+    // Search, in the page: the same rows as `cis search`, trimmed so the page stays small.
+    search: (() => {
+      const { buildSearch } = searchMod;
+      if (!db.prepare("SELECT 1 FROM search LIMIT 1").get() || (db.prepare("SELECT value FROM meta WHERE key = 'search_stale'").get() as { value: string } | undefined)?.value === "1") {
+        buildSearch(repo, db);
+        db.prepare("INSERT OR REPLACE INTO meta VALUES ('search_stale', '0')").run();
+      }
+      return (db.prepare("SELECT kind, ref, path, line, name, meaning, docs, strings, code FROM search").all() as any[]).map((r) => [
+        r.kind, r.ref, r.path, Number(r.line), r.name, r.meaning, String(r.docs).slice(0, 300), String(r.strings).slice(0, 300), String(r.code).slice(0, 700),
+      ]);
+    })(),
   };
   // </script> inside the JSON would end the script tag early; escape it.
   const json = JSON.stringify(payload).replace(/</g, "\\u003c");

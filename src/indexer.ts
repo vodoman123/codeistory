@@ -6,6 +6,7 @@
  * the cached per-file facts.
  */
 
+import { buildSearch } from "./search.ts";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -348,6 +349,9 @@ export async function build(
   db.exec("BEGIN");
   saveStaleDocs(db, stale);
   db.exec("COMMIT");
+  // ---- search (src/search.ts): last, so it covers entries, functions and what models wrote
+  buildSearch(repo, db);
+  db.prepare("INSERT OR REPLACE INTO meta VALUES ('search_stale', '0')").run();
   db.close();
   stats.seconds = Math.round((Date.now() - t0) / 10) / 100;
   return stats;
