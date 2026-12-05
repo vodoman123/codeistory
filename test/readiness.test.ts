@@ -144,3 +144,30 @@ test("the review card warns when a change adds a failure nothing reports, or rem
   assert.ok(problems.some((p: string) => /removes a metric: metrics\.increment\('payments'\)/.test(p)), problems.join("\n"));
   assert.match(renderCard(card, true), /adds a failure nothing reports/);
 });
+
+test("tests that drive the app from outside reach entry points: tRPC paths, URLs, OpenAPI paths; mounts don't count", async () => {
+  const { linkHttpTests } = await import("../src/httptests.ts");
+  const { parseFile, initParsers } = await import("../src/parse.ts");
+  await initParsers();
+  const r = mkdtempSync(join(tmpdir(), "cis-e2e-tests-"));
+  const files: Record<string, string> = {
+    "server/distribute-envelope.ts": "export const distributeEnvelopeRoute = authenticatedProcedure.meta(distributeEnvelopeMeta).mutation(async () => 1);\n",
+    "server/distribute-envelope.types.ts": "export const distributeEnvelopeMeta: Meta = {\n  openapi: { method: 'POST', path: '/envelope/distribute' },\n};\n",
+    "server/sign-field.ts": "export const signEnvelopeFieldRoute = procedure.mutation(async () => 1);\n",
+    "e2e/send.spec.ts": "test('send', async () => {\n  await request.post(`${base}/envelope/distribute`, {});\n  await page.goto(`/sign/${token}`);\n  await fetch(`${base}/api/trpc/envelope.field.sign`);\n  await page.goto(`${base}/`);\n});\n",
+  };
+  for (const [p, t] of Object.entries(files)) {
+    mkdirSync(dirname(join(r, p)), { recursive: true });
+    writeFileSync(join(r, p), t);
+  }
+  const facts = new Map(Object.entries(files).map(([p, t]) => [p, parseFile(p, t)!]));
+  const e = (kind: string, label: string, path: string) => ({ app: "web", kind, label, path, line: 1, targetId: null, span: null, module: false }) as any;
+  const links = linkHttpTests(r, facts, [
+    e("procedure", "mutation distributeEnvelope", "server/distribute-envelope.ts"),
+    e("procedure", "mutation signEnvelopeField", "server/sign-field.ts"),
+    e("screen", "screen /sign/:token", "app/routes/sign.tsx"),
+    e("route", "GET /", "app/routes/index.tsx"),
+    e("route", "USE /api/trpc/*", "server/router.ts"),
+  ]);
+  assert.deepEqual(links.map((l) => l.label).sort(), ["mutation distributeEnvelope", "mutation signEnvelopeField", "screen /sign/:token"]);
+});

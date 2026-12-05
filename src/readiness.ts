@@ -252,6 +252,8 @@ export interface Readiness {
   signals: Record<SignalKind, number>; // across the whole flow
   successSignal: "metric" | "event" | "log" | null; // the strongest signal outside catch blocks and failure branches
   tested: { functions: number; withTests: number };
+  /** Tests that drive this entry from outside (HTTP, a browser, a tRPC client): they reach its whole flow. */
+  e2eTests: string[];
 }
 
 export function readinessOf(repo: string, db: DB, start: FlowStart, handlers: GlobalHandler[]): Readiness | null {
@@ -273,11 +275,12 @@ export function readinessOfFlow(db: DB, flow: E2E, entryKind: string, handlers: 
   const fnRanges: Readiness["fns"] = [];
   const spots: Readiness["spots"] = [];
   const testsOf = db.prepare("SELECT tests FROM functions WHERE id = ?");
+  const e2eTests = (db.prepare("SELECT DISTINCT test FROM entry_tests WHERE app = ? AND label = ? AND path = ?").all(flow.entry.app, flow.entry.label, flow.entry.path) as { test: string }[]).map((r) => r.test);
   const indirect = db.prepare("SELECT 1 FROM indirect_tests WHERE fid = ? LIMIT 1");
   const visit = (x: Expanded) => {
     if (x.fid && !fns.has(x.fid)) {
       const t = (testsOf.get(x.fid) as { tests: string } | undefined)?.tests ?? "[]";
-      fns.set(x.fid, t !== "[]" || !!indirect.get(x.fid));
+      fns.set(x.fid, e2eTests.length > 0 || t !== "[]" || !!indirect.get(x.fid));
       fnRanges.push({ path: x.path, start: x.start, end: x.end, tested: fns.get(x.fid)! });
     }
     const walk = (steps: Step[], failing: boolean) => {
@@ -315,6 +318,7 @@ export function readinessOfFlow(db: DB, flow: E2E, entryKind: string, handlers: 
     signals: counts,
     successSignal: success,
     tested: { functions: fns.size, withTests: [...fns.values()].filter(Boolean).length },
+    e2eTests,
   };
 }
 

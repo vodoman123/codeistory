@@ -7,6 +7,7 @@
  */
 
 import { buildSearch } from "./search.ts";
+import { linkHttpTests } from "./httptests.ts";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -298,9 +299,14 @@ export async function build(
   // ---- entry points (#31)
   db.exec("DELETE FROM entries");
   const insEntry = db.prepare("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,?)");
-  for (const e of collectEntries(ws.apps, facts, links)) {
+  const allEntries = collectEntries(ws.apps, facts, links);
+  for (const e of allEntries) {
     insEntry.run(e.app, e.kind, e.label, e.path, e.line, e.targetId, e.span?.[0] ?? null, e.span?.[1] ?? null, e.module ? 1 : 0);
   }
+  // tests that reach entry points from outside (HTTP, a browser, a tRPC client): #53
+  db.exec("DELETE FROM entry_tests");
+  const insEntryTest = db.prepare("INSERT INTO entry_tests VALUES (?,?,?,?)");
+  for (const t of linkHttpTests(repo, facts, allEntries)) insEntryTest.run(t.app, t.label, t.path, t.test);
 
   // ---- apps (#29)
   db.exec("DELETE FROM apps");
