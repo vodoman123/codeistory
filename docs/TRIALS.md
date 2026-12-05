@@ -52,3 +52,28 @@ dates filled in automatically, before the field is locked and saved.
   code; at 5,000 functions that's the main thing between a name search and a meaning search.
 - The page is 8 MB; flows for 321 entries are embedded up front. Loading flows on demand would cut it.
 - The journey covers the tRPC package; a cross-app journey (web screen → procedure → lib) isn't drawn yet.
+
+### Does the index make AI cheaper? (measured, 2026-12-05)
+
+Five questions about Documenso, each answered by two fresh agents with the same instructions: one with grep,
+glob, read and git only, one also with the `cis` CLI. Graded against answers worked out beforehand.
+
+| Question | grep only (tokens, calls, time) | with codeistory | Answers |
+|---|---|---|---|
+| Checks that reject signing a field | 43.4k, 5, 19 s | 40.4k, 5, 18 s | both complete |
+| Real callers of `sendDocument`, and tests | 37.9k, 3, 15 s | 36.4k, 4, 18 s | both exact; the cis agent had to discard the index's same-name links |
+| Fix commits to `completeDocumentWithToken` | 35.2k, 1, 12 s | 33.8k, 2, 10 s | both right on the latest; 13 (every `fix:` commit, `git log -L`) vs 10 (main line only) |
+| Accepting an invitation, and concurrent accepts | 37.4k, 5, 18 s | 38.1k, 3, 16 s | both found the seat-count race |
+| Where the document limit is enforced | 35.1k, 2, 11 s | 41.0k, 6, 25 s | both right |
+| **Total** | **189.1k** | **189.7k** | 10 of 10 correct |
+
+**No saving.** About 31k of each run is the agent's fixed starting context; the work itself was about 35k
+either way. The estimate this replaced (10x fewer tokens) assumed agents read whole files; they grep for a name
+and read a few lines, which is already cheap, and Documenso is well named. codeistory's flow output is verbose,
+and its same-name links cost the agent a check. These questions all named their target, grep's best case;
+open-ended tasks ("what's risky in this PR?", "find a bug in billing") are untested. Without being asked,
+`cis edges` flagged the invitation race in 14 s and no model tokens. Both agents found it only because the
+question pointed at it.
+
+Follow-ups: say in `cis history` that fixes are counted on the main line; drop same-name links when the
+caller's imports point elsewhere; terser flow output for agents.
