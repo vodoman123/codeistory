@@ -648,7 +648,16 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     var steps = j.steps.map(function (s, i) {
       var idx = flowIndexOf(s), fl = a.flows[idx];
       var said = fl && ((fl.chart && fl.chart.summary) || fl.root.summary);
-      return { chart: true, k: "do", calls: [], lines: [], label: s.text, at: s.entry + (said ? " · " + said : ""), npath: "j" + i, targets: [], journeyFlow: idx };
+      // the critical path's steps say how ready each entry is: failures nothing reports, success nothing measures
+      var marks = [];
+      var rd = fl && fl.readiness;
+      if (rd) {
+        var silent = rd.failures.filter(function (x) { return !x.observed && !x.expected && !x.local; }).length;
+        if (silent) marks.push({ t: "⚠ " + silent + " unreported", c: "bad" });
+        if (rd.success === "metric" || rd.success === "event") marks.push({ t: rd.success === "metric" ? "▲ metric" : "◆ event", c: "good" });
+        else marks.push({ t: "no success metric", c: "warn" });
+      }
+      return { chart: true, k: "do", calls: [], lines: [], label: s.text, at: s.entry + (said ? " · " + said : ""), npath: "j" + i, targets: [], journeyFlow: idx, marks: marks.length ? marks : null };
     });
     var box = el("div", "chartwrap");
     box.appendChild(drawChart({ name: a.name, steps: steps }, { code: true, startText: "Start", endText: "Done" }, function (t) {
@@ -775,7 +784,7 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
     var cur = levels[levels.length - 1];
     var sub = el("div", "w", fnHealth(cur.flow)); if (levels.length > 1) wrap.appendChild(sub);
     var box = el("div", "chartwrap");
-    box.appendChild(drawChart(cur.flow, { code: state.code, title: levels.length === 1 ? f.entry.label : cur.name }, function (t) {
+    box.appendChild(drawChart(cur.flow, { code: state.code, title: levels.length === 1 ? f.entry.label : cur.name, ready: f, path: cur.flow.path }, function (t) {
       state.stack = state.stack.concat([{ name: t.call + "()", flow: t.flow }]); drawFlow(); $("flow").scrollTop = 0;
     }));
     wrap.appendChild(box);
@@ -959,15 +968,23 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
       return { w: w4, h: h4, cx: X3, els: els4, open: open4 };
     }
     if (s.k === "return" || s.k === "throw") {
+      stepMarks(s, ctx);
       var t = textBox("end", s, ctx, { tag: tag, open: opens[0] }); t.bad = s.k === "throw" || /\b[45]\d\d\b/.test(s.value) || (!!s.label && /^(stop|fail|reject|deny|abort)|\bfails?\b|\berror\b/i.test(s.label));
       return { w: t.w, h: t.h, cx: t.w / 2, els: [t], open: false };
     }
     if (s.k === "jump") { var j = textBox("end", s, ctx, { tag: tag, open: s.detail && s.detail.length ? opens[0] : null }); j.done = true; return { w: j.w, h: j.h, cx: j.w / 2, els: [j], open: false }; }
+    stepMarks(s, ctx);
     var b = textBox("box", s, ctx, { tag: tag, open: opens[0] });
     b.bound = bound[0];
     return { w: b.w, h: b.h, cx: b.w / 2, els: [b], open: true };
   }
 
+  // "Every step": a step's own lines get the same readiness marks as a model-drawn box
+  function stepMarks(s, ctx) {
+    if (s.chart || s.marks || !ctx.ready || !ctx.path || !s.line) return;
+    var ls = s.k === "do" && s.lines && s.lines.length ? s.lines : [s.line];
+    s.marks = readyMarks(ctx.ready, { at: ctx.path + ":" + Math.min.apply(null, ls) + "-" + Math.max.apply(null, ls) });
+  }
   function drawChart(f, ctx, onOpen) {
     var start = { t: "start", x: 0, y: 0, w: BOX_W, h: 0, lines: wrapText(ctx.startText || (f.summary ? f.summary : "Start: " + (ctx.title || f.name)), 34).slice(0, 3) };
     start.h = start.lines.length * LINE + 18;

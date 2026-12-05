@@ -99,3 +99,24 @@ test("flowchart labels: a model's step and branch labels ride on the flow's step
   assert.doesNotMatch(pay, /use strict/, "a bare string statement isn't a step");
   assert.match(page.html, /function drawChart/, "the page draws flowcharts");
 });
+
+test("readiness rides on each flow: failures, signals, and the lines tests ran when there's a coverage report", async () => {
+  const r = mkdtempSync(join(tmpdir(), "cis-view-ready-"));
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  write(r, "package.json", JSON.stringify({ name: "api", dependencies: { express: "4" } }));
+  write(r, "src/server.ts", "import { pay } from './pay';\napp.post('/pay', (req, res) => {\n  res.json(pay(req.body));\n});\n");
+  write(r, "src/pay.ts", "export function pay(order) {\n  if (!order.total) throw new Error('empty');\n  metrics.increment('payments');\n  return order.total;\n}\n");
+  // pay() ran, but never with an empty order
+  write(r, "coverage/lcov.info", "SF:src/pay.ts\nDA:1,3\nDA:2,0\nDA:3,3\nDA:4,3\nend_of_record\n");
+  await build(r, { reports: [join(r, "coverage/lcov.info")] });
+  const db = connect(r);
+  const page = await buildView(r, db);
+  db.close();
+  const flow = embedded(page.html).apps[0].flows[0];
+  assert.equal(flow.readiness.success, "metric");
+  assert.deepEqual(flow.readiness.failures.map((f: any) => [f.at, f.expected, f.observed]), [["src/pay.ts:2", false, null]], "no handler: nothing reports it");
+  assert.deepEqual(flow.readiness.cov["src/pay.ts"], { 1: 3, 2: 0, 3: 3, 4: 3 });
+  assert.ok(flow.readiness.spots.some((s: any) => s.kinds.includes("metric")));
+  assert.match(page.html, /never run by tests/, "the page marks boxes from coverage");
+  assert.match(page.html, /no success metric/, "the critical path's steps say when success isn't measured");
+});
