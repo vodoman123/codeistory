@@ -199,6 +199,32 @@ h2.section { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; 
 .sub-flow > .sh { font-family: var(--mono); font-size: 12.5px; font-weight: 600; margin-bottom: 4px; }
 .sub-flow > .sh small { font-weight: 400; color: var(--muted); font-family: var(--sans); }
 
+/* requirements */
+.req { padding: 14px 16px; margin-bottom: 12px; }
+.req.dim { opacity: .6; }
+.req.inrail { padding: 10px 12px; box-shadow: none; margin-bottom: 8px; }
+.rh { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.rh .rt { font-size: 15.5px; }
+.ro { color: var(--ink2); margin: 6px 0 8px; font-size: 14px; }
+.rflows { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.rflows .chip { cursor: pointer; text-decoration: none; }
+.rflows .chip.missing { color: var(--bad); border-style: dashed; cursor: default; }
+.crit { border-top: 1px solid var(--line); padding: 8px 0 6px; font-size: 14px; }
+.crit .ch { display: flex; gap: 7px; align-items: baseline; flex-wrap: wrap; }
+.crit .cm { width: 16px; text-align: center; font-weight: 700; color: var(--muted); }
+.crit .cm.good { color: var(--good); } .crit .cm.bad { color: var(--bad); }
+.ev { font-size: 12.5px; color: var(--muted); margin: 3px 0 0 23px; }
+.ev.good { color: var(--good); } .ev.bad { color: var(--bad); }
+.acts { display: flex; gap: 8px; margin: 10px 0 6px; flex-wrap: wrap; }
+.btn { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13.5px; font-weight: 550; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.toolbar2 { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin: 18px 0 14px; }
+.rform { background: var(--panel); border: 1px solid var(--accent); border-radius: var(--r); padding: 14px 16px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 6px; }
+.rform label { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-top: 6px; }
+.rform input, .rform textarea { font: inherit; font-size: 14px; color: var(--ink); background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+.att .btn { margin-left: auto; align-self: center; }
+
 /* files */
 .ftable { width: 100%; border-collapse: collapse; font-size: 14px; }
 .ftable th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 650; padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; white-space: nowrap; user-select: none; }
@@ -272,6 +298,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   <select id="app" class="appsel" aria-label="App"></select>
   <nav class="tabs" role="tablist">
     <button role="tab" id="tab-overview" aria-selected="true">Overview</button>
+    <button role="tab" id="tab-reqs" aria-selected="false">Requirements</button>
     <button role="tab" id="tab-flows" aria-selected="false">How it works</button>
     <button role="tab" id="tab-files" aria-selected="false">Files</button>
   </nav>
@@ -285,6 +312,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
 </header>
 <main>
   <section class="view on" id="view-overview"><div class="scroll" id="overview"></div></section>
+  <section class="view" id="view-reqs"><div class="scroll" id="reqsview"></div></section>
   <section class="view" id="view-flows">
     <aside class="side"><div class="filter"><input type="search" id="ffilter" placeholder="Filter" aria-label="Filter flows" autocomplete="off"></div><div class="list" id="entries"></div></aside>
     <div class="scroll" id="flowscroll"><div class="fpage" id="flow"></div></div>
@@ -421,8 +449,8 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   // ---------------------------------------------------------------- tabs
   function setTab(t) {
     state.tab = t;
-    ["overview", "flows", "files"].forEach(function (x) { $("tab-" + x).setAttribute("aria-selected", x === t); $("view-" + x).classList.toggle("on", x === t); });
-    if (t === "overview") drawOverview(); else if (t === "flows") { drawEntries(); drawFlow(); } else drawFiles();
+    ["overview", "reqs", "flows", "files"].forEach(function (x) { $("tab-" + x).setAttribute("aria-selected", x === t); $("view-" + x).classList.toggle("on", x === t); });
+    if (t === "overview") drawOverview(); else if (t === "reqs") drawReqs(); else if (t === "flows") { drawEntries(); drawFlow(); } else drawFiles();
   }
   function openFlow(i) { state.flow = i; state.fview = "auto"; state.sstack = []; state.stack = []; state.hl = null; state.pick = null; setTab("flows"); $("flowscroll").scrollTop = 0; }
   function flowIndexOf(step) {
@@ -488,6 +516,20 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     }
 
     // at a glance
+    if (RQ) {
+      var aflows = RQ.flows.filter(function (x) { return x.app === a.name; }), acov = aflows.filter(function (x) { return x.covered; }).length;
+      var areqs = RQ.reqs.filter(function (r) { return r.app === a.name || r.flowsFound.some(function (x) { return x.app === a.name; }); });
+      var acrit = areqs.reduce(function (s, r) { return s + (r.status === "rejected" ? 0 : r.criteria.length); }, 0), aver = areqs.reduce(function (s, r) { return s + (r.status === "rejected" ? 0 : r.verified); }, 0);
+      var waiting = areqs.filter(function (r) { return r.status === "inferred" || r.status === "proposed"; }).length;
+      p.appendChild(el("h2", "section", "Requirements"));
+      var rs2 = el("div", "stats");
+      add(rs2,
+        statCard("Flows covered", acov + " of " + aflows.length, "by a requirement people confirmed", aflows.length && acov === aflows.length ? "good" : acov ? "warn" : "bad"),
+        statCard("Criteria verified", aver + " of " + acrit, "by tests, captures, or a model checking the code", acrit && aver === acrit ? "good" : "warn"),
+        statCard("Waiting for confirmation", String(waiting), waiting ? "drafted from code: confirm, change or reject" : "every requirement is agreed", waiting ? "warn" : "good"));
+      rs2.style.cursor = "pointer"; rs2.onclick = function () { setTab("reqs"); };
+      p.appendChild(rs2);
+    }
     p.appendChild(el("h2", "section", "At a glance"));
     var fns = 0, untested = 0; a.files.forEach(function (f) { fns += f.functions; untested += f.untested; });
     var pct = fns ? Math.round(100 * (fns - untested) / fns) : 0;
@@ -937,7 +979,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     }
     var rail = el("div", "rail");
     var rs = railStep(); rs.id = "railstep";
-    add(rail, railShot(f), rs, railFailures(f));
+    add(rail, railReqs(f), railShot(f), rs, railFailures(f));
     add(grid, card, rail);
     wrap.appendChild(grid);
   }
@@ -1241,6 +1283,151 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     return svg;
   }
 
+  // ---------------------------------------------------------------- requirements (#62)
+  // What people agreed the code should do, on the flows it governs, with the evidence that it does. Served by
+  // cis serve, the page can confirm, change, reject and add requirements: edits are written to reqs/*.md.
+  var SERVED = !!window.CIS_SERVE;
+  var RQ = D.reqs;
+  var STATUS_WORDS = { inferred: ["Drafted from code", "warn"], proposed: ["Proposed", ""], confirmed: ["Confirmed", "good"], changed: ["Changed: code must follow", "warn"], rejected: ["Not intended", "bad"] };
+  var STATE_MARK = { verified: ["✓", "good"], failing: ["✗", "bad"], unverified: ["·", ""] };
+  function reqById(id) { return RQ ? RQ.reqs.filter(function (r) { return r.id === id; })[0] : null; }
+  function api(path, body) {
+    return fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-cis": "1" }, body: JSON.stringify(body) }).then(function (res) {
+      return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || res.statusText); return j; });
+    });
+  }
+  function act(promise) { promise.then(function () { location.reload(); }, function (e) { alert("Not saved: " + e.message); }); }
+  function openFlowRef(ref) {
+    for (var ai = 0; ai < D.apps.length; ai++) {
+      var fi = -1;
+      D.apps[ai].flows.forEach(function (f, i) { if (fi < 0 && f.entry.label === ref.label && f.entry.path === ref.path) fi = i; });
+      if (fi >= 0) { state.app = ai; $("app").value = ai; openFlow(fi); return; }
+    }
+  }
+  function statusPill(r) { var w = STATUS_WORDS[r.status] || [r.status, ""]; return el("span", "pill " + w[1], w[0]); }
+  function criterionRow(c) {
+    var row = el("div", "crit"), m = STATE_MARK[c.state] || ["·", ""];
+    var head = el("div", "ch");
+    add(head, el("span", "cm " + m[1], m[0]), el("b", null, c.id), el("span", null, " " + c.text), el("span", "pill", c.verify));
+    row.appendChild(head);
+    (c.evidence || []).forEach(function (e) {
+      var ev = el("div", "ev " + (e.ok === true ? "good" : e.ok === false ? "bad" : ""));
+      ev.appendChild(document.createTextNode((e.kind === "test" ? "Test: " : e.kind === "model" ? "Checked by a model: " : e.kind === "capture" ? "Live: " : e.kind === "metric" ? "Metric: " : "Alert: ") + e.text));
+      if (e.at) ev.appendChild(el("span", "mono muted", "  " + e.at));
+      row.appendChild(ev);
+    });
+    if (!(c.evidence || []).length) row.appendChild(el("div", "ev", c.verify === "test" ? "No test names it yet (R-xxx/" + c.id + " in a test's name, or tests: in the file)." : c.verify === "screen" || c.verify === "api" ? "Nothing captured to check yet (cis shots)." : "Not checked yet."));
+    return row;
+  }
+  function editForm(r, onDone) {
+    var f = el("div", "rform");
+    var t = el("input"); t.value = r ? r.title : ""; t.placeholder = "Title: what someone can do";
+    var o = el("textarea"); o.value = r ? r.outcome : ""; o.placeholder = "The outcome, in a sentence or two"; o.rows = 2;
+    var cr = el("textarea"); cr.rows = 5; cr.placeholder = "One acceptance criterion per line. End a line with | test, | screen, | api, | code or | metric";
+    cr.value = r ? r.criteria.map(function (c) { return c.text + " | " + c.verify; }).join("\n") : "";
+    var fl = el("input"); fl.placeholder = "Flows, comma separated (GET /api/items/, screen /items)"; fl.value = r ? r.flows.join(", ") : (state.newFlow || "");
+    add(f, el("label", null, "Title"), t, el("label", null, "Outcome"), o, el("label", null, "Acceptance criteria"), cr, el("label", null, "Flows"), fl);
+    var save = el("button", "btn primary", r ? "Save change" : "Add requirement"), cancel = el("button", "btn", "Cancel");
+    save.onclick = function () {
+      var crit = cr.value.split("\n").map(function (l) { return l.trim(); }).filter(Boolean).map(function (l, i) {
+        var m = /^(.*?)\s*\|\s*(test|screen|api|code|metric)\s*$/.exec(l), old = r && r.criteria[i];
+        return { id: "A" + (i + 1), text: m ? m[1] : l, verify: m ? m[2] : (old ? old.verify : "test"), at: old && old.text === (m ? m[1] : l) ? old.at : [], tests: old && old.text === (m ? m[1] : l) ? old.tests : [] };
+      });
+      var flows = fl.value.split(",").map(function (x) { return x.trim(); }).filter(Boolean);
+      if (r) act(api("/api/reqs/" + r.id, { title: t.value, outcome: o.value, criteria: crit, flows: flows }));
+      else act(api("/api/reqs", { title: t.value, outcome: o.value, criteria: crit, flows: flows, app: app().name }));
+    };
+    cancel.onclick = onDone;
+    add(f, add(el("div", "acts"), save, cancel));
+    return f;
+  }
+  function reqCard(r, compact) {
+    var c = el("div", "card req" + (r.status === "rejected" ? " dim" : ""));
+    var h = el("div", "rh");
+    add(h, el("span", "mono muted", r.id), el("b", "rt", r.title), statusPill(r));
+    if (r.drift) h.appendChild(el("span", "pill warn", "code changed since confirmed"));
+    var n = r.criteria.length;
+    h.appendChild(el("span", "pill " + (r.failing ? "bad" : r.verified === n && n ? "good" : ""), r.verified + "/" + n + " verified"));
+    c.appendChild(h);
+    if (r.outcome) c.appendChild(el("div", "ro", r.outcome));
+    var fl = el("div", "rflows");
+    r.flowsFound.forEach(function (x) { var a = el("a", "chip", x.name); a.onclick = function () { openFlowRef(x); }; fl.appendChild(a); });
+    r.flowsMissing.forEach(function (x) { fl.appendChild(el("span", "chip missing", x + " (not built)")); });
+    c.appendChild(fl);
+    if (!compact) r.criteria.forEach(function (cr) { c.appendChild(criterionRow(cr)); });
+    else r.criteria.filter(function (cr) { return cr.state !== "verified"; }).slice(0, 3).forEach(function (cr) { c.appendChild(criterionRow(cr)); });
+    if (SERVED) {
+      var acts = el("div", "acts");
+      if (r.status !== "confirmed") { var b1 = el("button", "btn primary", r.status === "changed" ? "Confirm as built" : "Confirm"); b1.title = "Yes: this is what it should do"; b1.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "confirmed" })); }; acts.appendChild(b1); }
+      var b2 = el("button", "btn", "Change"); b2.onclick = function () { c.replaceWith(editForm(r, function () { location.reload(); })); }; acts.appendChild(b2);
+      if (r.status !== "rejected") { var b3 = el("button", "btn", "Not intended"); b3.title = "The code does this, but it shouldn't: a bug"; b3.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "rejected" })); }; acts.appendChild(b3); }
+      c.appendChild(acts);
+    }
+    c.appendChild(el("div", "mono muted small", r.path));
+    return c;
+  }
+  function drawReqs() {
+    var box = $("reqsview"); box.innerHTML = "";
+    var p = el("div", "page"); box.appendChild(p);
+    p.appendChild(add(el("div", "hero"), el("h1", null, "Requirements"), el("div", "what", "What people agreed the code should do, on the flows it governs, with the evidence that it does.")));
+    if (!RQ) {
+      p.appendChild(add(el("div", "card"), el("div", "empty", "No requirements yet. Draft them from the code with /codeistory:reqs in Claude Code (or cis reqs draft <app>), then confirm or change them here.")));
+      return;
+    }
+    var t = RQ.totals, a = app();
+    var mine = RQ.reqs.filter(function (r) { return !r.app || r.app === a.name || r.flowsFound.some(function (x) { return x.app === a.name; }); });
+    var flows = RQ.flows.filter(function (f) { return f.app === a.name; });
+    var cov = flows.filter(function (f) { return f.covered; }).length;
+    var crit = mine.reduce(function (s, r) { return s + (r.status === "rejected" ? 0 : r.criteria.length); }, 0), ver = mine.reduce(function (s, r) { return s + (r.status === "rejected" ? 0 : r.verified); }, 0), fail = mine.reduce(function (s, r) { return s + r.failing; }, 0);
+    var st = el("div", "stats");
+    add(st,
+      statCard("Flows covered", cov + " of " + flows.length, "by a requirement people confirmed", flows.length && cov === flows.length ? "good" : cov ? "warn" : "bad"),
+      statCard("Criteria verified", ver + " of " + crit, fail ? fail + " failing" : "by tests, captures, or a model checking the code", fail ? "bad" : crit && ver === crit ? "good" : "warn"),
+      statCard("Waiting for confirmation", String(mine.filter(function (r) { return r.status === "inferred" || r.status === "proposed"; }).length), "drafted from code or proposed", null),
+      statCard("Changed", String(mine.filter(function (r) { return r.status === "changed" || r.drift; }).length), "the code must follow, or moved since confirmed", mine.some(function (r) { return r.drift; }) ? "warn" : null));
+    p.appendChild(st);
+    var filters = [["all", "All"], ["confirm", "Needs confirmation"], ["unverified", "Not verified"], ["changed", "Changed"]];
+    var seg = el("div", "seg"); seg.style.marginTop = "22px";
+    filters.forEach(function (fl) { var b = el("button", null, fl[1]); b.setAttribute("aria-selected", (state.rfilter || "all") === fl[0]); b.onclick = function () { state.rfilter = fl[0]; drawReqs(); }; seg.appendChild(b); });
+    var bar = add(el("div", "toolbar2"), seg);
+    if (SERVED) { var nb = el("button", "btn primary", "Add a requirement"); nb.onclick = function () { state.newFlow = ""; p.insertBefore(editForm(null, function () { drawReqs(); }), list); }; bar.appendChild(nb); }
+    p.appendChild(bar);
+    var shown = mine.filter(function (r) {
+      var f = state.rfilter || "all";
+      return f === "all" || (f === "confirm" && (r.status === "inferred" || r.status === "proposed")) || (f === "unverified" && r.verified < r.criteria.length && r.status !== "rejected") || (f === "changed" && (r.status === "changed" || r.drift));
+    });
+    var list = el("div", "reqlist");
+    shown.forEach(function (r) { list.appendChild(reqCard(r, false)); });
+    if (!shown.length) list.appendChild(el("div", "empty", "Nothing here."));
+    p.appendChild(list);
+    var loose = flows.filter(function (f) { return !f.covered; });
+    if (loose.length) {
+      p.appendChild(el("h2", "section", "Flows no confirmed requirement covers (" + loose.length + ")"));
+      var lc = el("div", "card attention");
+      loose.forEach(function (f) {
+        var r = el("div", "att"); r.appendChild(el("span", "dot " + (f.reqs.length ? "warn" : "bad")));
+        r.appendChild(add(el("div"), el("div", "t mono", f.name), el("div", "d", f.reqs.length ? "Drafted in " + f.reqs.join(", ") + ": confirm or change it" : "No requirement says what it should do: write one, or remove it if nobody needs it")));
+        r.onclick = function () { openFlowRef(f); };
+        if (SERVED && !f.reqs.length) { var w = el("button", "btn", "Write one"); w.onclick = function (ev) { ev.stopPropagation(); state.newFlow = f.name; p.insertBefore(editForm(null, function () { drawReqs(); }), list); window.scrollTo(0, 0); }; r.appendChild(w); }
+        lc.appendChild(r);
+      });
+      p.appendChild(lc);
+    }
+  }
+  function railReqs(f) {
+    var c = el("div", "card");
+    c.appendChild(el("h3", null, "Requirements"));
+    var inn = el("div", "in");
+    var ids = f.reqs || [];
+    if (!RQ) inn.appendChild(el("div", "muted", "No requirements yet: draft them from the code with /codeistory:reqs."));
+    else if (!ids.length) {
+      inn.appendChild(el("div", "muted", "No requirement says what this flow should do."));
+      if (SERVED) { var w = el("button", "btn primary", "Write one"); w.onclick = function () { state.newFlow = f.url || f.entry.label; setTab("reqs"); var list = document.querySelector(".reqlist"); if (list) list.parentNode.insertBefore(editForm(null, function () { drawReqs(); }), list); }; inn.appendChild(w); }
+    } else ids.map(reqById).filter(Boolean).forEach(function (r) { var rc = reqCard(r, true); rc.classList.add("inrail"); inn.appendChild(rc); });
+    c.appendChild(inn);
+    return c;
+  }
+
   // ---------------------------------------------------------------- files
   function hierarchy(files) {
     var root = { name: "", path: "", kids: {}, list: [] };
@@ -1489,6 +1676,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
 
   $("tab-overview").onclick = function () { setTab("overview"); };
   $("tab-flows").onclick = function () { setTab("flows"); };
+  $("tab-reqs").onclick = function () { setTab("reqs"); };
   $("tab-files").onclick = function () { setTab("files"); };
   $("app").onchange = function () { state.app = Number(this.value); state.folder = ""; state.sel = null; state.flow = app().journey ? -1 : 0; state.filter = ""; $("ffilter").value = ""; state.allAtt = false; setTab(state.tab); };
   state.flow = app().journey ? -1 : 0;

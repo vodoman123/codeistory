@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS change_tickets (sha TEXT, key TEXT, how TEXT, PRIMARY
 
 -- The inferred layer (#37): what a model wrote, with verified citations. Separate from the facts, keyed by
 -- the target's content hash and the prompt version, so it's never stale and never mistaken for a fact.
+-- A model's verdict on one requirement criterion (#62), for the code and captures it was made against (basis).
+-- Kept across schema changes, like inferences.
+CREATE TABLE IF NOT EXISTS req_verdicts (req TEXT, criterion TEXT, basis TEXT, verdict TEXT, reason TEXT, citations TEXT, model TEXT, created_at INTEGER);
+CREATE INDEX IF NOT EXISTS req_verdicts_key ON req_verdicts(req, criterion, basis);
+
 -- Blame by file (blob + last commit), kept across schema changes: it depends on git, not on codeistory's version,
 -- and re-blaming a large repo is most of a first index.
 CREATE TABLE IF NOT EXISTS blame_cache (path TEXT PRIMARY KEY, blame_key TEXT, blame TEXT);

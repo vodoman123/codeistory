@@ -38,6 +38,13 @@ Commands:
   status                           what the index holds
   tui                              the same, by keyboard in the terminal: map, files, functions, flows, card
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
+  reqs [app]                       requirements: flows covered by confirmed ones, criteria verified, drift
+  reqs draft <app> [--record f]    flows no requirement names, for a model to draft from; --record checks and writes
+  reqs verify [--junit report.xml] test results for criteria; then what a model should judge (code, screens, API)
+  reqs verdict --record f          check and store a model's verdicts
+  reqs confirm|change|reject <id>  set a requirement's status (confirm records the code it was agreed against)
+  reqs new "<title>" [--flow F]    write a proposed requirement
+  serve [--port 4280]              the page with editing: confirm, change or reject requirements on their flows
   launch [app] [--out dir]         a launch readiness review per app, drafted from the code: verdict, risks with
                                    evidence, journeys with screenshots, how it's run, open questions (md + html)
   shots [--init] [--only screens|api] [--app A]
@@ -111,6 +118,11 @@ export async function main(argv: string[]): Promise<number> {
       lanes: { type: "string" },
       init: { type: "boolean", default: false },
       out: { type: "string" },
+      junit: { type: "string", multiple: true },
+      record: { type: "string" },
+      model: { type: "string" },
+      flow: { type: "string", multiple: true },
+      port: { type: "string" },
       only: { type: "string" },
       "allow-remote": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -353,6 +365,63 @@ export async function main(argv: string[]): Promise<number> {
         if (!r) throw new UserError(`no ${file} to import`);
         print(`Imported ${r.imported}; ${r.known} already here; ${r.stale} for code that has changed${r.rejected ? `; ${r.rejected} rejected by the checks` : ""}.`);
       } else throw new UserError("cis ai export | cis ai import [file]");
+      return 0;
+    }
+    case "reqs": {
+      const R = await import("./reqs.ts");
+      const { readFileSync } = await import("node:fs");
+      await initParsers();
+      const db = connect(repo);
+      const sub = rest[0];
+      const readJson = (p: string) => JSON.parse(readFileSync(resolve(p), "utf8"));
+      if (sub === "draft") {
+        const app = rest[1] ?? values.app;
+        if (!app) throw new UserError("cis reqs draft <app>");
+        if (values.record) {
+          const r = R.recordDrafts(repo, db, app, readJson(values.record), values.model);
+          if (r.errors.length) throw new UserError(`not written:\n  ${r.errors.join("\n  ")}`);
+          print(`Wrote ${r.written.length} requirement${r.written.length === 1 ? "" : "s"} (status inferred):\n  ${r.written.join("\n  ")}`);
+        } else printJson(R.draftWork(repo, db, app, limit ?? 12));
+        return 0;
+      }
+      if (sub === "verify") {
+        if (values.junit?.length) {
+          const res = R.readJunit(repo, values.junit.map((p) => resolve(p)), db);
+          if (!values.json) print(`Read ${res.length} test results (${res.filter((x) => x.status === "fail").length} failed).`);
+        }
+        const work = R.verdictWork(repo, db, { app: values.app, limit: limit ?? 20 });
+        if (values.json) printJson(work);
+        else print(`${R.renderCoverage(R.coverage(repo, db, { app: values.app }))}\n\n${work.items.length ? `${work.items.length} criteria for a model to judge (code, screens, API responses): /codeistory:reqs in Claude Code, or cis reqs verify --json` : "Nothing waiting for a model's verdict."}`);
+        return 0;
+      }
+      if (sub === "verdict") {
+        if (!values.record) throw new UserError("cis reqs verdict --record <verdicts.json>");
+        const r = R.recordVerdicts(repo, db, readJson(values.record), values.model);
+        if (r.errors.length) print(`Not stored:\n  ${r.errors.join("\n  ")}`);
+        print(`Stored ${r.recorded} verdict${r.recorded === 1 ? "" : "s"}.`);
+        return r.errors.length ? 1 : 0;
+      }
+      if (sub === "confirm" || sub === "change" || sub === "reject") {
+        if (!rest[1]) throw new UserError(`cis reqs ${sub} <id>`);
+        const r = R.setStatus(repo, db, rest[1], sub === "confirm" ? "confirmed" : sub === "change" ? "changed" : "rejected");
+        print(`${r.id} is ${r.status}${r.confirmed && sub === "confirm" ? ` (against the code as it is: ${r.confirmed.hash})` : ""}: ${r.path}`);
+        return 0;
+      }
+      if (sub === "new") {
+        if (!rest[1]) throw new UserError('cis reqs new "<title>" [--app A] [--flow "GET /x"]');
+        const r = R.newReq(repo, { title: rest[1], app: values.app ?? null, flows: values.flow ?? [] });
+        print(`Wrote ${r.path} (${r.id}, proposed). Add its acceptance criteria, then build it: /codeistory:build ${r.id}`);
+        return 0;
+      }
+      const cov = R.coverage(repo, db, { app: sub ?? values.app });
+      if (values.json) printJson(cov);
+      else print(R.renderCoverage(cov));
+      return 0;
+    }
+    case "serve": {
+      const { serve } = await import("./serve.ts");
+      await initParsers();
+      await serve(repo, Number(values.port ?? 4280), values.app);
       return 0;
     }
     case "launch": {

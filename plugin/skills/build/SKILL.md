@@ -1,0 +1,39 @@
+---
+name: build
+description: Build a requirement until its outcomes are verified - outcome-driven development. Reads the requirement (reqs/*.md) and the flows it governs, implements the change, writes a test per acceptance criterion named by its ID, runs the tests, captures screens, and loops until every criterion is verified. Use for a proposed or changed requirement, e.g. /codeistory:build R-012.
+argument-hint: "<requirement id>"
+---
+
+You are building to a requirement, not to a task list. Done means every acceptance criterion is verified by
+evidence codeistory checks - not that the code was written. Use the `codeistory` MCP tools.
+
+## 1. Understand the outcome
+
+1. Call `index` (fast), then `req` with the id. Read the outcome, every criterion and its state, and the
+   `flowDetail` of each flow it governs: that's the code you'll change and what else runs through it.
+2. If the requirement is `inferred` or `rejected`, stop and ask: inferred ones need a person to confirm them
+   first; rejected ones describe behaviour that should be removed - confirm that's the job.
+3. If a criterion is ambiguous, ask the user one question before writing code. Don't guess an outcome.
+4. For a flow it names that doesn't exist (`flowsMissing`), you are creating that entry point.
+5. Say your plan in a few lines: which flows and files change, and which criteria each change satisfies.
+
+## 2. Build
+
+1. Change the code. Keep to what the criteria ask; if you see something else that needs changing, tell the
+   user instead of doing it.
+2. Write or update a test for every criterion with `verify: test` (and where practical for `code` and `api`),
+   named with its id so codeistory links it: `test_r012_a1_rejects_other_users_items` (Python) or
+   `it("R-012/A1 rejects other users' items")`. The test must fail without your change.
+3. For `screen` criteria, keep the page's text and controls matching the criterion's words.
+4. For `metric` criteria, emit the metric the requirement names where the outcome completes.
+
+## 3. Verify, and loop
+
+1. Run the tests with a JUnit report and call `reqs_test_results` with it.
+2. If the app runs locally and screens or API criteria changed, run `cis shots`.
+3. Call `index`, then `reqs_verify_work`, judge what it returns (see the `reqs` skill), and record verdicts.
+4. Call `req` again. Any criterion `failing`: fix the code (not the test, unless the test was wrong) and loop.
+   Any `unverified`: add the missing evidence and loop. Stop after three loops without progress and report
+   what blocks it.
+5. When every criterion is verified: tell the user, list the evidence per criterion, and ask them to confirm
+   the requirement as built (`cis serve`, or `cis reqs confirm <id>`). Don't confirm it yourself.

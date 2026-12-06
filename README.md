@@ -1,11 +1,19 @@
 # codeistory
 
-*Code is story.* A per-function map of a codebase: which functions have tests, docs and coverage, how often
-each has changed, how often it needed a fix, and who owns it. Built once, then kept current cheaply.
+*Code is story.* Outcome-driven development for coding agents: product owners and developers agree on
+**requirements**, agents build to them, and codeistory checks that every outcome holds, with evidence: tests,
+screenshots, live responses, the code itself, and production signals.
 
-The goal is faster pull-request review: index a codebase once, then give every PR a short card saying how
-closely to review it and which two or three functions to read. This repo is stage 1, the index. What comes next is in
-[Roadmap](#roadmap).
+```
+ Requirements ──confirm/change──► Flows ──build──► Code ──verify──► Evidence ──► Outcomes in production
+ (reqs/*.md)       (cis serve)     charts,  (agent)       tests, screenshots,
+      ▲                            screens                responses, verdicts
+      └──────── drift on every PR: behaviour changed and the requirement didn't ────────┘
+```
+
+Under it is a per-function map of the codebase (tests, docs, coverage, history, fixes, owners), its entry
+points and their end-to-end flows drawn as plain-English charts, and checks for edge cases and production
+readiness. See [Requirements](#requirements) for the loop, and [Roadmap](#roadmap) for what comes next.
 
 ## Install
 
@@ -38,6 +46,8 @@ server starts with `npx`, which fetches and builds codeistory from GitHub the fi
 | `/codeistory:index-ai [app]` | adds plain-language summaries and branch labels to the index, most-called functions first |
 | `/codeistory:review [range]` | reviews a branch from its card: lane, where to look, untested and new branches; findings cite lines |
 | `/codeistory:hunt [app]` | looks for bugs in the riskiest code and reports only what a failing test proves |
+| `/codeistory:reqs [app]` | drafts requirements from the code that exists (citations checked), and judges criteria against code, screenshots and API responses |
+| `/codeistory:build <id>` | builds a requirement until every acceptance criterion is verified: plan from its flows, change the code, a test per criterion, run, capture, loop |
 
 Every claim a model makes is stored with line citations, and codeistory checks them itself (the lines exist,
 are inside the function, and contain any quoted text) before storing anything. A claim whose citation fails is
@@ -86,6 +96,8 @@ cis flow serveStatic                      # how a function runs: branches, loops
 cis view                                  # the codebase as a picture: overview, flows, files; one local HTML page
 cis shots                                 # screenshots of pages and responses of GET routes, from the running app
 cis launch                                # a launch readiness review per deployable app, drafted from the code
+cis reqs                                  # requirements: flows covered, criteria verified, drift
+cis serve                                 # the page with editing: confirm, change or reject requirements on their flows
 cis tui                                   # the same, by keyboard in the terminal
 cis hunt                                  # where bugs are most likely, with the facts behind each target
 cis docs                                  # docs that may be stale: older than the code they describe
@@ -97,6 +109,58 @@ cis card                                  # what this branch (and uncommitted wo
 cis card main..feature                    # or any range; A...B compares from the merge-base
 cis status
 ```
+
+### Requirements
+
+A requirement is an outcome people agree on, kept in the repo as Markdown (`reqs/<app>/R-012-….md`), so it's
+reviewed like code and agents read it:
+
+```markdown
+---
+id: R-003
+title: Manage your own items
+status: confirmed          # inferred · proposed · confirmed · changed · rejected
+flows:
+  - DELETE /api/v1/items/{id}
+confirmed: 2026-12-06 f7c8d13811cd3e5e     # when, and the code it was agreed against
+---
+A signed-in user creates, lists, changes and deletes their own items, and can't touch anyone else's.
+
+## Acceptance
+- **A3** Reading, changing or deleting someone else's item answers 403 and leaves it as it was.
+  - verify: code           # test · code · screen · api · metric
+  - at: backend/app/api/routes/items.py:106-110
+  - tests: backend/tests/api/routes/test_items.py::test_delete_item_not_enough_permissions
+```
+
+The loop:
+
+1. **Draft from the code that exists** (`/codeistory:reqs`, or `cis reqs draft <app>`): a model groups the
+   flows by outcome and writes criteria a PM can agree or disagree with. Every criterion cites the lines that
+   carry it out, and codeistory refuses citations outside the flows. Drafts are `inferred` until a person
+   decides.
+2. **Confirm, change or reject, on the flow** (`cis serve`): the page shows each requirement beside the
+   flowchart and screenshot of the flows it governs. **Confirm** ("that's what it should do") records the code
+   it was agreed against. **Change** edits it, and it becomes `changed`: the code must follow. **Not intended**
+   marks behaviour as a bug. **Add a requirement** writes a `proposed` one. Every edit is written to the file.
+3. **Build** (`/codeistory:build R-003`): the agent reads the requirement and the flows it touches, changes the
+   code, writes a test per criterion named by its ID (`test_r003_a5_blank_title_refused`, `it("R-003/A5 …")`),
+   runs them, captures screens, and loops until every criterion is verified. People confirm it as built.
+4. **Verify**: tests that name a criterion, or that it names, pass or fail from a JUnit report (`cis reqs
+   verify --junit report.xml`), and results go stale when the code changes. A model's verdict on the code, a
+   screenshot or an API response cites its lines (quotes checked) and holds until the code, the criterion or
+   the capture changes. Metrics: the flow emits it, and an alert watches it.
+5. **Coverage, both ways** (`cis reqs`, the Overview and the Requirements view): flows no confirmed requirement
+   covers, requirements whose flows don't exist yet, criteria with no evidence.
+6. **Drift on every change**: the PR card lists requirements whose flows the change touches. "Its code
+   changed, the requirement didn't; check it still holds" catches behaviour that moved without anyone agreeing.
+   The launch review leads with requirements: failing criteria are high risks.
+
+On the full-stack FastAPI template: 12 requirements drafted from its 32 flows (7 for the API, 5 for the web
+app), 19 of 29 criteria verified by its existing tests, 8 more by checking code, screenshots and responses,
+and 2 with no evidence: nothing tested that a deactivated account can't log in or reset its password. Tests
+for those, and a changed requirement (titles can't be blank) built test-first, took it to 30 of 30. A later
+edit that changed the delete message was flagged on the card as drift, and its criterion failed.
 
 ### The picture
 

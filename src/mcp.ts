@@ -223,5 +223,94 @@ export async function serveMcp(repo: string): Promise<void> {
     }),
   );
 
+  // ---- requirements (#62): outcomes people agree on, the flows they govern, and the evidence they hold
+  const R = () => import("./reqs.ts");
+  server.registerTool(
+    "reqs",
+    {
+      title: "Requirements and coverage",
+      description:
+        "Every requirement (reqs/*.md) with its status (inferred, proposed, confirmed, changed, rejected), its flows, and each acceptance criterion's state (verified, failing, unverified) with evidence; flows no confirmed requirement covers; drift (flows whose code changed since their requirement was confirmed). Start here before building or reviewing.",
+      inputSchema: { app: z.string().optional() },
+    },
+    guard(async (a: { app?: string }) => {
+      await initParsers();
+      return json((await R()).coverage(repo, db(), { app: a.app }));
+    }),
+  );
+  server.registerTool(
+    "req",
+    {
+      title: "One requirement, with its flows",
+      description: "A requirement with its criteria and evidence, and the end-to-end flow of each entry point it governs (what to change to build it, what a change would affect).",
+      inputSchema: { id: z.string() },
+    },
+    guard(async (a: { id: string }) => {
+      await initParsers();
+      const m = await R();
+      const d = db();
+      const r = m.coverage(repo, d).reqs.find((x) => x.id === a.id);
+      if (!r) throw new Error(`no requirement ${a.id}`);
+      const rows = views.entryRows(d);
+      const flows = [];
+      for (const f of r.flowsFound) {
+        const e = rows.find((x) => x.app === f.app && x.label === f.label && x.path === f.path);
+        const flow = e ? await e2eFlow(repo, d, e as FlowStart, 3, 120) : null;
+        if (flow) flows.push({ name: f.name, flow: renderE2E(flow) });
+      }
+      return json({ ...r, flowDetail: flows, file: r.path });
+    }),
+  );
+  server.registerTool(
+    "reqs_draft_work",
+    { title: "Flows to draft requirements for", description: "Flows of an app that no requirement names yet, with their charts, flows and numbered code, and the instructions for drafting requirements from them.", inputSchema: { app: z.string(), limit: z.number().optional() } },
+    guard(async (a: { app: string; limit?: number }) => {
+      await initParsers();
+      return json((await R()).draftWork(repo, db(), a.app, a.limit ?? 12));
+    }),
+  );
+  server.registerTool(
+    "reqs_draft_record",
+    {
+      title: "Write drafted requirements",
+      description: "Check drafted requirements (every flow exists; every criterion cites lines inside a function on its flows; named tests exist) and write them to reqs/ with status inferred, for people to confirm. Rejected with reasons otherwise; nothing is written unless all pass.",
+      inputSchema: { app: z.string(), reqs: z.array(z.any()), model: z.string().optional() },
+    },
+    guard(async (a: { app: string; reqs: any[]; model?: string }) => {
+      await initParsers();
+      const r = (await R()).recordDrafts(repo, db(), a.app, { reqs: a.reqs }, a.model);
+      return r.errors.length ? { ...text(`rejected:\n- ${r.errors.join("\n- ")}`), isError: true } : text(`wrote:\n${r.written.join("\n")}`);
+    }),
+  );
+  server.registerTool(
+    "reqs_verify_work",
+    { title: "Criteria to judge", description: "Criteria verified by code, screens or API responses that have no verdict for the code and captures as they are now, with the evidence to judge (numbered code; screenshot paths to open; recorded responses).", inputSchema: { app: z.string().optional(), limit: z.number().optional() } },
+    guard(async (a: { app?: string; limit?: number }) => {
+      await initParsers();
+      return json((await R()).verdictWork(repo, db(), { app: a.app, limit: a.limit }));
+    }),
+  );
+  server.registerTool(
+    "reqs_verdict_record",
+    {
+      title: "Record verdicts on criteria",
+      description: "Store pass/fail verdicts with a reason; code verdicts cite lines inside the requirement's flows (quotes checked). A verdict holds until the code, the criterion or the captures change.",
+      inputSchema: { verdicts: z.array(z.object({ req: z.string(), criterion: z.string(), verdict: z.enum(["pass", "fail"]), reason: z.string(), citations: z.array(z.object({ path: z.string(), start: z.number(), end: z.number(), quote: z.string().optional() })).optional() })), model: z.string().optional() },
+    },
+    guard(async (a: { verdicts: any[]; model?: string }) => {
+      await initParsers();
+      const r = (await R()).recordVerdicts(repo, db(), { verdicts: a.verdicts.map((v) => ({ ...v, citations: v.citations ?? [] })) }, a.model);
+      return text(`stored ${r.recorded}${r.errors.length ? `\nnot stored:\n- ${r.errors.join("\n- ")}` : ""}`);
+    }),
+  );
+  server.registerTool(
+    "reqs_test_results",
+    { title: "Read test results", description: "Read JUnit XML reports (pytest --junitxml, vitest/jest/playwright junit reporters) so criteria linked to tests become verified or failing.", inputSchema: { paths: z.array(z.string()) } },
+    guard(async (a: { paths: string[] }) => {
+      const res = (await R()).readJunit(repo, a.paths.map((p) => (p.startsWith("/") ? p : join(repo, p))), db());
+      return text(`read ${res.length} results, ${res.filter((x) => x.status === "fail").length} failed`);
+    }),
+  );
+
   await server.connect(new StdioServerTransport());
 }

@@ -9,6 +9,7 @@
  * Everything else is one flag (--all) or --json away. The lane and "where to look" follow docs/LANES.md.
  */
 
+import * as reqsMod from "./reqs.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import * as gitlog from "./gitlog.ts";
@@ -63,6 +64,8 @@ export interface Card {
   why: { source: string; text: string; ref?: string } | null;
   /** AI review findings (#38) on the changed functions, for their current code. Inferred: never moves the lane. */
   findings: (Finding & { name: string; path: string })[];
+  /** Requirements (#62) this change touches, and flows it changes that no requirement covers. */
+  requirements?: import("./reqs.ts").ReqImpact | null;
 }
 
 export interface CardRange {
@@ -168,6 +171,12 @@ export async function buildCard(repo: string, range: CardRange, opts: { lanes?: 
       const { changeWarnings } = await import("./readiness.ts");
       const paths = [...new Set(card.items.map((i) => i.path))];
       for (const w of changeWarnings(repo, db, range.base, range.head, paths)) card.fixBeforeReview.push(w);
+      const { reqImpact, REQS_DIR } = await import("./reqs.ts");
+      const reqFiles = [
+        ...gitlog.git(repo, ["diff", "--name-only", range.base, ...(range.head ? [range.head] : []), "--", REQS_DIR], false).split("\n"),
+        ...(range.head ? [] : gitlog.git(repo, ["ls-files", "--others", "--exclude-standard", "--", REQS_DIR], false).split("\n")),
+      ].filter(Boolean);
+      card.requirements = reqImpact(repo, db, card.items.map((i) => i.id), reqFiles);
     }
     if (range.head === null) {
       const { ticketChecks } = await import("./infer.ts");
@@ -463,6 +472,11 @@ export function renderCard(card: Card, all = false): string {
     out.push("", "Fix before review");
     for (const f of card.fixBeforeReview.slice(0, cap)) out.push(`  ✗  ${label(f)} ${f.problem.startsWith("no ") ? "has " + f.problem : f.problem}`);
     out.push(...more(card.fixBeforeReview.length));
+  }
+  if (card.requirements && (card.requirements.touched.length || card.requirements.unspecified.length)) {
+    const { renderImpact } = reqsMod;
+    out.push("", "Requirements");
+    out.push(...renderImpact(card.requirements));
   }
   if (card.findings.length) {
     out.push("", "Review findings (inferred)");

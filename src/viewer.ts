@@ -247,6 +247,18 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
       })(),
     });
   }
+  // Requirements (#62): what people agreed the code should do, and the evidence that it does
+  let reqData: unknown = null;
+  {
+    const { coverage, loadReqs } = await import("./reqs.ts");
+    if (loadReqs(repo).length) {
+      const cov = coverage(repo, db);
+      reqData = cov;
+      const byFlow = new Map<string, string[]>();
+      for (const f of cov.flows) byFlow.set(`${f.app}\t${f.label}\t${f.path}`, f.reqs);
+      for (const a of data as any[]) for (const f of a.flows) f.reqs = byFlow.get(`${f.entry.app}\t${f.entry.label}\t${f.entry.path}`) ?? [];
+    }
+  }
   const payload = {
     repo: meta.repo?.split("/").pop() ?? "repo",
     head: (meta.head ?? "").slice(0, 7),
@@ -254,6 +266,7 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
     changeMap: !!meta.replay_head,
     coverage: JSON.parse(meta.coverage_reports ?? "[]").length > 0,
     apps: data,
+    reqs: reqData,
     // Search, in the page: the same rows as `cis search`, trimmed so the page stays small.
     search: (() => {
       const { buildSearch } = searchMod;

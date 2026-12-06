@@ -24,6 +24,7 @@ import { loadMonitors } from "./monitors.ts";
 import { globalHandlers, readinessOfFlow } from "./readiness.ts";
 import { loadShots, SHOTS_DIR, type Shot } from "./shots.ts";
 import { getMeta, type DB } from "./store.ts";
+import * as reqsMod from "./reqs.ts";
 import * as views from "./views.ts";
 
 export type Source = "code" | "monitoring" | "live" | "model" | "repo";
@@ -80,6 +81,8 @@ export interface LaunchReview {
   ops: OpsFact[];
   deps: { name: string; entries: number }[];
   questions: Question[];
+  /** Requirements (#62) for this app's flows: what people agreed it should do, and the evidence it does. */
+  requirements: { reqs: { id: string; title: string; status: string; verified: number; criteria: number; failing: number; drift: boolean; path: string }[]; flows: number; covered: number; uncovered: string[] } | null;
   numbers: { entries: number; testedPct: number; unreportedFlows: number; measured: number; alertRules: number; live: number; liveFailed: number };
 }
 
@@ -366,6 +369,33 @@ export function buildLaunch(repo: string, db: DB, appName: string): LaunchReview
   const metricsEmitted = new Set(emitted.filter((x) => x.kind !== "log").map((x) => x.name)).size;
   const ops = opsOf(repo, db, inApp, entries, { sentry: own.some((h) => h.kind === "sentry"), any: own.length > 0 }, rules.length, [...new Set(rules.map((r) => r.tool))], metricsEmitted);
   risks.push(...ops.risks);
+  // ---- requirements: agreed outcomes for these flows, and whether the evidence shows them
+  let requirements: LaunchReview["requirements"] = null;
+  {
+    const { coverage, loadReqs } = reqsMod;
+    if (loadReqs(repo).length) {
+      const cov = coverage(repo, db);
+      const inScope = (a: string) => scope.some((x) => x.name === a);
+      const flows = cov.flows.filter((f) => inScope(f.app) && entries.some((e) => e.label === f.label && e.at.startsWith(f.path + ":")));
+      const reqs = cov.reqs.filter((r) => r.flowsFound.some((x) => inScope(x.app)) || (r.app && inScope(r.app)));
+      requirements = {
+        reqs: reqs.map((r) => ({ id: r.id, title: r.title, status: r.status, verified: r.verified, criteria: r.criteria.length, failing: r.failing, drift: r.drift, path: r.path })),
+        flows: flows.length,
+        covered: flows.filter((f) => f.covered).length,
+        uncovered: flows.filter((f) => !f.covered).map((f) => f.name),
+      };
+      for (const r of reqs.filter((x) => x.status !== "rejected")) {
+        for (const c of r.criteria.filter((x) => x.state === "failing")) risks.push({ severity: "high", title: `${r.id}/${c.id} fails: ${c.text}`, detail: c.evidence.filter((e) => e.ok === false).map((e) => e.text).join("; ") || "Its evidence shows it doesn't hold.", at: c.evidence.filter((e) => e.at).map((e) => e.at!).slice(0, 2), source: "code" });
+        const unv = r.criteria.filter((x) => x.state === "unverified");
+        if (unv.length && (r.status === "confirmed" || r.status === "changed")) risks.push({ severity: "medium", title: `${r.id} ${r.title}: ${unv.length} criteri${unv.length === 1 ? "on" : "a"} not verified`, detail: unv.map((c) => `${c.id} ${c.text}`).join("; "), at: [r.path], source: "code" });
+        if (r.drift) risks.push({ severity: "medium", title: `${r.id} ${r.title}: its code changed since it was confirmed`, detail: "The flows it governs changed after people agreed to it. Check the requirement still describes what the code does, and confirm it again.", at: [r.path], source: "code" });
+        if (r.status === "changed") risks.push({ severity: "medium", title: `${r.id} ${r.title}: changed, not yet confirmed as built`, detail: "The requirement was edited; the code may not follow it yet.", at: [r.path], source: "code" });
+      }
+      const drafts = reqs.filter((r) => r.status === "inferred" || r.status === "proposed");
+      if (drafts.length) risks.push({ severity: "low", title: `${drafts.length} requirement${drafts.length === 1 ? "" : "s"} nobody has confirmed`, detail: drafts.map((r) => `${r.id} ${r.title}`).join("; "), at: drafts.slice(0, 3).map((r) => r.path), source: "model" });
+      if (requirements.uncovered.length) risks.push({ severity: "medium", title: `${requirements.uncovered.length} of ${flows.length} flows have no agreed requirement`, detail: `Nobody has said what these should do: ${requirements.uncovered.slice(0, 6).join(", ")}${requirements.uncovered.length > 6 ? "…" : ""}`, at: [], source: "code" });
+    }
+  }
   const order: Record<Severity, number> = { high: 0, medium: 1, low: 2 };
   risks.sort((a, b) => order[a.severity] - order[b.severity]);
 
@@ -408,6 +438,7 @@ export function buildLaunch(repo: string, db: DB, appName: string): LaunchReview
     ops: ops.ops,
     deps,
     questions,
+    requirements,
     numbers: {
       entries: entries.length,
       testedPct: fns ? Math.round((100 * withTests) / fns) : 0,
@@ -460,6 +491,14 @@ export function renderLaunch(r: LaunchReview, images: Map<string, string>): stri
   L.push(`| Live checks | ${n.live ? `${n.live} taken, ${n.liveFailed} failed` : "none (run \`cis shots\` with the app running)"} |`);
   L.push("");
 
+  if (r.requirements) {
+    const q = r.requirements;
+    L.push("## Requirements", "", `${q.covered} of ${q.flows} flows are covered by a requirement people confirmed.`, "");
+    L.push("| Requirement | Status | Criteria verified |", "|---|---|---|");
+    for (const x of q.reqs) L.push(`| ${x.id} ${esc(x.title)} | ${x.status}${x.drift ? ", code changed since" : ""} | ${x.failing ? `**${x.verified}/${x.criteria}, ${x.failing} failing**` : `${x.verified}/${x.criteria}`} |`);
+    L.push("");
+    if (q.uncovered.length) L.push(`No agreed requirement: ${q.uncovered.map(tick).join(", ")}`, "");
+  }
   L.push("## Top risks", "");
   if (!r.risks.length) L.push("None found in the code, the repo or the live checks.", "");
   else {

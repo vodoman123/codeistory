@@ -1,0 +1,784 @@
+/**
+ * Requirements: the outcomes a product owner and a developer agree on, kept in the repo, and the evidence that
+ * the code delivers them (#62). Development is driven by outcomes, not code: a requirement is written (or
+ * drafted from the code that exists), confirmed or changed on the flow it governs, built, and verified.
+ *
+ *   reqs/<app>/R-012-delete-own-items.md
+ *   ---
+ *   id: R-012
+ *   title: Delete your own items
+ *   status: confirmed            inferred (drafted from code) · proposed (written, not built) · confirmed ·
+ *                                changed (edited: the code must follow) · rejected (the behaviour is a bug)
+ *   app: backend
+ *   flows:
+ *     - DELETE /api/v1/items/{id}
+ *   metric: items_deleted        optional: the production signal that the outcome happens
+ *   confirmed: 2026-12-06 9f3c2a1b04d5e6f7   when, and the hash of the flows' code it was confirmed against
+ *   ---
+ *   A signed-in user can delete an item they own; nobody else can.
+ *
+ *   ## Acceptance
+ *   - **A1** Deleting someone else's item answers 403 and the item stays.
+ *     - verify: test             test · code · screen · api · metric
+ *     - at: backend/app/api/routes/items.py:107-108
+ *
+ * Evidence per criterion: tests that name it (R-012/A1, test_r012_a1_…) and their results from a JUnit report;
+ * a model's verdict on the code, a screenshot or an API response, checked against the lines it cites and kept
+ * only while the code and captures are unchanged; for metrics, whether the flow emits it and an alert watches it.
+ * Coverage runs both ways: flows no confirmed requirement covers, requirements with no flow, criteria with no
+ * evidence. Drift: flows whose code changed since their requirement was confirmed.
+ */
+
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { emittedNames, findRules, matchAlerts } from "./alerts.ts";
+import { chartKey } from "./chart.ts";
+import { e2eFlowSync, renderE2E, type E2E } from "./e2e.ts";
+import { current } from "./infer.ts";
+import { loadMonitors } from "./monitors.ts";
+import { globalHandlers, readinessOfFlow } from "./readiness.ts";
+import { loadShots, SHOTS_DIR, type Shot } from "./shots.ts";
+import { UserError, type DB } from "./store.ts";
+import * as views from "./views.ts";
+
+export const REQS_DIR = "reqs";
+export type Status = "inferred" | "proposed" | "confirmed" | "changed" | "rejected";
+export type Verify = "test" | "code" | "screen" | "api" | "metric";
+export const STATUSES: Status[] = ["inferred", "proposed", "confirmed", "changed", "rejected"];
+const VERIFIES: Verify[] = ["test", "code", "screen", "api", "metric"];
+
+export interface Criterion {
+  id: string; // A1
+  text: string;
+  verify: Verify;
+  at: string[]; // path:start-end, the lines that carry it out (drafts cite them)
+  tests: string[]; // existing tests that check it: path::test_name (new tests can name it instead: R-012/A1)
+}
+
+export interface Req {
+  id: string; // R-012
+  title: string;
+  status: Status;
+  app: string | null;
+  flows: string[]; // entry labels or URLs ("DELETE /api/v1/items/{id}", "screen /items")
+  metric: string | null;
+  confirmed: { date: string; hash: string } | null;
+  outcome: string;
+  why: string;
+  notes: string;
+  criteria: Criterion[];
+  path: string; // repo-relative file
+}
+
+// ---------------------------------------------------------------- the file format
+
+export function parseReq(text: string, path: string): Req {
+  const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text.replace(/\r\n/g, "\n"));
+  if (!m) throw new UserError(`${path}: a requirement starts with --- front matter ---`);
+  const fm: Record<string, string | string[]> = {};
+  let list: string | null = null;
+  for (const line of m[1].split("\n")) {
+    const item = /^\s+-\s+(.*)$/.exec(line);
+    if (item && list) {
+      (fm[list] as string[]).push(item[1].trim());
+      continue;
+    }
+    const kv = /^([\w-]+):\s*(.*)$/.exec(line);
+    if (!kv) continue;
+    if (kv[2] === "") {
+      list = kv[1];
+      fm[list] = [];
+    } else {
+      list = null;
+      fm[kv[1]] = kv[2].trim();
+    }
+  }
+  const body = m[2];
+  const sections = new Map<string, string>();
+  let name = "";
+  let buf: string[] = [];
+  for (const line of body.split("\n")) {
+    const h = /^##\s+(.+)$/.exec(line);
+    if (h) {
+      sections.set(name, buf.join("\n").trim());
+      name = h[1].trim().toLowerCase();
+      buf = [];
+    } else buf.push(line);
+  }
+  sections.set(name, buf.join("\n").trim());
+  const criteria: Criterion[] = [];
+  let cur: Criterion | null = null;
+  for (const line of (sections.get("acceptance") ?? "").split("\n")) {
+    const c = /^-\s+\*\*(A\d+)\*\*\s+(.*)$/.exec(line);
+    if (c) {
+      cur = { id: c[1], text: c[2].trim(), verify: "test", at: [], tests: [] };
+      criteria.push(cur);
+      continue;
+    }
+    const sub = /^\s+-\s+(verify|at|tests):\s*(.*)$/.exec(line);
+    if (sub && cur) {
+      if (sub[1] === "verify") cur.verify = (VERIFIES.includes(sub[2].trim() as Verify) ? sub[2].trim() : "test") as Verify;
+      else if (sub[1] === "tests") cur.tests.push(...sub[2].split(/[,\s]+/).filter(Boolean));
+      else cur.at.push(...sub[2].split(/[,\s]+/).filter(Boolean));
+      continue;
+    }
+    if (cur && line.trim() && /^\s{2,}\S/.test(line)) cur.text += " " + line.trim();
+  }
+  const status = String(fm.status ?? "proposed") as Status;
+  const conf = typeof fm.confirmed === "string" ? /^(\S+)\s+([0-9a-f]+)$/.exec(fm.confirmed) : null;
+  const flows = Array.isArray(fm.flows) ? fm.flows : typeof fm.flows === "string" ? [fm.flows] : [];
+  return {
+    id: String(fm.id ?? ""),
+    title: String(fm.title ?? ""),
+    status: STATUSES.includes(status) ? status : "proposed",
+    app: typeof fm.app === "string" ? fm.app : null,
+    flows: flows.map((f) => f.replace(/^["']|["']$/g, "")),
+    metric: typeof fm.metric === "string" ? fm.metric : null,
+    confirmed: conf ? { date: conf[1], hash: conf[2] } : null,
+    outcome: sections.get("") ?? "",
+    why: sections.get("why") ?? "",
+    notes: sections.get("notes") ?? "",
+    criteria,
+    path,
+  };
+}
+
+export function renderReq(r: Req): string {
+  const L = ["---", `id: ${r.id}`, `title: ${r.title}`, `status: ${r.status}`];
+  if (r.app) L.push(`app: ${r.app}`);
+  L.push("flows:", ...r.flows.map((f) => `  - ${f}`));
+  if (r.metric) L.push(`metric: ${r.metric}`);
+  if (r.confirmed) L.push(`confirmed: ${r.confirmed.date} ${r.confirmed.hash}`);
+  L.push("---", r.outcome.trim(), "");
+  if (r.why.trim()) L.push("## Why", "", r.why.trim(), "");
+  L.push("## Acceptance", "");
+  for (const c of r.criteria) {
+    L.push(`- **${c.id}** ${c.text.trim()}`, `  - verify: ${c.verify}`);
+    if (c.at.length) L.push(`  - at: ${c.at.join(", ")}`);
+    if (c.tests.length) L.push(`  - tests: ${c.tests.join(", ")}`);
+  }
+  L.push("");
+  if (r.notes.trim()) L.push("## Notes", "", r.notes.trim(), "");
+  return L.join("\n");
+}
+
+export function loadReqs(repo: string): Req[] {
+  const root = join(repo, REQS_DIR);
+  if (!existsSync(root)) return [];
+  const out: Req[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith(".md") && /^R-\d+/.test(e.name)) out.push(parseReq(readFileSync(p, "utf8"), relative(repo, p)));
+    }
+  };
+  walk(root);
+  return out.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+}
+
+export function saveReq(repo: string, r: Req): string {
+  const full = join(repo, r.path);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, renderReq(r));
+  return r.path;
+}
+
+const slugOf = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "req";
+export function nextId(reqs: Req[]): string {
+  const n = Math.max(0, ...reqs.map((r) => Number(/^R-(\d+)/.exec(r.id)?.[1] ?? 0)));
+  return `R-${String(n + 1).padStart(3, "0")}`;
+}
+export function pathFor(r: Pick<Req, "id" | "title" | "app">): string {
+  return join(REQS_DIR, slugOf(r.app ?? "app"), `${r.id}-${slugOf(r.title)}.md`);
+}
+
+// ---------------------------------------------------------------- flows
+
+const FLOW_KINDS = new Set(["route", "procedure", "screen", "cli", "job", "tool", "handler"]);
+export interface FlowRef {
+  app: string;
+  kind: string;
+  label: string;
+  url: string | null;
+  path: string;
+  line: number;
+  name: string; // what requirements call it: the URL when there is one
+}
+export function flowsOfRepo(db: DB): (FlowRef & { entry: views.EntryRow })[] {
+  return views
+    .entryRows(db)
+    .filter((e) => FLOW_KINDS.has(e.kind) && !/^(USE|ROUTE|ALL|ANY) /.test(e.label))
+    .map((e) => ({ app: e.app, kind: e.kind, label: e.label, url: e.url, path: e.path, line: e.line, name: e.url ?? e.label, entry: e }));
+}
+/** The flows a requirement names: by URL or label, within its app when it says one. */
+export function matchFlows<T extends FlowRef>(r: Req, flows: T[]): { found: T[]; missing: string[] } {
+  const found: T[] = [];
+  const missing: string[] = [];
+  for (const name of r.flows) {
+    const hit = flows.filter((f) => (!r.app || f.app === r.app) && (f.name === name || f.label === name || f.url === name));
+    if (hit.length) found.push(...hit.filter((h) => !found.includes(h)));
+    else missing.push(name);
+  }
+  return { found, missing };
+}
+
+interface FlowInfo {
+  flow: E2E;
+  fns: { path: string; start: number; end: number; tested: boolean }[];
+  hash: string;
+}
+function flowInfo(repo: string, db: DB, e: views.EntryRow, files: Map<string, string[]>): FlowInfo | null {
+  const flow = e2eFlowSync(repo, db, e, 3, 120);
+  if (!flow) return null;
+  const rd = readinessOfFlow(db, flow, e.kind, globalHandlersCached(repo, db));
+  const lines = (p: string) => {
+    if (!files.has(p)) {
+      try {
+        files.set(p, readFileSync(join(repo, p), "utf8").split("\n"));
+      } catch {
+        files.set(p, []);
+      }
+    }
+    return files.get(p)!;
+  };
+  // the code the flow runs, as it is now: what a confirmation was made against
+  const h = createHash("sha1");
+  for (const f of [...rd.fns].sort((a, b) => (a.path + a.start).localeCompare(b.path + b.start))) h.update(`${f.path}\n`).update(lines(f.path).slice(f.start - 1, f.end).join("\n"));
+  return { flow, fns: rd.fns, hash: h.digest("hex").slice(0, 16) };
+}
+let handlersMemo: { repo: string; value: ReturnType<typeof globalHandlers> } | null = null;
+function globalHandlersCached(repo: string, db: DB) {
+  if (!handlersMemo || handlersMemo.repo !== repo) handlersMemo = { repo, value: globalHandlers(repo, db) };
+  return handlersMemo.value;
+}
+
+// ---------------------------------------------------------------- tests that name criteria
+
+// not \b: in test_r012_a1_rejects the underscores are word characters, so there's no boundary around r012 or a1
+const ID_IN_TEXT = /(?<![A-Za-z0-9])[Rr]-?(\d{3,4})(?:[\/_.\- ]?[Aa](\d{1,3}))?(?![A-Za-z0-9])/g;
+/** "R-012/A1", "test_r012_a1_rejects", "R-012" (every criterion) → the keys they name. */
+export function idsIn(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(ID_IN_TEXT)) out.push(`R-${m[1]}${m[2] ? `/A${Number(m[2])}` : ""}`);
+  return [...new Set(out)];
+}
+export interface TestRef {
+  file: string;
+  line: number;
+  name: string;
+  keys: string[];
+}
+export function testsNaming(repo: string, db: DB): TestRef[] {
+  const out: TestRef[] = [];
+  const tests = (db.prepare("SELECT path FROM files WHERE is_test = 1").all() as { path: string }[]).map((r) => r.path);
+  for (const p of tests) {
+    let t = "";
+    try {
+      t = readFileSync(join(repo, p), "utf8");
+    } catch {
+      continue;
+    }
+    if (!/[Rr]-?\d{3}/.test(t)) continue;
+    const lines = t.split("\n");
+    lines.forEach((line, i) => {
+      const def = /^\s*(?:async\s+)?def\s+(test\w*)|\b(?:it|test)\(\s*['"`]([^'"`]+)/.exec(line);
+      if (!def) return;
+      const name = def[1] ?? def[2];
+      // the test's name, or a comment or docstring right next to it
+      const near = [lines[i - 1] ?? "", line, lines[i + 1] ?? "", lines[i + 2] ?? ""].join(" ");
+      const keys = idsIn(name).length ? idsIn(name) : idsIn(near);
+      if (keys.length) out.push({ file: p, line: i + 1, name, keys });
+    });
+  }
+  return out;
+}
+
+/** "backend/tests/api/test_items.py::test_delete_item" → where that test is defined. */
+export function testRef(repo: string, ref: string): TestRef | null {
+  const [file, name] = ref.split("::");
+  if (!file || !name) return null;
+  let t = "";
+  try {
+    t = readFileSync(join(repo, file), "utf8");
+  } catch {
+    return null;
+  }
+  const lines = t.split("\n");
+  const i = lines.findIndex((l) => new RegExp(`^\\s*(async\\s+)?def\\s+${name.replace(/[^\w]/g, "")}\\b|\\b(it|test)\\(\\s*['"\`]${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}['"\`]`).test(l));
+  return i >= 0 ? { file, line: i + 1, name, keys: [] } : null;
+}
+const testExists = (repo: string, ref: string) => !!testRef(repo, ref);
+
+export interface TestResult {
+  name: string;
+  file: string | null;
+  status: "pass" | "fail" | "skip";
+}
+const RESULTS = join(".codeistory", "req-test-results.json");
+/** Test outcomes from JUnit XML (pytest --junitxml, Vitest/Jest/Playwright junit reporters). Kept for later runs. */
+/** The code as indexed: test results are only evidence for the code they ran against. */
+function codeHash(db: DB): string {
+  const rows = db.prepare("SELECT path, blob FROM file_cache ORDER BY path").all() as { path: string; blob: string }[];
+  return createHash("sha1").update(rows.map((r) => `${r.path}:${r.blob}`).join("\n")).digest("hex").slice(0, 16);
+}
+export function readJunit(repo: string, paths: string[], db?: DB): TestResult[] {
+  const out: TestResult[] = [];
+  for (const p of paths) {
+    const x = readFileSync(p, "utf8");
+    for (const m of x.matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
+      const attr = (k: string) => new RegExp(`\\b${k}="([^"]*)"`).exec(m[1])?.[1] ?? null;
+      const inner = m[3] ?? "";
+      out.push({ name: `${attr("classname") ?? ""} ${attr("name") ?? ""}`.trim(), file: attr("file"), status: /<(failure|error)\b/.test(inner) ? "fail" : /<skipped\b/.test(inner) ? "skip" : "pass" });
+    }
+  }
+  writeFileSync(join(repo, RESULTS), JSON.stringify({ at: new Date().toISOString(), code: db ? codeHash(db) : null, results: out }, null, 1));
+  return out;
+}
+function lastResults(repo: string): { at: string; code?: string | null; results: TestResult[] } | null {
+  try {
+    return JSON.parse(readFileSync(join(repo, RESULTS), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- model verdicts (code, screens, API responses)
+
+export interface Verdict {
+  req: string;
+  criterion: string;
+  verdict: "pass" | "fail";
+  reason: string;
+  citations: { path: string; start: number; end: number; quote?: string }[];
+  model?: string;
+}
+function shotFingerprint(repo: string, s: Shot | undefined): string {
+  if (!s) return "-";
+  let img = "";
+  try {
+    if (s.image) img = String(statSync(join(repo, SHOTS_DIR, s.image)).size);
+  } catch {}
+  return `${s.status}|${s.body ?? ""}|${s.image ?? ""}|${img}`;
+}
+/** What a verdict was made for: the criterion's words, the flows' code, and the captures. A change to any retires it. */
+function basisOf(r: Req, c: Criterion, infos: FlowInfo[], shots: Shot[], repo: string): string {
+  return createHash("sha1")
+    .update(`${r.id}/${c.id}\n${c.text}\n${c.verify}\n`)
+    .update(infos.map((i) => i.hash).join(","))
+    .update(c.verify === "screen" || c.verify === "api" ? shots.map((s) => shotFingerprint(repo, s)).join(",") : "")
+    .digest("hex")
+    .slice(0, 16);
+}
+
+// ---------------------------------------------------------------- the picture: coverage, evidence, drift
+
+export type CriterionState = "verified" | "failing" | "unverified";
+export interface CriterionView extends Criterion {
+  state: CriterionState;
+  evidence: { kind: "test" | "model" | "metric" | "alert" | "capture"; text: string; at?: string; ok: boolean | null }[];
+}
+export interface ReqView extends Omit<Req, "criteria"> {
+  criteria: CriterionView[];
+  flowsFound: { app: string; name: string; path: string; line: number; label: string }[];
+  flowsMissing: string[];
+  drift: boolean; // confirmed, and the flows' code changed since
+  hashNow: string;
+  verified: number;
+  failing: number;
+}
+export interface Coverage {
+  reqs: ReqView[];
+  flows: { app: string; name: string; label: string; path: string; line: number; reqs: string[]; covered: boolean }[];
+  totals: { flows: number; covered: number; reqs: number; confirmed: number; inferred: number; criteria: number; verified: number; failing: number; drift: number; testsRun: string | null };
+}
+
+export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Coverage {
+  const reqs = loadReqs(repo).filter((r) => !opts.app || !r.app || r.app === opts.app);
+  const all = flowsOfRepo(db).filter((f) => !opts.app || f.app === opts.app);
+  const files = new Map<string, string[]>();
+  const infoMemo = new Map<string, FlowInfo | null>();
+  const info = (f: (typeof all)[number]) => {
+    const k = `${f.app}\t${f.label}\t${f.path}`;
+    if (!infoMemo.has(k)) infoMemo.set(k, flowInfo(repo, db, f.entry, files));
+    return infoMemo.get(k)!;
+  };
+  const tests = testsNaming(repo, db);
+  const results = lastResults(repo);
+  // results from before the code last changed say nothing about it now
+  const stale = !!results?.code && results.code !== codeHash(db);
+  const shots = loadShots(repo);
+  const verdicts = db.prepare("SELECT verdict, reason, citations, model FROM req_verdicts WHERE req = ? AND criterion = ? AND basis = ? ORDER BY created_at DESC LIMIT 1");
+  // metrics on a flow, and whether an alert watches them
+  const nonTest = (db.prepare("SELECT path FROM files WHERE is_test = 0").all() as { path: string }[]).map((r) => r.path);
+  let emitted: ReturnType<typeof emittedNames> | null = null;
+  let watched: Set<string> | null = null;
+  const metricsSetup = () => {
+    if (emitted) return;
+    emitted = emittedNames(repo, nonTest);
+    const rules = [...findRules(repo), ...(loadMonitors(db)?.rules ?? [])];
+    watched = new Set(matchAlerts(rules, emitted).rules.flatMap((x) => x.feeds.map((f) => f.name)));
+  };
+
+  const views_: ReqView[] = reqs.map((r) => {
+    const { found, missing } = matchFlows(r, all);
+    const infos = found.map(info).filter((x): x is FlowInfo => !!x);
+    const hashNow = createHash("sha1").update(infos.map((i) => i.hash).join(",")).digest("hex").slice(0, 16);
+    const reqShots = shots.filter((s) => found.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
+    const criteria: CriterionView[] = r.criteria.map((c) => {
+      const ev: CriterionView["evidence"] = [];
+      const key = `${r.id}/${c.id}`;
+      const named = c.tests.map((ref) => testRef(repo, ref)).filter((x): x is TestRef => !!x);
+      for (const t of [...tests.filter((t) => t.keys.includes(key) || t.keys.includes(r.id)), ...named.filter((n) => !tests.some((t) => t.file === n.file && t.name === n.name && (t.keys.includes(key) || t.keys.includes(r.id))))]) {
+        const res = results?.results.find((x) => x.name.split(/[\s.:]+/).includes(t.name) || x.name.endsWith(t.name));
+        ev.push({ kind: "test", text: `${t.name}${res ? ` ${res.status === "pass" ? "passed" : res.status === "fail" ? "failed" : "skipped"}${stale ? " before the code changed: run the tests again" : ""}` : " (no result yet)"}`, at: `${t.file}:${t.line}`, ok: res && !stale ? (res.status === "pass" ? true : res.status === "fail" ? false : null) : null });
+      }
+      const v = verdicts.get(r.id, c.id, basisOf(r, c, infos, reqShots, repo)) as { verdict: string; reason: string; citations: string; model: string } | undefined;
+      if (v) {
+        const cites = JSON.parse(v.citations) as Verdict["citations"];
+        ev.push({ kind: "model", text: `${v.verdict === "pass" ? "Holds" : "Doesn't hold"}: ${v.reason}`, at: cites[0] ? `${cites[0].path}:${cites[0].start}` : undefined, ok: v.verdict === "pass" });
+      }
+      if (c.verify === "screen" || c.verify === "api") for (const s of reqShots) ev.push({ kind: "capture", text: `${s.url}: ${s.status ?? "not taken"}${s.note ? ` (${s.note})` : ""}`, ok: s.status === null ? null : s.ok });
+      if (c.verify === "metric") {
+        metricsSetup();
+        const want = r.metric ?? /`([\w.:-]+)`/.exec(c.text)?.[1] ?? null;
+        const inFlow = emitted!.filter((x) => x.kind !== "log" && infos.some((i) => i.fns.some((f) => x.at.startsWith(f.path + ":") && Number(x.at.split(":").at(-1)) >= f.start && Number(x.at.split(":").at(-1)) <= f.end)) && (!want || x.name === want));
+        ev.push({ kind: "metric", text: inFlow.length ? `emits ${[...new Set(inFlow.map((x) => x.name))].join(", ")}` : want ? `doesn't emit ${want}` : "emits no metric or event", at: inFlow[0]?.at, ok: inFlow.length > 0 });
+        if (inFlow.length) ev.push({ kind: "alert", text: inFlow.some((x) => watched!.has(x.name)) ? "an alert watches it" : "no alert watches it", ok: inFlow.some((x) => watched!.has(x.name)) });
+      }
+      // what decides: a failing test or verdict fails it; a passing one of the kind it asks for verifies it
+      const decisive = ev.filter((e) => e.ok !== null && (c.verify === "test" ? e.kind === "test" : c.verify === "metric" ? e.kind === "metric" || e.kind === "alert" : e.kind === "model" || e.kind === "test"));
+      const state: CriterionState = decisive.some((e) => e.ok === false) ? "failing" : decisive.length && (c.verify !== "metric" || decisive.every((e) => e.ok)) ? "verified" : "unverified";
+      return { ...c, state, evidence: ev };
+    });
+    return {
+      ...r,
+      criteria,
+      flowsFound: found.map((f) => ({ app: f.app, name: f.name, path: f.path, line: f.line, label: f.label })),
+      flowsMissing: missing,
+      drift: !!r.confirmed && r.confirmed.hash !== hashNow && infos.length > 0,
+      hashNow,
+      verified: criteria.filter((c) => c.state === "verified").length,
+      failing: criteria.filter((c) => c.state === "failing").length,
+    };
+  });
+
+  const agreed = (r: Req) => r.status === "confirmed" || r.status === "changed";
+  const flowRows = all.map((f) => {
+    const ids = views_.filter((r) => r.status !== "rejected" && r.flowsFound.some((x) => x.app === f.app && x.label === f.label && x.path === f.path)).map((r) => r.id);
+    return { app: f.app, name: f.name, label: f.label, path: f.path, line: f.line, reqs: ids, covered: views_.some((r) => ids.includes(r.id) && agreed(r)) };
+  });
+  const crit = views_.flatMap((r) => (r.status === "rejected" ? [] : r.criteria));
+  return {
+    reqs: views_,
+    flows: flowRows,
+    totals: {
+      flows: flowRows.length,
+      covered: flowRows.filter((f) => f.covered).length,
+      reqs: views_.length,
+      confirmed: views_.filter(agreed).length,
+      inferred: views_.filter((r) => r.status === "inferred").length,
+      criteria: crit.length,
+      verified: crit.filter((c) => c.state === "verified").length,
+      failing: crit.filter((c) => c.state === "failing").length,
+      drift: views_.filter((r) => r.drift).length,
+      testsRun: results ? `${results.at}${stale ? " (before the code changed)" : ""}` : null,
+    },
+  };
+}
+
+// ---------------------------------------------------------------- confirm, change, reject
+
+export function setStatus(repo: string, db: DB, id: string, status: Status): Req {
+  const r = loadReqs(repo).find((x) => x.id === id);
+  if (!r) throw new UserError(`no requirement ${id} in ${REQS_DIR}/`);
+  r.status = status;
+  if (status === "confirmed") {
+    // record what the flows' code was when people agreed it does what they want: drift is measured from here
+    const all = flowsOfRepo(db);
+    const files = new Map<string, string[]>();
+    const infos = matchFlows(r, all).found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x);
+    r.confirmed = { date: new Date().toISOString().slice(0, 10), hash: createHash("sha1").update(infos.map((i) => i.hash).join(",")).digest("hex").slice(0, 16) };
+  }
+  saveReq(repo, r);
+  return r;
+}
+
+/** Apply an edit from the page or an agent: any of title, outcome, why, notes, flows, metric, criteria. */
+export function editReq(repo: string, id: string, patch: Partial<Pick<Req, "title" | "outcome" | "why" | "notes" | "flows" | "metric" | "criteria" | "status">>): Req {
+  const r = loadReqs(repo).find((x) => x.id === id);
+  if (!r) throw new UserError(`no requirement ${id}`);
+  const before = renderReq(r);
+  Object.assign(r, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)));
+  r.criteria = r.criteria.map((c, i) => ({ id: c.id || `A${i + 1}`, text: c.text, verify: VERIFIES.includes(c.verify) ? c.verify : "test", at: c.at ?? [], tests: c.tests ?? [] }));
+  // what people agreed to has changed: the code must follow, unless the edit is the confirmation itself
+  if (renderReq(r) !== before && !patch.status && (r.status === "confirmed" || r.status === "inferred")) r.status = "changed";
+  saveReq(repo, r);
+  return r;
+}
+
+export function newReq(repo: string, input: { title: string; app?: string | null; outcome?: string; flows?: string[]; criteria?: { text: string; verify?: Verify }[] }): Req {
+  const reqs = loadReqs(repo);
+  const id = nextId(reqs);
+  const r: Req = {
+    id,
+    title: input.title.trim(),
+    status: "proposed",
+    app: input.app ?? null,
+    flows: input.flows ?? [],
+    metric: null,
+    confirmed: null,
+    outcome: input.outcome?.trim() || input.title.trim(),
+    why: "",
+    notes: "",
+    criteria: (input.criteria ?? []).map((c, i) => ({ id: `A${i + 1}`, text: c.text, verify: c.verify ?? "test", at: [], tests: [] })),
+    path: "",
+  };
+  r.path = pathFor(r);
+  saveReq(repo, r);
+  return r;
+}
+
+// ---------------------------------------------------------------- model work: drafting and verdicts
+
+export const DRAFT_INSTRUCTIONS =
+  "Write the requirements this app already meets, as a product owner would state them: outcomes for users or " +
+  "callers, not how the code works. Group flows that serve one outcome into one requirement (sign up, log in, " +
+  "manage items); every flow listed belongs to exactly one requirement unless it's plumbing (list those under " +
+  "`skip` with a reason). For each requirement: a title under 60 characters, one or two sentences of outcome, the " +
+  "flows (by `name`), and 2-6 acceptance criteria. A criterion is one observable behaviour, written so a PM can " +
+  "agree or disagree (\"Deleting someone else's item answers 403 and the item stays\"), with how to verify it: " +
+  "`test` (most), `code` (a rule visible in the code), `screen` (what a page shows), `api` (what an endpoint " +
+  "answers) or `metric`. Every criterion cites the lines that carry it out (`at`: [\"path:start-end\"], inside a " +
+  "function on its flows); codeistory rejects citations outside them. Describe what the code does, including " +
+  "limits and failures; don't invent behaviour it doesn't have. JSON: {\"reqs\": [{\"title\", \"outcome\", " +
+  "\"flows\": [names], \"criteria\": [{\"text\", \"verify\", \"at\": [\"path:12-14\"]}]}], \"skip\": [{\"flow\", \"why\"}]}";
+
+export const VERDICT_INSTRUCTIONS =
+  "Decide whether each criterion holds, from the evidence given: for `code`, the flow's code (numbered lines); " +
+  "for `screen`, the screenshot (open the image) and its title and final URL; for `api`, the recorded response. " +
+  "Answer pass only if the evidence shows the behaviour; fail if it shows otherwise; skip the item if it can't " +
+  "tell. Each verdict has a one-sentence reason and, for code, citations of the lines it rests on (inside the " +
+  "flow's functions, with a short quote). JSON: {\"verdicts\": [{\"req\", \"criterion\", \"verdict\": \"pass\"|\"fail\", " +
+  "\"reason\", \"citations\": [{\"path\", \"start\", \"end\", \"quote\"}]}]}";
+
+function numbered(repo: string, path: string, start: number, end: number, files: Map<string, string[]>): string {
+  if (!files.has(path)) {
+    try {
+      files.set(path, readFileSync(join(repo, path), "utf8").split("\n"));
+    } catch {
+      files.set(path, []);
+    }
+  }
+  return files
+    .get(path)!
+    .slice(start - 1, end)
+    .map((l, i) => `${String(start + i).padStart(4)}  ${l}`)
+    .join("\n");
+}
+
+/** Flows of an app that no requirement names yet, with what a model needs to write their requirements. */
+export function draftWork(repo: string, db: DB, app: string, limit = 12) {
+  const { app: a } = views.findApp(db, app);
+  const named = new Set(loadReqs(repo).flatMap((r) => r.flows));
+  const flows = flowsOfRepo(db).filter((f) => f.app === a.name && !named.has(f.name) && !named.has(f.label));
+  const files = new Map<string, string[]>();
+  const journey = current(db, "journey", `app:${a.name}`, repo);
+  const items = flows.slice(0, limit).map((f) => {
+    const inf = flowInfo(repo, db, f.entry, files);
+    const chart = current(db, "chart", chartKey(db, f.app, f.label, f.path), repo);
+    return {
+      name: f.name,
+      kind: f.kind,
+      at: `${f.path}:${f.line}`,
+      chart: chart ? JSON.parse(chart.text) : null,
+      flow: inf ? renderE2E(inf.flow).split("\n").slice(0, 80).join("\n") : null,
+      code: inf ? inf.fns.slice(0, 4).map((fn) => `# ${fn.path}:${fn.start}-${fn.end}\n${numbered(repo, fn.path, fn.start, Math.min(fn.end, fn.start + 70), files)}`).join("\n\n") : null,
+    };
+  });
+  return { app: a.name, instructions: DRAFT_INSTRUCTIONS, journey: journey ? JSON.parse(journey.text) : null, items, remaining: Math.max(0, flows.length - items.length) };
+}
+
+const AT = /^(.+):(\d+)(?:-(\d+))?$/;
+/** Check a model's drafts and write them as files (status inferred). Every flow must exist; every criterion cites its flows' lines. */
+export function recordDrafts(repo: string, db: DB, app: string, json: { reqs: { title: string; outcome: string; flows: string[]; criteria: { text: string; verify?: string; at?: string[]; tests?: string[] }[] }[] }, model = "unknown"): { written: string[]; errors: string[] } {
+  const { app: a } = views.findApp(db, app);
+  const flows = flowsOfRepo(db).filter((f) => f.app === a.name);
+  const files = new Map<string, string[]>();
+  const errors: string[] = [];
+  const ok: Req[] = [];
+  const existing = loadReqs(repo);
+  for (const [i, d] of (json.reqs ?? []).entries()) {
+    const where = `reqs[${i}] "${d.title ?? ""}"`;
+    if (!d.title?.trim() || d.title.length > 80) errors.push(`${where}: a title under 80 characters`);
+    if (!d.outcome?.trim()) errors.push(`${where}: an outcome`);
+    if (!d.criteria?.length) errors.push(`${where}: at least one criterion`);
+    const found = flows.filter((f) => (d.flows ?? []).includes(f.name) || (d.flows ?? []).includes(f.label));
+    for (const n of d.flows ?? []) if (!flows.some((f) => f.name === n || f.label === n)) errors.push(`${where}: no flow "${n}" in ${a.name}`);
+    const infos = found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x);
+    const fns = infos.flatMap((x) => x.fns);
+    for (const [j, c] of (d.criteria ?? []).entries()) {
+      if (!c.text?.trim()) errors.push(`${where} criterion ${j + 1}: text`);
+      if (c.verify && !VERIFIES.includes(c.verify as Verify)) errors.push(`${where} criterion ${j + 1}: verify is one of ${VERIFIES.join(", ")}`);
+      if (!c.at?.length) errors.push(`${where} criterion ${j + 1}: cite the lines that carry it out ("at")`);
+      for (const t of c.tests ?? []) if (!testExists(repo, t)) errors.push(`${where} criterion ${j + 1}: no test ${t} (path::test_name)`);
+      for (const at of c.at ?? []) {
+        const m = AT.exec(at);
+        const s = m ? Number(m[2]) : 0, e = m ? Number(m[3] ?? m[2]) : 0;
+        if (!m || !fns.some((f) => f.path === m[1] && s >= f.start && e <= f.end)) errors.push(`${where} criterion ${j + 1}: ${at} isn't inside a function on its flows`);
+      }
+    }
+    if (errors.length) continue;
+    ok.push({ id: "", title: d.title.trim(), status: "inferred", app: a.name, flows: d.flows, metric: null, confirmed: null, outcome: d.outcome.trim(), why: "", notes: `Drafted from the code by ${model}; confirm, change or reject it.`, criteria: d.criteria.map((c, j) => ({ id: `A${j + 1}`, text: c.text.trim(), verify: (c.verify ?? "test") as Verify, at: c.at ?? [], tests: c.tests ?? [] })), path: "" });
+  }
+  if (errors.length) return { written: [], errors };
+  const written: string[] = [];
+  const all = [...existing];
+  for (const r of ok) {
+    r.id = nextId(all);
+    r.path = pathFor(r);
+    all.push(r);
+    written.push(saveReq(repo, r));
+  }
+  return { written, errors: [] };
+}
+
+/** Criteria a model can judge (code, screens, API responses) that have no verdict for the code and captures as they are. */
+export function verdictWork(repo: string, db: DB, opts: { app?: string; limit?: number } = {}) {
+  const reqs = loadReqs(repo).filter((r) => r.status !== "rejected" && (!opts.app || r.app === opts.app));
+  const all = flowsOfRepo(db);
+  const files = new Map<string, string[]>();
+  const shots = loadShots(repo);
+  const has = db.prepare("SELECT 1 FROM req_verdicts WHERE req = ? AND criterion = ? AND basis = ?");
+  const items = [];
+  for (const r of reqs) {
+    const found = matchFlows(r, all).found;
+    const infos = found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x);
+    const reqShots = shots.filter((s) => found.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
+    for (const c of r.criteria.filter((c) => c.verify === "code" || c.verify === "screen" || c.verify === "api")) {
+      if (has.get(r.id, c.id, basisOf(r, c, infos, reqShots, repo))) continue;
+      if ((c.verify === "screen" || c.verify === "api") && !reqShots.some((s) => s.status !== null)) continue; // nothing captured to judge
+      items.push({
+        req: r.id,
+        criterion: c.id,
+        text: c.text,
+        verify: c.verify,
+        requirement: `${r.title}: ${r.outcome}`,
+        code: c.verify === "code" ? infos.flatMap((x) => x.fns.slice(0, 5)).map((fn) => `# ${fn.path}:${fn.start}-${fn.end}\n${numbered(repo, fn.path, fn.start, Math.min(fn.end, fn.start + 80), files)}`).join("\n\n") : null,
+        captures: c.verify !== "code" ? reqShots.map((s) => ({ url: s.url, status: s.status, title: s.title ?? null, finalUrl: s.finalUrl ?? null, image: s.image ? join(repo, SHOTS_DIR, s.image) : null, body: s.body ?? null })) : null,
+      });
+      if (items.length >= (opts.limit ?? 20)) break;
+    }
+    if (items.length >= (opts.limit ?? 20)) break;
+  }
+  return { instructions: VERDICT_INSTRUCTIONS, items };
+}
+
+export function recordVerdicts(repo: string, db: DB, json: { verdicts: Verdict[] }, model = "unknown"): { recorded: number; errors: string[] } {
+  const reqs = loadReqs(repo);
+  const all = flowsOfRepo(db);
+  const files = new Map<string, string[]>();
+  const shots = loadShots(repo);
+  const errors: string[] = [];
+  let recorded = 0;
+  const ins = db.prepare("INSERT INTO req_verdicts (req, criterion, basis, verdict, reason, citations, model, created_at) VALUES (?,?,?,?,?,?,?,?)");
+  for (const v of json.verdicts ?? []) {
+    const where = `${v.req}/${v.criterion}`;
+    const r = reqs.find((x) => x.id === v.req);
+    const c = r?.criteria.find((x) => x.id === v.criterion);
+    if (!r || !c) {
+      errors.push(`${where}: no such requirement or criterion`);
+      continue;
+    }
+    if (v.verdict !== "pass" && v.verdict !== "fail") errors.push(`${where}: verdict is pass or fail`);
+    if (!v.reason?.trim()) errors.push(`${where}: a reason`);
+    const found = matchFlows(r, all).found;
+    const infos = found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x);
+    const fns = infos.flatMap((x) => x.fns);
+    if (c.verify === "code" && !v.citations?.length) errors.push(`${where}: a code verdict cites the lines it rests on`);
+    for (const ct of v.citations ?? []) {
+      if (!fns.some((f) => f.path === ct.path && ct.start >= f.start && ct.end <= f.end)) errors.push(`${where}: ${ct.path}:${ct.start}-${ct.end} isn't inside a function on its flows`);
+      else if (ct.quote) {
+        if (!files.has(ct.path)) files.set(ct.path, readFileSync(join(repo, ct.path), "utf8").split("\n"));
+        const squash = (s: string) => s.replace(/\s+/g, "");
+        if (!squash(files.get(ct.path)!.slice(ct.start - 1, ct.end).join("\n")).includes(squash(ct.quote))) errors.push(`${where}: the quote isn't in ${ct.path}:${ct.start}-${ct.end}`);
+      }
+    }
+    if (errors.some((e) => e.startsWith(where))) continue;
+    const reqShots = shots.filter((s) => found.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
+    ins.run(r.id, c.id, basisOf(r, c, infos, reqShots, repo), v.verdict, v.reason.trim(), JSON.stringify(v.citations ?? []), v.model ?? model, Math.floor(Date.now() / 1000));
+    recorded++;
+  }
+  return { recorded, errors };
+}
+
+// ---------------------------------------------------------------- terminal
+
+export function renderCoverage(c: Coverage): string {
+  const t = c.totals;
+  const out = [
+    `Requirements: ${t.reqs} (${t.confirmed} agreed${c.reqs.some((r) => r.status === "changed") ? `, of which ${c.reqs.filter((r) => r.status === "changed").length} changed and waiting for the code` : ""}; ${t.inferred} drafted from code and waiting to be confirmed)`,
+    `Flows covered by a confirmed requirement: ${t.covered} of ${t.flows}`,
+    `Criteria verified: ${t.verified} of ${t.criteria}${t.failing ? `, ${t.failing} failing` : ""}${t.testsRun ? ` (test results from ${t.testsRun.slice(0, 16).replace("T", " ")})` : " (no test results yet: cis reqs verify --junit <report.xml>)"}`,
+  ];
+  if (t.drift) out.push(`Changed since confirmed: ${t.drift} requirement${t.drift === 1 ? "" : "s"} whose flows' code changed after people agreed to them`);
+  out.push("");
+  for (const r of c.reqs) {
+    const mark = r.status === "rejected" ? "✗" : r.failing ? "✗" : r.verified === r.criteria.length && r.criteria.length ? "✓" : "·";
+    out.push(`${mark} ${r.id} ${r.title}  [${r.status}${r.drift ? ", code changed since confirmed" : ""}]  ${r.verified}/${r.criteria.length} verified`);
+    for (const m of r.flowsMissing) out.push(`    no flow "${m}" (not built yet, or renamed)`);
+    for (const cr of r.criteria.filter((x) => x.state !== "verified")) out.push(`    ${cr.state === "failing" ? "✗" : "·"} ${cr.id} ${cr.text.slice(0, 90)}  (${cr.verify}${cr.evidence.length ? `: ${cr.evidence.map((e) => e.text).join("; ").slice(0, 80)}` : ": no evidence"})`);
+  }
+  const loose = c.flows.filter((f) => !f.covered);
+  if (loose.length) {
+    out.push("", `Flows no confirmed requirement covers (${loose.length}):`);
+    for (const f of loose.slice(0, 30)) out.push(`  ${f.name}${f.reqs.length ? `  (drafted in ${f.reqs.join(", ")})` : ""}`);
+    if (loose.length > 30) out.push(`  … ${loose.length - 30} more`);
+  }
+  return out.join("\n");
+}
+
+// ---------------------------------------------------------------- what a change does to requirements (the card)
+
+export interface ReqImpact {
+  touched: { id: string; title: string; status: Status; verified: number; criteria: number; failing: number; reqChanged: boolean }[];
+  unspecified: string[]; // flows the change touches that no requirement governs
+}
+/** Requirements whose flows run functions this change touches; flows it touches that no requirement covers. */
+export function reqImpact(repo: string, db: DB, changedIds: string[], changedReqFiles: string[]): ReqImpact | null {
+  if (!loadReqs(repo).length) return null;
+  const fnRow = db.prepare("SELECT path, start, end FROM functions WHERE id = ?");
+  const changed = changedIds.map((id) => fnRow.get(id) as { path: string; start: number; end: number } | undefined).filter((x): x is { path: string; start: number; end: number } => !!x);
+  if (!changed.length && !changedReqFiles.length) return { touched: [], unspecified: [] };
+  const cov = coverage(repo, db);
+  const all = flowsOfRepo(db);
+  const files = new Map<string, string[]>();
+  const memo = new Map<string, FlowInfo | null>();
+  const info = (f: (typeof all)[number]) => {
+    const k = `${f.app}\t${f.label}\t${f.path}`;
+    if (!memo.has(k)) memo.set(k, flowInfo(repo, db, f.entry, files));
+    return memo.get(k);
+  };
+  const hits = (f: (typeof all)[number]) => !!info(f)?.fns.some((fn) => changed.some((c) => c.path === fn.path && c.start <= fn.end && c.end >= fn.start));
+  const touched: ReqImpact["touched"] = [];
+  for (const r of cov.reqs.filter((x) => x.status !== "rejected")) {
+    const flows = all.filter((f) => r.flowsFound.some((x) => x.app === f.app && x.label === f.label && x.path === f.path));
+    const reqChanged = changedReqFiles.includes(r.path);
+    if (reqChanged || flows.some(hits)) touched.push({ id: r.id, title: r.title, status: r.status, verified: r.verified, criteria: r.criteria.length, failing: r.failing, reqChanged });
+  }
+  const covered = new Set(cov.flows.filter((f) => f.reqs.length).map((f) => `${f.app}\t${f.label}\t${f.path}`));
+  const unspecified = all.filter((f) => !covered.has(`${f.app}\t${f.label}\t${f.path}`) && hits(f)).map((f) => f.name);
+  return { touched, unspecified };
+}
+
+export function renderImpact(m: ReqImpact): string[] {
+  const out: string[] = [];
+  for (const t of m.touched) {
+    const state = `${t.verified}/${t.criteria} verified${t.failing ? `, ${t.failing} failing` : ""}`;
+    if (t.reqChanged) out.push(`  ${t.failing ? "✗" : t.verified === t.criteria ? "✓" : "·"}  ${t.id} ${t.title}: requirement changed in this change (${state})`);
+    else out.push(`  !  ${t.id} ${t.title}: its code changed, the requirement didn't; check it still holds (${state})`);
+  }
+  for (const f of m.unspecified) out.push(`  ?  ${f}: changed, and no requirement says what it should do`);
+  return out;
+}
