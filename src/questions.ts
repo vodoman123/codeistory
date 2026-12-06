@@ -232,7 +232,8 @@ export function questions(repo: string, db: DB, opts: { app?: string; all?: bool
     const cov = coverage(repo, db, { app: opts.app });
     // criteria an answer wrote are already work (cis todo), not questions
     const fromAnswers = new Set(Object.values(decided).filter((d) => d.effect !== "later").map((d) => d.criterion));
-    for (const r of cov.reqs.filter((x) => x.status !== "rejected")) {
+    // only about code that exists and was agreed: an unbuilt or changed requirement's criteria are work, not questions
+    for (const r of cov.reqs.filter((x) => x.status === "confirmed" && x.flowsFound.length)) {
       for (const c of r.criteria.filter((x) => x.state === "unverified" && !x.evidence.length && (x.verify === "test" || x.verify === "code") && !fromAnswers.has(`${r.id}/${x.id}`))) {
         push({
           id: qid("untested", r.id, c.id, c.text),

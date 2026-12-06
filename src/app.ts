@@ -74,6 +74,10 @@ export interface AppData {
   inbox: InboxItem[];
   counts: Record<State, number>;
   flows: { total: number; covered: number };
+  /** A project started from requirements (#67): its journeys in build order, and what to build next. */
+  track: { name: string; journeys: { name: string; reqs: string[] }[]; next: { id: string; journey: string } | null; proved: number; criteria: number } | null;
+  /** cis new, before its requirements are confirmed: the description, the draft and its questions. */
+  draft: { name: string; description: string; journeys: { name: string; reqs: { key: string; title: string; outcome: string; criteria: { text: string; added?: boolean }[] }[] }[] | null; questions: { id: string; text: string; req: string; choices: { label: string; criterion?: string }[]; answer?: number }[] } | null;
 }
 
 const lower = (s: string) => s.replace(/\.$/, "").replace(/^./, (x) => x.toLowerCase());
@@ -130,6 +134,9 @@ function reqOf(r: ReqView, shots: Shot[]): AppReq {
   } else if (r.status === "inferred" || r.status === "proposed") {
     state = "needs";
     why = r.status === "inferred" ? "drafted from the code: confirm, change or reject it" : r.source ? `from ${r.source.split(" ")[1]}: confirm it's what you want` : "proposed: confirm it";
+  } else if (!r.flowsFound.length && proved === 0) {
+    state = "progress";
+    why = r.flowsMissing.length ? `not built yet: ${r.flowsMissing.join(", ")}` : "not built yet";
   } else if (r.status === "changed") {
     state = "progress";
     why = "agreed change: the code must follow";
@@ -189,5 +196,12 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
   } catch {}
   const counts: Record<State, number> = { needs: 0, progress: 0, done: 0, broken: 0 };
   for (const r of reqs) counts[r.state]++;
-  return { repo: repo.split("/").pop() ?? repo, reqs, inbox, counts, flows: { total: cov.totals.flows, covered: cov.totals.covered } };
+  const N = await import("./newproject.ts");
+  const j = N.loadJourneys(repo);
+  const states = new Map(reqs.map((r) => [r.id, r.state as string]));
+  const inTrack = reqs.filter((r) => j?.journeys.some((x) => x.reqs.includes(r.id)));
+  const track = j ? { name: j.name, journeys: j.journeys, next: N.nextToBuild(j, states), proved: inTrack.reduce((n, r) => n + r.proved, 0), criteria: inTrack.reduce((n, r) => n + r.of, 0) } : null;
+  const np = N.loadNew(repo);
+  const draft = np && !np.confirmed ? { name: np.name, description: np.description, journeys: np.draft ? N.applied(np) : null, questions: np.draft?.questions ?? [] } : null;
+  return { repo: repo.split("/").pop() ?? repo, reqs, inbox, counts, flows: { total: cov.totals.flows, covered: cov.totals.covered }, track, draft };
 }

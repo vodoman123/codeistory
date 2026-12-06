@@ -1,0 +1,68 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { build } from "../src/indexer.ts";
+import { connect } from "../src/store.ts";
+import { loadReqs } from "../src/reqs.ts";
+import * as N from "../src/newproject.ts";
+import { appData } from "../src/app.ts";
+
+const DRAFT = {
+  journeys: [
+    { name: "Sign up and log in", reqs: [{ key: "R1", title: "Sign up", outcome: "Anyone can create an account.", criteria: [{ text: "A new email and password creates the account", verify: "test" }, "A taken email answers 'email taken'"] }] },
+    { name: "Share a list", reqs: [{ key: "R2", title: "Share a list", outcome: "Owners share a list with a link.", criteria: [{ text: "A share link lets others add items", verify: "test" }] }] },
+  ],
+  questions: [
+    { id: "Q1", text: "A share link is opened by someone signed out. What happens?", req: "R2", choices: [{ label: "Ask to sign in, then open", criterion: "Signed out, the link asks to sign in, then opens the list" }, { label: "Open read-only", criterion: "Signed out, the link opens the list read-only" }] },
+    { id: "Q2", text: "Can people with the link delete items?", req: "R2", choices: [{ label: "Add and tick only", criterion: "People with the link can't delete items" }, { label: "Add, tick and delete", criterion: "People with the link can delete items" }] },
+  ],
+};
+
+test("new project: describe, draft (checked), answer, confirm writes reqs/ and commits; the track names what to build next", async () => {
+  const r = mkdtempSync(join(tmpdir(), "cis-new-"));
+  N.initRepo(r);
+  execFileSync("git", ["-C", r, "config", "user.email", "t@t"]);
+  execFileSync("git", ["-C", r, "config", "user.name", "t"]);
+  assert.match(readFileSync(join(r, ".gitignore"), "utf8"), /^\.codeistory\/$/m);
+  assert.throws(() => N.describe(r, { description: "lists" }), /say a little more/);
+  N.describe(r, { description: "A shared shopping list. People sign up, create lists, and share them with a link.", name: "Listy" });
+  assert.match(N.draftWork(r).instructions, /journeys/);
+
+  // a draft that doesn't hold together is refused, and nothing is kept
+  const bad = N.recordDraft(r, { journeys: [{ name: "X", reqs: [{ key: "R1", title: "A", criteria: [] }] }], questions: [{ id: "Q1", text: "?", req: "R9", choices: [{ label: "only one" }] }] });
+  assert.match(bad.errors.join("\n"), /at least one criterion[\s\S]*R9 isn't a requirement[\s\S]*2-4 choices/);
+  assert.equal(N.loadNew(r)!.draft, undefined);
+  assert.deepEqual(N.recordDraft(r, DRAFT, "test-model").errors, []);
+
+  // answering adds the chosen criterion to the draft, shown as added
+  N.answerNew(r, "Q1", 0);
+  const share = N.applied(N.loadNew(r)!)[1].reqs[0];
+  assert.deepEqual(share.criteria.map((c) => [c.text, !!c.added]), [["A share link lets others add items", false], ["Signed out, the link asks to sign in, then opens the list", true]]);
+  assert.throws(() => N.answerNew(r, "Q1", 5), /choose 0-1/);
+
+  // confirming writes agreed requirements and the journey order, and commits them; Q2 takes its first choice
+  const c = N.confirmNew(r);
+  assert.ok(c.commit, "committed");
+  const reqs = loadReqs(r);
+  assert.deepEqual(reqs.map((x) => [x.id, x.title, x.status, x.criteria.length]), [["R-001", "Sign up", "confirmed", 2], ["R-002", "Share a list", "confirmed", 3]]);
+  assert.match(reqs[1].criteria[2].text, /can't delete items/);
+  assert.deepEqual(N.loadJourneys(r)!.journeys, [{ name: "Sign up and log in", reqs: ["R-001"] }, { name: "Share a list", reqs: ["R-002"] }]);
+  assert.match(execFileSync("git", ["-C", r, "log", "-1", "--format=%s"], { encoding: "utf8" }), /^Requirements for Listy/);
+  assert.ok(!execFileSync("git", ["-C", r, "status", "--porcelain"], { encoding: "utf8" }).includes("reqs/"), "everything in reqs/ is committed");
+  assert.throws(() => N.confirmNew(r), /already confirmed/);
+  assert.ok(existsSync(join(r, ".codeistory", "new.json")));
+
+  // no code yet: everything is in progress (not built), and the first journey's requirement is next
+  await build(r);
+  const db = connect(r);
+  const d = await appData(r, db);
+  assert.equal(d.draft, null);
+  assert.deepEqual(d.track!.next, { id: "R-001", journey: "Sign up and log in" });
+  assert.deepEqual(d.reqs.map((x) => x.state), ["progress", "progress"]);
+  assert.equal(d.inbox.length, 0, "agreed and not built yet: nothing for a person to decide");
+  assert.equal(d.track!.criteria, 5);
+  db.close();
+});

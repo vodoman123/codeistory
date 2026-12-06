@@ -123,6 +123,14 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
             const Q = await import("./questions.ts");
             return send(res, 200, "application/json", JSON.stringify(Q.answer(repo, db, qa[1], String(b.choice ?? ""), b.note ? String(b.note) : undefined)));
           }
+          if (url.pathname.startsWith("/api/new/")) {
+            // a project started from requirements (#67)
+            const N = await import("./newproject.ts");
+            const what = url.pathname.slice("/api/new/".length);
+            if (what === "describe") return send(res, 200, "application/json", JSON.stringify(N.describe(repo, b)));
+            if (what === "answer") return send(res, 200, "application/json", JSON.stringify(N.answerNew(repo, String(b.id ?? ""), Number(b.choice), b.note ? String(b.note) : undefined)));
+            if (what === "confirm") return send(res, 200, "application/json", JSON.stringify(N.confirmNew(repo)));
+          }
           if (url.pathname === "/api/sync") {
             // read the trackers in codeistory.reqs.json with this machine's credentials, and write the files
             const { syncRequirements } = await import("./trackers.ts");

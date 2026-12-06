@@ -1,7 +1,7 @@
 ---
 name: build
 description: Build a requirement until its outcomes are verified - outcome-driven development. Reads the requirement (reqs/*.md) and the flows it governs, implements the change, writes a test per acceptance criterion named by its ID, runs the tests, captures screens, and loops until every criterion is verified. Use for a proposed or changed requirement, e.g. /codeistory:build R-012.
-argument-hint: "<requirement id>"
+argument-hint: "[requirement id]"
 ---
 
 You are building to a requirement, not to a task list. Done means every acceptance criterion is verified by
@@ -9,7 +9,8 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
 
 ## 1. Understand the outcome
 
-1. Call `index` (fast), then `req` with the id. Read the outcome, every criterion and its state, and the
+1. Call `index` (fast). With no id given, call `next_to_build`: in a project started with `cis new`, build the
+   requirement it names (the next in journey order), and say so. Then `req` with the id. Read the outcome, every criterion and its state, and the
    `flowDetail` of each flow it governs: that's the code you'll change and what else runs through it.
 2. If the requirement is `inferred` or `rejected`, stop and ask: inferred ones need a person to confirm them
    first; rejected ones describe behaviour that should be removed - confirm that's the job.

@@ -226,6 +226,23 @@ and 2 with no evidence: nothing tested that a deactivated account can't log in o
 for those, and a changed requirement (titles can't be blank) built test-first, took it to 30 of 30. A later
 edit that changed the delete message was flagged on the card as drift, and its criterion failed.
 
+### Starting a new project
+
+`cis new` in an empty folder (or any repo without requirements) starts from what the product must do, not from code:
+
+1. **Describe.** The app opens on one box: what people should be able to do, in a few sentences, or a pasted PRD
+   or issue list. Nothing is written to the repo yet.
+2. **Draft.** `/codeistory:new` in Claude Code turns it into journeys (the paths a person takes, in order), each
+   made of requirements with acceptance criteria, plus a few questions where the description is silent ("Someone
+   opens a share link while signed out. What happens?"), each with two or three choices. The draft is checked
+   before it's kept: every requirement has criteria, every question is about one of them.
+3. **Clarify and confirm.** Answer in the app with a click; each answer adds or changes a criterion. **Confirm and
+   write reqs/** writes the requirements (agreed) and `reqs/journeys.json` (the order to build in), and commits
+   them: the first commit is the agreement, before any code.
+4. **Build next.** The **Build** tab shows the journeys as a track, each requirement not built, in progress or
+   done, with its screen once it's captured. `cis next` (and `/codeistory:build` with no id) names the first
+   requirement, in journey order, that isn't proved; the agent builds it until every criterion is.
+
 ### Bringing in an existing project
 
 `cis import` maps a project you already have, then asks only what the code can't settle, instead of asking you to confirm every drafted requirement:

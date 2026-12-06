@@ -313,6 +313,38 @@ export async function serveMcp(repo: string): Promise<void> {
   );
 
   server.registerTool(
+    "new_project",
+    { title: "A new project's description", description: "For a project started with cis new: the description the person wrote, and the instructions for drafting journeys, requirements and questions from it. Then call new_project_record.", inputSchema: {} },
+    guard(async () => json((await import("./newproject.ts")).draftWork(repo))),
+  );
+  server.registerTool(
+    "new_project_record",
+    { title: "Keep a new project's draft", description: "Check and keep the drafted journeys, requirements and questions (see new_project's instructions). Rejected with reasons otherwise. The person answers the questions and confirms in the app; nothing is written to reqs/ until they do.", inputSchema: { journeys: z.array(z.any()), questions: z.array(z.any()).optional(), model: z.string().optional() } },
+    guard(async (a: { journeys: any[]; questions?: any[]; model?: string }) => {
+      const r = (await import("./newproject.ts")).recordDraft(repo, { journeys: a.journeys, questions: a.questions ?? [] }, a.model);
+      return r.errors.length ? { ...text(`rejected:\n- ${r.errors.join("\n- ")}`), isError: true } : text("kept: the person answers the questions and confirms in the app (cis new)");
+    }),
+  );
+  server.registerTool(
+    "new_project_answer",
+    { title: "Record the person's answer to a new project's question", description: "The choice (0-based) the person made for a draft question, with their words as a note if any. Only what they chose.", inputSchema: { id: z.string(), choice: z.number(), note: z.string().optional() } },
+    guard(async (a: { id: string; choice: number; note?: string }) => {
+      (await import("./newproject.ts")).answerNew(repo, a.id, a.choice, a.note);
+      return text("recorded");
+    }),
+  );
+  server.registerTool(
+    "next_to_build",
+    { title: "What to build next", description: "For a project with a build track (reqs/journeys.json): the first requirement, in journey order, that isn't proved, with its state and criteria.", inputSchema: {} },
+    guard(async () => {
+      await initParsers();
+      const { appData } = await import("./app.ts");
+      const d = await appData(repo, db());
+      const n = d.track?.next ?? null;
+      return json({ next: n, req: n ? d.reqs.find((r) => r.id === n.id) : null, track: d.track });
+    }),
+  );
+  server.registerTool(
     "questions",
     { title: "Questions only the person can answer", description: "The import flow's clarify step: what the code can't settle on its own, from codeistory's checks (an endpoint missing the guard its neighbours have, check-then-act races, failures nothing reports, state left set, criteria nothing proves, flows no requirement covers). Ask the person each one with its choices (AskUserQuestion), then record the answer with questions_answer. Never answer for them.", inputSchema: { app: z.string().optional(), limit: z.number().optional() } },
     guard(async (a: { app?: string; limit?: number }) => {

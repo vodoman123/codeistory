@@ -46,7 +46,7 @@ export const REQS_DIR = "reqs";
 export type Status = "inferred" | "proposed" | "confirmed" | "changed" | "rejected";
 export type Verify = "test" | "code" | "screen" | "api" | "metric";
 export const STATUSES: Status[] = ["inferred", "proposed", "confirmed", "changed", "rejected"];
-const VERIFIES: Verify[] = ["test", "code", "screen", "api", "metric"];
+export const VERIFIES: Verify[] = ["test", "code", "screen", "api", "metric"];
 
 export interface Criterion {
   id: string; // A1

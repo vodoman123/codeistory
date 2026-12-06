@@ -27,6 +27,8 @@ export const APP_PAGE = String.raw`<!doctype html>
   --green:#4cc38a;--green-soft:#14261d;--green-line:#1f3d2d;
   --red:#ff6369;--red-soft:#2e1517;--red-line:#4a2226;--code:#1b1b20;color-scheme:dark}}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
+.count:empty{display:none}
 html,body{margin:0;height:100%}
 body{background:var(--deck);color:var(--text);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased;display:flex;flex-direction:column}
 a{color:inherit;text-decoration:none}
@@ -149,6 +151,41 @@ main{flex:1;min-height:0;display:flex}
 .lightbox.on{display:flex}
 .lightbox img{max-width:100%;max-height:100%;border-radius:8px}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:13px;display:none;z-index:10}
+/* new project and the build track */
+.np{max-width:1180px;margin:0 auto;padding:28px 32px 120px;width:100%}
+.stepper{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text-3);margin-bottom:22px}
+.stepper .n{width:22px;height:22px;border-radius:50%;border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;font-size:11.5px;font-weight:650;margin-right:6px}
+.stepper .on{color:var(--text);font-weight:550}.stepper .on .n{background:var(--accent);border-color:var(--accent);color:#fff}
+.stepper .dn .n{background:var(--green-soft);border-color:var(--green-line);color:var(--green)}
+.stepper .ln{width:36px;height:1px;background:var(--line)}
+.big{width:100%;min-height:200px;border:1px solid var(--accent);box-shadow:0 0 0 3px var(--accent-soft);border-radius:12px;padding:16px 18px;font:15.5px/1.7 var(--sans);background:var(--bg);color:var(--text);resize:vertical}
+.cmd{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--bg);margin-top:12px;flex-wrap:wrap}
+.cmd code{font-size:13px;flex:1;min-width:0}
+.np-grid{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:28px;align-items:start}
+.journey{margin-bottom:22px}
+.journey h3{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--text-3);margin:0 0 8px}
+.jreqs{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.jcard{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--bg)}
+.jcard h4{margin:2px 0 2px;font-size:14.5px}
+.jcard .out{font-size:12.5px;color:var(--text-3);margin:0 0 8px}
+.jcard ul{list-style:none;margin:0;padding:0}
+.jcard li{font-size:12.5px;color:var(--text-2);padding:5px 0;border-top:1px solid var(--line-2)}
+.jcard li.added{color:var(--accent)}
+.mq{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px;background:var(--bg)}
+.mq .qq{font-size:13.5px;font-weight:550;margin-bottom:8px}
+.mq .ch{display:flex;flex-wrap:wrap;gap:6px}
+.mq .ch button{font-size:12px;border:1px solid var(--line);border-radius:7px;padding:4px 9px;background:var(--bg);color:var(--text-2);cursor:pointer;text-align:left}
+.mq .ch button.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:550}
+.mq.done{background:var(--bg-2)}
+.foot{position:sticky;bottom:0;background:var(--bg-2);border-top:1px solid var(--line);padding:14px 32px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.track{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+.tcard{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--bg);display:flex;flex-direction:column;gap:6px;cursor:pointer}
+.tcard.next{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.tcard img{width:100%;border-radius:6px;border:1px solid var(--line)}
+.tcard .ghost{border:1.5px dashed var(--line);border-radius:6px;height:70px;display:flex;align-items:center;justify-content:center;font-size:11.5px;color:var(--text-3);text-align:center;padding:0 8px}
+.meter{display:flex;align-items:center;gap:14px;border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:var(--bg-2);margin-top:22px}
+.meter .bar{flex:1;height:10px;border-radius:5px}
+@media (max-width:900px){.np-grid{grid-template-columns:1fr}}
 @media (max-width:900px){
   .ib{grid-template-columns:1fr}.ib-detail{display:none}.ib.open .ib-list{display:none}.ib.open .ib-detail{display:block}
   .rq{grid-template-columns:1fr}.rq-side{border-left:0;border-top:1px solid var(--line)}
@@ -164,6 +201,8 @@ main{flex:1;min-height:0;display:flex}
   <nav class="nav">
     <a id="nav-inbox" href="#inbox">Inbox <span class="count" id="ncount"></span></a>
     <a id="nav-reqs" href="#reqs">Requirements</a>
+    <a id="nav-build" href="#build" hidden>Build</a>
+    <a id="nav-new" href="#new" hidden>New project</a>
     <a href="/map">Code map</a>
   </nav>
   <span class="spacer"></span>
@@ -396,12 +435,127 @@ main{flex:1;min-height:0;display:flex}
       });
   }
 
+
+  // ---------------------------------------------------------------- a new project (#67)
+  function copyable(text) {
+    var row = el("div", "cmd"), b = el("button", "btn sm", "Copy");
+    b.onclick = function () { (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(function () { b.textContent = "Copied"; }, function () { var r = document.createRange(); r.selectNodeContents(row.firstChild); var sl = getSelection(); sl.removeAllRanges(); sl.addRange(r); }); };
+    add(row, el("code", null, text), b);
+    return row;
+  }
+  function stepper(at) {
+    var s = el("div", "stepper");
+    ["Describe", "Clarify and confirm", "Build"].forEach(function (w, i) {
+      if (i) s.appendChild(el("span", "ln"));
+      var st = el("span", i < at ? "dn" : i === at ? "on" : ""); add(st, el("span", "n", i < at ? "✓" : String(i + 1)), document.createTextNode(w)); s.appendChild(st);
+    });
+    return s;
+  }
+  var poll = null;
+  function newProject() {
+    var m0 = $("main"); m0.innerHTML = ""; clearTimeout(poll);
+    // a column: the page scrolls, the confirm bar stays under it
+    var m = el("div"); m.style.cssText = "display:flex;flex-direction:column;flex:1;min-width:0;min-height:0"; m0.appendChild(m);
+    var sc = el("div", "scroll"), w = el("div", "np"); sc.appendChild(w); m.appendChild(sc);
+    var d = D.draft;
+    if (!d) {
+      if (D.track) { location.hash = "#build"; return; }
+      w.appendChild(stepper(0));
+      add(w, el("h1", null, "What should people be able to do?"), el("p", "muted", "A few sentences is enough: outcomes, not screens. Or paste a PRD or a list of issues."));
+      w.querySelector("h1").style.cssText = "font-size:24px;margin:0 0 4px";
+      var ta = el("textarea", "big"); ta.id = "describe"; ta.placeholder = "A shared shopping list. People sign up with email, create lists and add items. They can share a list with a link so family can add and tick things off. If they stop sharing, the link stops working.";
+      var name = el("input", "find"); name.id = "pname"; name.placeholder = "Project name (optional)"; name.style.cssText = "margin:12px 0;width:280px;display:block";
+      var go = el("button", "btn primary", "Save and draft requirements");
+      go.onclick = function () { act(api("/api/new/describe", { description: ta.value, name: name.value }), "Saved. Draft it in Claude Code"); };
+      add(w, ta, name, go);
+      return;
+    }
+    if (!d.journeys) {
+      w.appendChild(stepper(0));
+      add(w, el("h1", null, d.name), el("p", "outcome", d.description));
+      w.appendChild(el("div", "sec", "Draft the requirements in Claude Code"));
+      w.appendChild(el("p", "muted", "Your own Claude Code session turns the description into journeys, requirements and a few questions. This page fills in when it's done."));
+      w.appendChild(copyable("/codeistory:new"));
+      poll = setTimeout(function () { if (location.hash === "#new") load(route); }, 4000);
+      return;
+    }
+    w.appendChild(stepper(1));
+    var nreq = 0, ncrit = 0; d.journeys.forEach(function (j) { nreq += j.reqs.length; j.reqs.forEach(function (r) { ncrit += r.criteria.length; }); });
+    add(w, el("h1", null, d.name + " · " + d.journeys.length + " journeys, " + nreq + " requirements, " + ncrit + " criteria"), el("p", "muted", "Drafted by a model from your description. Answer the questions; nothing is written until you confirm."));
+    w.querySelector("h1").style.cssText = "font-size:22px;margin:0 0 4px";
+    var grid = el("div", "np-grid"), left = el("div"), right = el("div"); add(grid, left, right); w.appendChild(grid);
+    d.journeys.forEach(function (j, ji) {
+      var jb = el("div", "journey"); jb.appendChild(el("h3", null, (ji + 1) + ". " + j.name));
+      var g = el("div", "jreqs");
+      j.reqs.forEach(function (r) {
+        var c = el("div", "jcard"); add(c, el("code", "muted", r.key), el("h4", null, r.title), el("p", "out", r.outcome));
+        var ul = el("ul"); r.criteria.forEach(function (x) { ul.appendChild(el("li", x.added ? "added" : "", x.text)); }); c.appendChild(ul); g.appendChild(c);
+      });
+      jb.appendChild(g); left.appendChild(jb);
+    });
+    var answered = d.questions.filter(function (q) { return q.answer !== undefined && q.answer !== null; }).length;
+    right.appendChild(el("div", "sec", "Questions · " + answered + " of " + d.questions.length + " answered"));
+    d.questions.forEach(function (q) {
+      var b = el("div", "mq" + (q.answer != null ? " done" : "")); b.appendChild(el("div", "qq", q.text));
+      var ch = el("div", "ch");
+      q.choices.forEach(function (c, i) {
+        var x = el("button", q.answer === i ? "on" : "", c.label); if (c.criterion) x.title = "Adds: " + c.criterion;
+        x.onclick = function () { act(api("/api/new/answer", { id: q.id, choice: i }), "Answered"); };
+        ch.appendChild(x);
+      });
+      b.appendChild(ch); right.appendChild(b);
+    });
+    if (!d.questions.length) right.appendChild(el("p", "muted", "No questions: the description settled everything that changes a criterion."));
+    var foot = el("div", "foot"), ok = el("button", "btn primary", "Confirm and write reqs/");
+    ok.onclick = function () { ok.disabled = true; api("/api/new/confirm", {}).then(function (r) { toast(r.commit ? "Committed " + r.commit + ": the agreement, before any code" : "Written to reqs/ (commit it when you're ready)"); location.hash = "#build"; load(route); }, function (e) { ok.disabled = false; toast("Not saved: " + e.message); }); };
+    add(foot, ok, el("span", "muted", "Writes " + nreq + " requirements and the journey order, and makes the first commit. No code yet." + (answered < d.questions.length ? " Unanswered questions take the first choice." : "")));
+    m.appendChild(foot);
+  }
+  function buildTrack() {
+    var m = $("main"); m.innerHTML = "";
+    var sc = el("div", "scroll"), w = el("div", "np"); sc.appendChild(w); m.appendChild(sc);
+    var t = D.track;
+    if (!t) { w.appendChild(add(el("div", "empty"), el("h2", null, "No build track"), el("div", null, "Projects started with cis new get one: their journeys, in the order to build them."))); return; }
+    w.appendChild(stepper(2));
+    var head = el("div", "title"); add(head, el("h1", null, t.name), el("span", "muted", t.proved + " of " + t.criteria + " criteria proved")); w.appendChild(head);
+    if (t.next) {
+      var nr = reqById(t.next.id);
+      w.appendChild(el("div", "sec", "Build next"));
+      add(w, el("p", null, nr ? nr.id + " " + nr.title + ": " + nr.why : t.next.id), copyable("/codeistory:build " + t.next.id));
+      w.lastChild.style.marginBottom = "22px";
+    } else w.appendChild(add(el("div", "banner"), el("span", null, "Every requirement is proved. Next: the launch review (cis launch).")));
+    t.journeys.forEach(function (j, ji) {
+      var jb = el("div", "journey"); jb.appendChild(el("h3", null, (ji + 1) + ". " + j.name));
+      var tr = el("div", "track");
+      j.reqs.forEach(function (id) {
+        var r = reqById(id); if (!r) return;
+        var c = el("a", "tcard" + (t.next && t.next.id === id ? " next" : "")); c.href = "#r/" + id;
+        var shot = r.flows.filter(function (f) { return f.screen; })[0];
+        var pic; if (shot) { pic = el("img"); pic.src = "/shots/" + encodeURIComponent(shot.screen); pic.alt = ""; } else pic = el("div", "ghost", r.state === "done" ? "Proved" : "Screen appears when it's captured");
+        add(c, el("code", "muted", id), el("b", null, r.title), pic, add(el("div"), state(r.state, r.why)), el("span", "muted", r.why));
+        c.lastChild.style.fontSize = "12px";
+        tr.appendChild(c);
+      });
+      jb.appendChild(tr); w.appendChild(jb);
+    });
+    var mt = el("div", "meter"), bar = el("div", "bar"), g = el("i"); g.style.width = (t.criteria ? 100 * t.proved / t.criteria : 0) + "%"; bar.appendChild(g);
+    add(mt, el("b", null, (t.criteria ? Math.round(100 * t.proved / t.criteria) : 0) + "% proved"), bar, el("span", "muted", "Ship when every requirement is proved; then cis launch for what fails silently and what nothing alerts on."));
+    w.appendChild(mt);
+  }
+
   // ---------------------------------------------------------------- routing and keys
   function route() {
     var h = location.hash.replace(/^#/, "");
-    $("nav-inbox").className = h === "" || h === "inbox" ? "on" : "";
+    $("nav-inbox").className = (h === "" && !D.draft && D.reqs.length) || h === "inbox" ? "on" : "";
     $("nav-reqs").className = h === "reqs" || h.indexOf("r/") === 0 ? "on" : "";
-    if (h.indexOf("r/") === 0) page(decodeURIComponent(h.slice(2)));
+    $("nav-build").hidden = !D.track; $("nav-build").className = h === "build" ? "on" : "";
+    // an empty project (no requirements, no draft) starts by describing it
+    var fresh = !D.reqs.length && !D.track;
+    if (h === "" && (D.draft || fresh)) h = "new";
+    $("nav-new").hidden = !D.draft && !fresh; $("nav-new").className = h === "new" ? "on" : "";
+    if (h === "new") newProject();
+    else if (h === "build") buildTrack();
+    else if (h.indexOf("r/") === 0) page(decodeURIComponent(h.slice(2)));
     else if (h === "reqs") reqs();
     else inbox();
   }

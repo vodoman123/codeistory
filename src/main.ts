@@ -51,6 +51,10 @@ Commands:
   reqs verdict --record f          check and store a model's verdicts
   reqs confirm|change|reject <id>  set a requirement's status (confirm records the code it was agreed against)
   reqs new "<title>" [--flow F]    write a proposed requirement
+  new [--no-open] [--port N]       start a project from requirements: describe it, answer a few questions, confirm
+                                   reqs/ (the first commit, before any code), then build it requirement by requirement
+  new --record <draft.json>        keep a draft made elsewhere (the /codeistory:new skill records it for you)
+  next                             what to build next: the first requirement, in journey order, that isn't proved
   import [--no-open] [--port N]    bring an existing project in: index it, take screenshots if it's running
                                    (codeistory.shots.json), then open the page on the questions only you can answer
   questions [--app A] [--all]      import, step 2: what the code can't tell us, as questions only you can answer
@@ -151,6 +155,8 @@ export async function main(argv: string[]): Promise<number> {
     print(HELP);
     return cmd || values.help ? 0 : 2;
   }
+  // a new project may start in an empty folder: it becomes a repo first (#67)
+  if (cmd === "new") (await import("./newproject.ts")).initRepo(resolve(values.C ?? process.cwd()));
   const repo = repoOf(values.C);
   const limit = values.limit !== undefined ? Number(values.limit) : undefined;
 
@@ -473,6 +479,35 @@ export async function main(argv: string[]): Promise<number> {
       const cov = R.coverage(repo, db, { app: sub ?? values.app });
       if (values.json) printJson(cov);
       else print(R.renderCoverage(cov));
+      return 0;
+    }
+    case "new": {
+      const N = await import("./newproject.ts");
+      if (values.record) {
+        const { readFileSync } = await import("node:fs");
+        const r = N.recordDraft(repo, JSON.parse(readFileSync(resolve(values.record), "utf8")), values.model);
+        if (r.errors.length) throw new UserError(`not kept:\n  ${r.errors.join("\n  ")}`);
+        print("Draft kept: answer its questions and confirm it in the page (cis new).");
+        return 0;
+      }
+      process.stderr.write(`Reading ${repo}\n`);
+      await build(repo, {});
+      const p = N.loadNew(repo);
+      print(p?.confirmed ? "Requirements already confirmed: the page opens on the build track." : p?.draft ? "A draft is waiting: answer its questions and confirm it." : p ? "Description saved: /codeistory:new in Claude Code drafts the requirements." : "Describe what people should be able to do; nothing is written to the repo until you confirm.");
+      const { serve } = await import("./serve.ts");
+      await serve(repo, Number(values.port ?? 4280), undefined, values["no-open"] ? {} : { open: p?.confirmed ? "build" : "new" });
+      return 0;
+    }
+    case "next": {
+      const { appData } = await import("./app.ts");
+      await initParsers();
+      const db = connect(repo);
+      const d = await appData(repo, db);
+      if (!d.track) throw new UserError("no build track: projects started with cis new have one (reqs/journeys.json)");
+      const n = d.track.next;
+      const r = n ? d.reqs.find((x) => x.id === n.id) : null;
+      if (values.json) printJson({ next: n, req: r ?? null });
+      else print(n && r ? `${r.id} ${r.title} (${n.journey}): ${r.why}. Build it: /codeistory:build ${r.id}` : "Every requirement is proved. Next: cis launch.");
       return 0;
     }
     case "import": {
