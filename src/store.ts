@@ -54,6 +54,10 @@ CREATE TABLE IF NOT EXISTS change_tickets (sha TEXT, key TEXT, how TEXT, PRIMARY
 
 -- The inferred layer (#37): what a model wrote, with verified citations. Separate from the facts, keyed by
 -- the target's content hash and the prompt version, so it's never stale and never mistaken for a fact.
+-- Blame by file (blob + last commit), kept across schema changes: it depends on git, not on codeistory's version,
+-- and re-blaming a large repo is most of a first index.
+CREATE TABLE IF NOT EXISTS blame_cache (path TEXT PRIMARY KEY, blame_key TEXT, blame TEXT);
+
 -- Tests that drive an entry point from outside: over HTTP, a browser, a tRPC client (src/httptests.ts).
 CREATE TABLE IF NOT EXISTS entry_tests (app TEXT, label TEXT, path TEXT, test TEXT);
 

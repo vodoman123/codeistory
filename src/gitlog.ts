@@ -75,7 +75,7 @@ export interface Blame {
 export async function blame(repo: string, path: string): Promise<Blame> {
   let out = "";
   try {
-    out = (await execFileAsync("git", ["-C", repo, "blame", "-w", "--line-porcelain", "--", path], { maxBuffer: MAX_BUFFER }))
+    out = (await execFileAsync("git", ["-C", repo, "blame", "-w", "--porcelain", "--", path], { maxBuffer: MAX_BUFFER }))
       .stdout;
   } catch {
     return { lines: [], meta: {} }; // untracked file, or git refused

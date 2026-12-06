@@ -99,6 +99,7 @@ export async function build(
   const { commits, byPath } = gitlog.fileHistory(repo);
   say(`${commits.size} commits in history`);
   const cached = new Map((db.prepare("SELECT * FROM file_cache").all() as unknown as CacheRow[]).map((r) => [r.path, r]));
+  const blameCached = new Map((db.prepare("SELECT path, blame_key, blame FROM blame_cache").all() as { path: string; blame_key: string; blame: string }[]).map((r) => [r.path, r]));
 
   // ---- per-file: parse (cached by blob) and blame (cached by blob + last commit)
   const facts = new Map<string, FileFacts>();
@@ -126,8 +127,10 @@ export async function build(
     facts.set(path, ff);
     blobs.set(path, blob);
     const blameKey = `${blob}:${byPath.get(path)?.[0] ?? ""}`;
-    if (row?.blame_key === blameKey && row.blame) {
-      const b = JSON.parse(row.blame);
+    const bc = blameCached.get(path);
+    const kept = bc?.blame_key === blameKey && bc.blame ? bc.blame : row?.blame_key === blameKey && row.blame ? row.blame : null;
+    if (kept) {
+      const b = JSON.parse(kept);
       blames.set(path, { lines: (b.lines as number[]).map((i) => b.shas[i]), meta: b.meta });
     } else {
       toBlame.push(path);
@@ -139,6 +142,7 @@ export async function build(
   stats.blamed = toBlame.length;
 
   const upsert = db.prepare("INSERT OR REPLACE INTO file_cache VALUES (?, ?, ?, ?, ?)");
+  const keepBlame = db.prepare("INSERT OR REPLACE INTO blame_cache VALUES (?, ?, ?)");
   const drop = db.prepare("DELETE FROM file_cache WHERE path = ?");
   db.exec("BEGIN");
   for (const [path, ff] of facts) {
@@ -146,13 +150,9 @@ export async function build(
     const b = blames.get(path) ?? { lines: [], meta: {} };
     const shas = [...new Set(b.lines)].sort();
     const idx = new Map(shas.map((s, i) => [s, i]));
-    upsert.run(
-      path,
-      blob,
-      JSON.stringify(ff),
-      `${blob}:${byPath.get(path)?.[0] ?? ""}`,
-      JSON.stringify({ shas, lines: b.lines.map((s) => idx.get(s)), meta: b.meta }),
-    );
+    const blameJson = JSON.stringify({ shas, lines: b.lines.map((s) => idx.get(s)), meta: b.meta });
+    upsert.run(path, blob, JSON.stringify(ff), `${blob}:${byPath.get(path)?.[0] ?? ""}`, blameJson);
+    keepBlame.run(path, `${blob}:${byPath.get(path)?.[0] ?? ""}`, blameJson);
   }
   for (const gone of cached.keys()) if (!facts.has(gone)) drop.run(gone);
   stats.files = facts.size;
