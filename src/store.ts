@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 export type DB = DatabaseSync;
 
-const SCHEMA_VERSION = "19"; // bump whenever parse output or the schema changes, to drop stale cache
+const SCHEMA_VERSION = "20"; // bump whenever parse output or the schema changes, to drop stale cache
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);

@@ -109,3 +109,32 @@ peak; `cis edges` 10 s; `cis readiness` over 438 entries about a minute.
 ### Still missing
 
 - Indexing large Python repos is slow: `git blame` file by file is most of the 336 s.
+
+### Sibling guards (#45)
+
+`cis edges` now also lists endpoints missing a guard most of their siblings have.
+
+| Repo | First run | After fixes | Credible |
+|---|---|---|---|
+| Documenso | 40 | 4 | 0: an OIDC callback, 2FA setup and the signing page each authenticate differently from their siblings on purpose |
+| Saleor | 37 | 9 | 2 |
+
+Fixes from reading the candidates:
+- a refusal (401/403) and the procedure base were compared as if every endpoint must have the same ones;
+- endpoints that check a token from the request were flagged for lacking a login;
+- a different permission of the same kind (MANAGE_GIFT_CARD where siblings need MANAGE_SETTINGS) was taken as missing;
+- checks reached through `super()` in a base class were invisible;
+- Python's `isinstance`/`hasattr` and exception classes (`PermissionDenied`) were taken as checks;
+- abstract Graphene base classes (`class Meta: abstract = True`) were taken as mutations: 337 GraphQL operations became 324.
+
+**Saleor finding (candidate, not reported upstream):** `orderGrantRefundCreate` and `orderGrantRefundUpdate`
+don't call `check_channel_permissions`, which 17 of the 19 order mutations do, including `orderRefund`,
+`orderCapture`, `paymentRefund` and `transactionRequestRefundForGrantedRefund`. Staff with MANAGE_ORDERS but
+access to only some channels could grant a refund on another channel's order, which changes its charge
+status. Paying the refund out still goes through a mutation that checks. No grant-refund test covers
+restricted channel access. The channel check arrived in April 2023 (#10423); the grant-refund mutations had
+been added the month before.
+
+The other Saleor candidates: 3 public by design (accountRegister, confirmAccount, appTokenVerify), 1
+storefront-facing (deliveryOptionsCalculate), 2 that check permissions in code under another name
+(attributeBulkCreate/Update), and draftOrderUpdate.

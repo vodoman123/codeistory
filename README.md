@@ -277,11 +277,20 @@ It also finds check-then-act races (#44): a function that reads from storage (a 
 client), checks what it read with a guard that exits, then creates the same thing or changes what it read.
 Two requests at once can both pass the check: a duplicate sign-up, or a crash on the unique constraint
 instead of a clean error; an oversell when `stock -= qty` follows a stock check. Functions that lock or
-upsert (`select_for_update`, `ON CONFLICT`, `get_or_create`, a transaction) aren't flagged, and in-memory maps
-don't count.
+upsert (`select_for_update`, `ON CONFLICT`, `get_or_create`, a lock helper, an `F()` update) aren't flagged,
+nor are functions every caller reaches holding a lock. A transaction alone doesn't count: at the default
+isolation two transactions can both read the old value. In-memory maps don't count.
 
-More checks are planned in the Stage 4 milestone: failure paths that skip a step, endpoints missing a guard
-their siblings have, risky inputs, and a model's what-if pass.
+And endpoints missing a guard their siblings have (#45): among the procedures, routes or mutations in one
+router or folder, a guard that at least three quarters of them have and one doesn't. A guard is how the
+endpoint is declared (`authenticatedProcedure`, Graphene `permissions = (…)`, FastAPI `Depends(…)`, route
+middleware) or a check its code makes (`assertCanEdit`, `check_channel_permissions`, also in a base class it
+extends). An endpoint that takes a token from the request (a signing or invite link), or overrides its own
+permission check, isn't flagged for lacking the siblings' login. Public endpoints among private ones are
+sometimes intended, so the siblings that have the guard are listed for a reviewer to judge.
+
+More checks are planned in the Stage 4 milestone: failure paths that skip a step, risky inputs, and a
+model's what-if pass.
 
 ### Where execution starts
 

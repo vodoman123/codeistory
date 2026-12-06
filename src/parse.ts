@@ -269,7 +269,9 @@ function findEntries(root: Node, lang: Lang): { entries: EntryFact[]; defaultExp
         const bases = text(field(n, "superclasses"));
         const members = namedKids(field(n, "body") ?? n).map((m) => ({ node: m, def: m.type === "decorated_definition" ? field(m, "definition") : m })).filter((m) => m.def?.type === "function_definition");
         const span = (m: { node: Node }) => [m.node.startPosition.row + 1, m.node.endPosition.row + 1] as [number, number];
-        if (/Mutation\b/.test(bases)) {
+        // an abstract base (`class Meta: abstract = True`) isn't in the schema; its subclasses are
+        const abstract = /class\s+Meta\b[^]*?\babstract\s*=\s*True/.test(text(field(n, "body") ?? n));
+        if (/Mutation\b/.test(bases) && !abstract) {
           const run = members.find((m) => /^(perform_mutation|mutate|mutate_and_get_payload)$/.test(text(field(m.def!, "name"))));
           if (run) entries.push({ kind: "procedure", label: `mutation ${cls.charAt(0).toLowerCase()}${cls.slice(1)}`, line: n.startPosition.row + 1, target: `${cls}.${text(field(run.def!, "name"))}`, span: span(run) });
         } else if (/ObjectType\b/.test(bases) && /Quer(y|ies)$/.test(cls)) {

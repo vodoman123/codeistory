@@ -415,11 +415,13 @@ export async function main(argv: string[]): Promise<number> {
       const { leaks, renderLeaks } = await import("./edges.ts");
       await initParsers();
       const { races, renderRaces } = await import("./edges.ts");
+      const { missingGuards, renderMissingGuards } = await import("./guards.ts");
       const db = connect(repo);
       const ls = leaks(repo, db, rest[0] ?? "");
       const rs = races(repo, db, rest[0] ?? "");
-      if (values.json) printJson({ leaks: ls, races: rs });
-      else print(`${renderLeaks(ls, limit ?? 30)}\n\n${renderRaces(rs, limit ?? 30)}`);
+      const gs = missingGuards(repo, db, { app: values.app });
+      if (values.json) printJson({ leaks: ls, races: rs, guards: gs });
+      else print(`${renderLeaks(ls, limit ?? 30)}\n\n${renderRaces(rs, limit ?? 30)}\n\n${renderMissingGuards(gs, limit ?? 30)}`);
       return 0;
     }
     case "docs": {
