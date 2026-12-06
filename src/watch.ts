@@ -1,0 +1,242 @@
+/**
+ * Re-check on save (#68): the reviewer and QA a solo developer doesn't have. When a file changes, codeistory
+ * updates the index, finds the requirements whose flows the change touches, runs only the tests that prove their
+ * criteria, and says what broke or came back, seconds after the edit that caused it.
+ *
+ * Test runners are found (pytest: the nearest pyproject.toml / pytest.ini / setup.cfg with a .venv or pytest on
+ * PATH; vitest: the nearest package.json with node_modules/.bin/vitest), or named in codeistory.tests.json:
+ *   { "suites": [ { "root": "backend",              test paths are relative to this folder
+ *                   "match": "backend/tests/",      test files this suite runs (a path prefix; default: root)
+ *                   "cwd": ".",                     where the command runs (default: root)
+ *                   "run": "docker compose exec -T -w /app/backend backend pytest -q -p no:cacheprovider {files} -k {names} --junitxml=/tmp/junit.xml",
+ *                   "before": "docker compose cp backend/app backend:/app/backend/",   optional: e.g. code baked into an image
+ *                   "after": "docker compose cp backend:/tmp/junit.xml {junit}" } ] }
+ * {files}, {names} and {junit} are filled in shell-quoted: the test files, the test names (joined for pytest -k
+ * or vitest -t), and where the JUnit report must end up.
+ */
+
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync, watch as fsWatch, writeFileSync, mkdirSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { appData, type AppData, type State } from "./app.ts";
+import { build } from "./indexer.ts";
+import { loadReqs, readJunit, reqImpact, testRef, testsNaming } from "./reqs.ts";
+import { connect, UserError, type DB } from "./store.ts";
+
+export const TESTS_FILE = "codeistory.tests.json";
+const RECHECK_FILE = join(".codeistory", "recheck.json");
+
+export interface Suite {
+  kind: "pytest" | "vitest" | "custom";
+  root: string;
+  match: string;
+  cwd: string;
+  run: string;
+  before?: string;
+  after?: string;
+}
+export interface Recheck {
+  at: string;
+  files: string[]; // what was saved
+  ran: number; // tests run
+  seconds: number;
+  changes: { req: string; criterion: string; from: State; to: State; text: string }[];
+  note: string | null; // what couldn't be done
+}
+
+const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/** The suites that can run this repo's tests: from codeistory.tests.json, else found. */
+export function suites(repo: string, testFiles: string[]): Suite[] {
+  const cfgPath = join(repo, TESTS_FILE);
+  if (existsSync(cfgPath)) {
+    let cfg: any;
+    try {
+      cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+    } catch (e) {
+      throw new UserError(`${TESTS_FILE} isn't valid JSON: ${(e as Error).message}`);
+    }
+    return (cfg.suites ?? []).map((s: any) => ({ kind: "custom", root: s.root ?? ".", match: s.match ?? (s.root && s.root !== "." ? s.root.replace(/\/?$/, "/") : ""), cwd: s.cwd ?? s.root ?? ".", run: String(s.run ?? ""), before: s.before, after: s.after }));
+  }
+  const found = new Map<string, Suite>();
+  const up = (file: string, names: string[]) => {
+    let d = dirname(file);
+    for (;;) {
+      if (names.some((n) => existsSync(join(repo, d, n)))) return d;
+      if (d === "." || d === "/" || d === "") return null;
+      d = dirname(d);
+    }
+  };
+  const onPath = (cmd: string) => (process.env.PATH ?? "").split(":").some((p) => p && existsSync(join(p, cmd)));
+  for (const f of testFiles) {
+    if (f.endsWith(".py")) {
+      const root = up(f, ["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"]);
+      if (root === null || found.has(`py:${root}`)) continue;
+      const venv = [".venv/bin/pytest", "venv/bin/pytest"].map((v) => join(root, v)).find((v) => existsSync(join(repo, v)));
+      const bin = venv ? join(repo, venv) : onPath("pytest") ? "pytest" : null;
+      if (!bin) continue;
+      found.set(`py:${root}`, { kind: "pytest", root, match: root === "." ? "" : `${root}/`, cwd: root, run: `${q(bin)} -q -p no:cacheprovider {files} -k {names} --junitxml={junit}` });
+    } else if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(f)) {
+      const root = up(f, ["package.json"]);
+      if (root === null || found.has(`js:${root}`)) continue;
+      const bin = join(repo, root, "node_modules/.bin/vitest");
+      if (!existsSync(bin)) continue;
+      found.set(`js:${root}`, { kind: "vitest", root, match: root === "." ? "" : `${root}/`, cwd: root, run: `${q(bin)} run {files} -t {names} --reporter=junit --outputFile={junit}` });
+    }
+  }
+  return [...found.values()];
+}
+
+function sh(cmd: string, cwd: string): Promise<{ code: number; out: string }> {
+  return new Promise((ok) => {
+    execFile("sh", ["-c", cmd], { cwd, maxBuffer: 1 << 26, timeout: 600_000 }, (err, stdout, stderr) => ok({ code: err ? ((err as any).code ?? 1) : 0, out: `${stdout}${stderr}` }));
+  });
+}
+
+/** Run these tests (file + name), suite by suite, and read their results. */
+export async function runTests(repo: string, db: DB, tests: { file: string; name: string }[]): Promise<{ ran: number; note: string | null }> {
+  if (!tests.length) return { ran: 0, note: null };
+  const all = suites(repo, [...new Set(tests.map((t) => t.file))]);
+  if (!all.length) return { ran: 0, note: `no test runner found for ${[...new Set(tests.map((t) => t.file))].slice(0, 2).join(", ")}: name one in ${TESTS_FILE}` };
+  let ran = 0;
+  const notes: string[] = [];
+  mkdirSync(join(repo, ".codeistory"), { recursive: true });
+  for (const [i, s] of all.entries()) {
+    const mine = tests.filter((t) => t.file.startsWith(s.match));
+    if (!mine.length) continue;
+    const junit = join(repo, ".codeistory", `recheck-${i}.xml`);
+    const files = [...new Set(mine.map((t) => relative(join(repo, s.root), join(repo, t.file))))];
+    const names = [...new Set(mine.map((t) => t.name))];
+    const joined = s.kind === "vitest" ? names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") : s.kind === "pytest" ? names.join(" or ") : names.join(" or ");
+    const fill = (c: string) => c.replace(/\{files\}/g, files.map(q).join(" ")).replace(/\{names\}/g, q(joined)).replace(/\{junit\}/g, q(junit));
+    const cwd = join(repo, s.cwd);
+    if (s.before) await sh(fill(s.before), cwd);
+    const r = await sh(fill(s.run), cwd);
+    if (s.after) await sh(fill(s.after), cwd);
+    if (!existsSync(junit)) {
+      notes.push(`${s.kind} in ${s.root} wrote no report (exit ${r.code}): ${r.out.trim().split("\n").slice(-2).join(" ").slice(0, 200)}`);
+      continue;
+    }
+    const res = readJunit(repo, [junit], db);
+    ran += res.length;
+  }
+  return { ran, note: notes.join("; ") || null };
+}
+
+/** The tests that prove the criteria of these requirements: named by id, or listed in a criterion's tests:. */
+export function testsFor(repo: string, db: DB, reqIds: string[]): { file: string; name: string }[] {
+  const want = new Set(reqIds);
+  const out = new Map<string, { file: string; name: string }>();
+  for (const t of testsNaming(repo, db)) if (t.keys.some((k) => want.has(k.split("/")[0]))) out.set(`${t.file}::${t.name}`, { file: t.file, name: t.name });
+  for (const r of loadReqs(repo).filter((x) => want.has(x.id))) {
+    for (const c of r.criteria) {
+      for (const ref of c.tests) {
+        const t = testRef(repo, ref);
+        if (t) out.set(`${t.file}::${t.name}`, { file: t.file, name: t.name });
+      }
+    }
+  }
+  return [...out.values()];
+}
+
+/** One re-check: after these files changed, re-prove the requirements they touch. */
+export async function recheck(repo: string, files: string[]): Promise<Recheck> {
+  const t0 = Date.now();
+  // where things stood before this edit: the index still has the code as it was
+  let before: AppData | null = null;
+  let known = new Set<string>();
+  try {
+    const db0 = connect(repo);
+    before = await appData(repo, db0);
+    known = new Set((db0.prepare("SELECT path FROM files").all() as { path: string }[]).map((r) => r.path));
+    db0.close();
+  } catch {}
+  // editors' temporary files: gone by now, and never indexed
+  files = files.filter((f) => existsSync(join(repo, f)) || known.has(f));
+  await build(repo, {});
+  const db = connect(repo);
+  try {
+    const reqFiles = files.filter((f) => f.startsWith("reqs/"));
+    const ids = files.length ? (db.prepare(`SELECT id FROM functions WHERE path IN (${files.map(() => "?").join(",")})`).all(...files) as { id: string }[]).map((r) => r.id) : [];
+    const touched = reqImpact(repo, db, ids, reqFiles)?.touched.map((t) => t.id) ?? [];
+    // tests that changed run too, when they prove a criterion
+    const named = testsNaming(repo, db).filter((t) => files.includes(t.file)).map((t) => t.keys[0].split("/")[0]);
+    const reqIds = [...new Set([...touched, ...named])];
+    const tests = testsFor(repo, db, reqIds).filter((t) => existsSync(join(repo, t.file)));
+    const { ran, note } = await runTests(repo, db, tests);
+    const after = await appData(repo, db);
+    const changes = before ? diff(before, after) : [];
+    const r: Recheck = { at: new Date().toISOString(), files, ran, seconds: Math.round((Date.now() - t0) / 100) / 10, changes, note: note ?? (reqIds.length && !tests.length ? `no test names ${reqIds.join(", ")}'s criteria yet` : null) };
+    mkdirSync(join(repo, ".codeistory"), { recursive: true });
+    writeFileSync(join(repo, RECHECK_FILE), JSON.stringify(r, null, 1));
+    return r;
+  } finally {
+    db.close();
+  }
+}
+
+function diff(a: AppData, b: AppData): Recheck["changes"] {
+  const out: Recheck["changes"] = [];
+  for (const r of b.reqs) {
+    const old = a.reqs.find((x) => x.id === r.id);
+    for (const c of r.criteria) {
+      const was = old?.criteria.find((x) => x.id === c.id)?.state;
+      if (was && was !== c.state) out.push({ req: r.id, criterion: c.id, from: was, to: c.state, text: c.text });
+    }
+  }
+  return out;
+}
+
+export function lastRecheck(repo: string): Recheck | null {
+  try {
+    return JSON.parse(readFileSync(join(repo, RECHECK_FILE), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+export function renderRecheck(r: Recheck): string {
+  const what = r.files.length === 1 ? r.files[0] : `${r.files.length} files`;
+  const lines = [`${new Date(r.at).toLocaleTimeString()}  ${what} → ${r.ran} test${r.ran === 1 ? "" : "s"} in ${r.seconds}s`];
+  for (const c of r.changes) {
+    const mark = c.to === "broken" ? "✗ broke" : c.to === "done" ? "✓ proved" : c.from === "done" ? "· re-checking" : `· ${c.to}`;
+    lines.push(`  ${mark.padEnd(13)} ${c.req} ${c.criterion}  ${c.text}`);
+  }
+  if (!r.changes.length && r.ran) lines.push("  every criterion it touches still holds");
+  if (r.note) lines.push(`  ${r.note}`);
+  return lines.join("\n");
+}
+
+/** Watch the repo; re-check after each burst of saves. Calls back with each result. */
+export function watchRepo(repo: string, onResult: (r: Recheck) => void, opts: { debounceMs?: number } = {}): () => void {
+  const skip = /(^|\/)(\.git|node_modules|\.codeistory|\.venv|venv|__pycache__|dist|build|\.next|coverage|htmlcov)(\/|$)/;
+  let pending = new Set<string>();
+  let timer: NodeJS.Timeout | null = null;
+  let running = false;
+  const flush = async () => {
+    if (running) {
+      timer = setTimeout(flush, 300);
+      return;
+    }
+    const files = [...pending];
+    pending = new Set();
+    if (!files.length) return;
+    running = true;
+    try {
+      onResult(await recheck(repo, files));
+    } catch (e) {
+      onResult({ at: new Date().toISOString(), files, ran: 0, seconds: 0, changes: [], note: (e as Error).message });
+    } finally {
+      running = false;
+    }
+  };
+  const w = fsWatch(repo, { recursive: true }, (_ev, name) => {
+    if (!name) return;
+    const f = String(name).split("\\").join("/");
+    if (skip.test(f) || /\.(xml|log|tmp|swp)$|~$/.test(f)) return;
+    pending.add(f);
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flush, opts.debounceMs ?? 500);
+  });
+  return () => w.close();
+}

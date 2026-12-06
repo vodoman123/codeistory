@@ -574,6 +574,15 @@ main{flex:1;min-height:0;display:flex}
     if (n >= 1 && n <= 9) { var b = document.querySelectorAll(".opt")[n - 1]; if (b) b.click(); }
     if (e.key === "y") { var y = document.querySelector(".ib-detail .btn.primary"); if (y && y.tagName === "BUTTON") y.click(); }
   });
+  // re-check on save (#68): the page refreshes itself and says what changed
+  if (window.EventSource) {
+    var es = new EventSource("/api/events");
+    es.addEventListener("recheck", function (e) {
+      var r = JSON.parse(e.data), broke = r.changes.filter(function (c) { return c.to === "broken"; }), back = r.changes.filter(function (c) { return c.to === "done"; });
+      toast(broke.length ? "✗ " + broke.map(function (c) { return c.req + " " + c.criterion; }).join(", ") + " broke after your edit" : back.length ? "✓ " + back.map(function (c) { return c.req + " " + c.criterion; }).join(", ") + " proved" : r.ran ? "Re-checked: " + r.ran + " test" + (r.ran === 1 ? "" : "s") + ", everything still holds" : (r.note || "Re-checked"));
+      if (!editing) load(route);
+    });
+  }
   load(route);
 })();
 </script>

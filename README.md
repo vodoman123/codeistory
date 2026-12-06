@@ -243,6 +243,34 @@ edit that changed the delete message was flagged on the card as drift, and its c
    done, with its screen once it's captured. `cis next` (and `/codeistory:build` with no id) names the first
    requirement, in journey order, that isn't proved; the agent builds it until every criterion is.
 
+### Re-check on save
+
+`cis serve` (and `cis watch` in a terminal) re-checks as you work: after each save it updates the index, finds the
+requirements whose flows the change touches, runs only the tests that prove their criteria, and says what broke
+or came back, a few seconds after the edit that caused it:
+
+```
+1:32:06 PM  backend/app/api/routes/items.py → 10 tests in 4.1s
+  ✗ broke       R-003 A4  Deleting your own item removes it and answers "Item deleted successfully".
+1:32:13 PM  backend/app/api/routes/items.py → 10 tests in 4.4s
+  ✓ proved      R-003 A4  Deleting your own item removes it and answers "Item deleted successfully".
+```
+
+The app updates itself, and the broken criterion leads the inbox with the edit that caught it. An edit no
+criterion depends on runs nothing. pytest and vitest are found on their own (the nearest `pyproject.toml` with a
+`.venv` or `pytest` on your PATH; the nearest `package.json` with vitest installed); anything else, such as tests
+that run in a container, goes in `codeistory.tests.json`:
+
+```json
+{ "suites": [ { "root": "backend", "cwd": ".",
+    "before": "docker compose cp backend/app backend:/app/backend/",
+    "run": "docker compose exec -T -w /app/backend backend pytest -q {files} -k {names} --junitxml=/tmp/junit.xml",
+    "after": "docker compose cp backend:/tmp/junit.xml {junit}" } ] }
+```
+
+`{files}` and `{names}` are the test files (relative to `root`) and test names to run, and `{junit}` is where the
+JUnit report must end up. `--no-watch` turns it off.
+
 ### Bringing in an existing project
 
 `cis import` maps a project you already have, then asks only what the code can't settle, instead of asking you to confirm every drafted requirement:

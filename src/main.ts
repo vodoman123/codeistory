@@ -62,7 +62,9 @@ Commands:
                                    criteria, flows nothing covers); each answer becomes a criterion or a fix
   questions answer <id> <choice> [--note "…"]
   todo                             the work your answers created: fixes, tests to add, flows to remove
-  serve [--port 4280]              the app: an inbox of what needs you, a page per requirement with its proof,
+  watch                            re-check on save: after each change, run the tests behind the criteria it
+                                   touches and say what broke or came back (codeistory.tests.json names runners)
+  serve [--port 4280] [--no-watch]              the app: an inbox of what needs you, a page per requirement with its proof,
                                    and the code map at /map
   launch [app] [--out dir]         a launch readiness review per app, drafted from the code: verdict, risks with
                                    evidence, journeys with screenshots, how it's run, open questions (md + html)
@@ -129,6 +131,7 @@ export async function main(argv: string[]): Promise<number> {
       history: { type: "boolean", default: false },
       "no-open": { type: "boolean", default: false },
       "no-comment": { type: "boolean", default: false },
+      "no-watch": { type: "boolean", default: false },
       window: { type: "string" },
       app: { type: "string" },
       kind: { type: "string" },
@@ -578,10 +581,18 @@ export async function main(argv: string[]): Promise<number> {
       else print(Q.renderQuestions(qs, limit ?? 20));
       return 0;
     }
+    case "watch": {
+      const W = await import("./watch.ts");
+      await initParsers();
+      process.stderr.write(`Watching ${repo}: each save re-checks the criteria it touches (Ctrl-C to stop)\n`);
+      W.watchRepo(repo, (r) => print(W.renderRecheck(r)));
+      await new Promise(() => {});
+      return 0;
+    }
     case "serve": {
       const { serve } = await import("./serve.ts");
       await initParsers();
-      await serve(repo, Number(values.port ?? 4280), values.app);
+      await serve(repo, Number(values.port ?? 4280), values.app, { watch: !values["no-watch"] });
       return 0;
     }
     case "launch": {

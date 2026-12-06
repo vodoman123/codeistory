@@ -173,9 +173,15 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
   const shots = loadShots(repo);
   const reqs = cov.reqs.filter((r) => r.status !== "rejected").map((r) => reqOf(r, shots));
   const inbox: InboxItem[] = [];
+  const re = (await import("./watch.ts")).lastRecheck(repo);
   // broken first: what used to hold and doesn't
   for (const r of reqs.filter((x) => x.state === "broken")) {
-    for (const c of r.criteria.filter((x) => x.state === "broken")) inbox.push({ group: "broken", kind: "failing", title: `${r.title}: ${lower(c.text)} no longer holds`, sub: `${r.id} · ${c.id} · ${c.why}`, req: r.id, criterion: c.id, question: null });
+    for (const c of r.criteria.filter((x) => x.state === "broken")) {
+      // caught by a re-check on save: say which edit
+      const caught = re?.changes.find((x) => x.req === r.id && x.criterion === c.id && x.to === "broken");
+      const after = caught ? `caught after your edit to ${re!.files.length === 1 ? re!.files[0] : `${re!.files.length} files`} · ` : "";
+      inbox.push({ group: "broken", kind: "failing", title: `${r.title}: ${lower(c.text)} no longer holds`, sub: `${after}${r.id} · ${c.id} · ${c.why}`, req: r.id, criterion: c.id, question: null });
+    }
     for (const a of r.alarms.filter((x) => x.state === "firing")) inbox.push({ group: "broken", kind: "alarm", title: `${a.name} is firing`, sub: `${r.id} ${r.title} · ${a.tool}`, req: r.id, criterion: null, question: null });
   }
   // then what only a person can decide

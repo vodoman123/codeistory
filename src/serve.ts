@@ -59,7 +59,9 @@ function editCriterion(repo: string, id: string, b: { id?: string; text?: string
   return editReq(repo, id, { criteria });
 }
 
-export async function serve(repo: string, port: number, app?: string, opts: { open?: string } = {}): Promise<void> {
+export async function serve(repo: string, port: number, app?: string, opts: { open?: string; watch?: boolean } = {}): Promise<void> {
+  // pages listening for re-checks (#68)
+  const listeners = new Set<ServerResponse>();
   const { buildView } = await import("./viewer.ts");
   const send = (res: ServerResponse, code: number, type: string, data: string | Buffer) => {
     res.writeHead(code, { "content-type": type, "cache-control": "no-store" });
@@ -72,6 +74,13 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         // the app: an inbox and a page per requirement (#66)
         const { APP_PAGE } = await import("./app-page.ts");
         return send(res, 200, "text/html; charset=utf-8", APP_PAGE);
+      }
+      if (req.method === "GET" && url.pathname === "/api/events") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+        res.write(": listening\n\n");
+        listeners.add(res);
+        req.on("close", () => listeners.delete(res));
+        return;
       }
       if (req.method === "GET" && url.pathname === "/api/app") {
         const { appData } = await import("./app.ts");
@@ -155,6 +164,15 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
   });
   const url = `http://127.0.0.1:${port}/${opts.open ? `#${opts.open}` : ""}`;
   process.stderr.write(`codeistory at ${url} (edits write to reqs/; Ctrl-C to stop)\n`);
+  if (opts.watch !== false) {
+    // re-check on save: run the tests behind the criteria a change touches, and tell the page
+    const W = await import("./watch.ts");
+    W.watchRepo(repo, (r) => {
+      process.stderr.write(W.renderRecheck(r) + "\n");
+      for (const l of listeners) l.write(`event: recheck\ndata: ${JSON.stringify(r)}\n\n`);
+    });
+    process.stderr.write("Re-checking on save: the tests behind the criteria each change touches (--no-watch to stop)\n");
+  }
   if (opts.open !== undefined) {
     const { spawn } = await import("node:child_process");
     spawn(process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", [url], { stdio: "ignore", detached: true }).unref();
