@@ -948,7 +948,11 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   function plainName(call) {
     var parts = String(call).split("."), m = parts[parts.length - 1], obj = parts.length > 1 ? parts[parts.length - 2] : "";
     var w = words(m);
-    if (obj && obj !== "this" && obj !== "self") w += " " + (/^(get|set|delete|update|create|add|remove|find|save|load|read|write|send|fetch|query|insert|commit|close|open)\b/.test(w) ? "" : "on ") + words(obj);
+    // a bare verb takes its object (prisma.user.create → Create user); a verb with its own noun stands alone
+    // (security.create_access_token → Create access token); anything else says where it runs (Info on logger)
+    var VERB = /^(get|set|delete|update|create|add|remove|find|save|load|read|write|send|fetch|query|insert|commit|close|open|upsert|count|list|put|post|patch|publish|emit|enqueue|call|run|exec|execute|verify|check|validate|authenticate|authorize)\b/;
+    if (obj && obj !== "this" && obj !== "self" && !/^(ctx|context|req|request|res|response|c|db|prisma|tx|client|session|self|cls|api|crud|utils?|helpers?|lib|security|service|services)$/i.test(obj) && /^\w+$/.test(w) && VERB.test(w)) w += " " + words(obj);
+    else if (obj && obj !== "this" && obj !== "self" && !VERB.test(w)) w += " on " + words(obj);
     return cap(w.replace(/\s+/g, " ").trim());
   }
   function plainExpr(x) {
@@ -973,13 +977,46 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     else if (s.k === "switch") { code = "switch " + s.subject; text = "Which " + words(s.subject) + "?"; }
     else if (s.k === "loop") { code = s.head; text = (m = /(?:for|for each)\s*\(?\s*(?:const|let|var)?\s*([\w$]+)\s+(?:of|in)\s+([\w$.]+)/.exec(s.head)) ? "For each " + words(m[1]) + " in " + words(m[2]) : "Repeat: " + s.head; }
     else if (s.k === "do") { code = s.calls.length ? s.calls.map(function (c) { return c + "()"; }).join(", ") : "sets values"; text = s.calls.length ? s.calls.slice(0, 3).map(plainName).join(", then ").replace(/, then (.)/g, function (a, c) { return ", then " + c.toLowerCase(); }) : "Prepare values"; }
-    else if (s.k === "return") { code = "return " + s.value; m = /\b([1-5]\d\d)\b/.exec(s.value); text = m ? "Respond with " + m[1] : s.value ? "Hand back " + words(s.value.replace(/\(.*$/s, "")).slice(0, 40) : "Finish"; }
+    else if (s.k === "return") { code = "return " + s.value; text = handBack(s.value, s.afterCalls); }
     else if (s.k === "throw") { code = "throw " + s.value; m = /\b([45]\d\d)\b/.exec(s.value); var d = /detail\s*=\s*["']([^"']+)/.exec(s.value) || /\(\s*["']([^"']+)/.exec(s.value); text = "Stop" + (m ? " with error " + m[1] : " with an error") + (d ? ": " + d[1] : ""); }
     else if (s.k === "try") { code = "try"; text = "Try the following"; }
     else if (s.k === "jump") { code = s.word; text = s.word === "break" ? "Stop repeating" : "Skip to the next one"; }
     else if (s.k === "defines") { code = "defines " + s.names.join(", "); text = "Set up handlers: " + s.names.map(words).join(", "); }
     else if (s.k === "returnsFn") { code = s.head + " =>"; text = "Hand back a function that runs:"; }
     return { text: s.label ? cap(s.label) + (s.k === "if" && !/\?$/.test(s.label) ? "?" : "") : text, code: code, ai: !!s.label };
+  }
+  // What a return gives back, in words. The calls it makes are drawn as their own step before it (afterCalls), so
+  // this only says what goes back: a status, a message, the fields of an object, a page, a value.
+  var SHAPES = /^(new\s+)?(Response|NextResponse|JSONResponse|HTMLResponse|PlainTextResponse|RedirectResponse|StreamingResponse|FileResponse|jsonify|make_response|render|render_template|redirect|HTTPException|Error|json|send|status|text|html|body|end)$/;
+  function handBack(v, afterCalls) {
+    v = String(v || "").trim().replace(/^await\s+/, "");
+    if (!v) return "Finish";
+    var m = /\b([1-5]\d\d)\b/.exec(v), msg = /(?:message|detail|error)\s*[=:]\s*["'\x60]([^"'\x60]{3,60})/.exec(v) || /^[\w.]*\(\s*["'\x60]([^"'\x60]{3,60})/.exec(v);
+    if (msg) return "Respond: “" + msg[1] + "”";
+    if (m) return "Respond with " + m[1];
+    if (/^</.test(v) || /^\(\s*</.test(v)) return "Show the page";
+    if (/^(true|True)$/.test(v)) return "Hand back yes";
+    if (/^(false|False)$/.test(v)) return "Hand back no";
+    if (/^(null|None|undefined|nil)$/.test(v)) return "Hand back nothing";
+    if (/^\{/.test(v)) {
+      var keys = (v.match(/[{,]\s*([A-Za-z_$][\w$]*)\s*[:,}]/g) || []).map(function (k) { return words(k.replace(/[{},:\s]/g, "")); }).filter(function (k, i, all) { return k && all.indexOf(k) === i; });
+      return keys.length ? "Hand back " + keys.slice(0, 4).join(", ") + (keys.length > 4 || /…$/.test(v) ? "…" : "") : "Hand back an object";
+    }
+    if (/^\[/.test(v)) return "Hand back a list";
+    var head = /^(new\s+)?([\w$.]+)\s*\(/.exec(v);
+    if (head) {
+      var name = head[2].split(".").pop();
+      if (SHAPES.test(name) || /^(Response|NextResponse)$/.test(head[2].split(".")[0])) return "Send the response";
+      // the call it makes is the answer (return await createUser(…)), or the answer wraps it (Token(…))
+      if (afterCalls && afterCalls.indexOf(head[2]) >= 0) return "Hand back the result";
+      return "Hand back " + words(name);
+    }
+    return "Hand back " + words(v.replace(/[^\w$. ].*$/, "")).slice(0, 40);
+  }
+  // Calls in a return or throw that do work (code here, a database, another service), not ones that only shape
+  // the answer (new Response, c.json, HTTPException).
+  function workOf(s) {
+    return (s.targets || []).filter(function (t) { return (t.kind === "fn" || t.kind === "boundary" || t.kind === "package") && !SHAPES.test(String(t.call).split(".").pop()); });
   }
   function wrapText(t, max) {
     var out = [], line = "";
@@ -1115,6 +1152,19 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     }
     if (s.k === "return" || s.k === "throw") {
       stepMarks(s, ctx);
+      var work = s.chart ? [] : workOf(s);
+      if (work.length) {
+        // return await createUser(…): the call is a step of its own (openable, tagged, marked), then the ending
+        var act = layStep({ k: "do", line: s.line, lines: [s.line], calls: work.map(function (x) { return x.call; }), targets: work, health: s.health, marks: s.marks, marksFor: s.marksFor }, ctx);
+        var endStep = {}; for (var key in s) endStep[key] = s[key];
+        endStep.afterCalls = work.map(function (x) { return x.call; }); endStep.marks = null; endStep.health = null;
+        var tail = textBox("end", endStep, ctx, {});
+        tail.bad = s.k === "throw" || /\b[45]\d\d\b/.test(s.value);
+        var Xa = act.cx, left = Math.min(0, Xa - tail.w / 2), els5 = act.els.slice();
+        els5.push({ t: "line", pts: [[Xa, act.h], [Xa, act.h + GAP]], arrow: true });
+        els5.push(shift(tail, Xa - tail.w / 2, act.h + GAP));
+        return { w: Math.max(act.w, Xa + tail.w / 2) - left, h: act.h + GAP + tail.h, cx: Xa - left, els: left ? els5.map(function (e) { return shift(e, -left, 0); }) : els5, open: false };
+      }
       var t = textBox("end", s, ctx, { tag: tag, open: opens[0] }); t.bad = s.k === "throw" || /\b[45]\d\d\b/.test(s.value) || (!!s.label && /^(stop|fail|reject|deny|abort)|\bfails?\b|\berror\b/i.test(s.label));
       return { w: t.w, h: t.h, cx: t.w / 2, els: [t], open: false };
     }

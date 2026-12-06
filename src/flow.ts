@@ -192,10 +192,10 @@ function build(nodes: Node[], lang: string): Step[] {
       push({ k: "returnsFn", line: lineOf(n), head: one(head, 40), body: body && BLOCKS.has(body.type) ? build(statementsOf(body), lang) : [{ k: "return", line: lineOf(fn), value: one(body?.text ?? "", 40), calls: callsIn(body, lang) }] });
     } else if (t === "return_statement") {
       const v = kids(n)[0] ?? null;
-      push({ k: "return", line: lineOf(n), value: one(v?.text ?? "", 40), calls: callsIn(v, lang) });
+      push({ k: "return", line: lineOf(n), value: one(v?.text ?? "", 120), calls: callsIn(v, lang) });
     } else if (t === "throw_statement" || t === "raise_statement") {
       const v = kids(n)[0] ?? null;
-      push({ k: "throw", line: lineOf(n), value: one(v?.text ?? "", 40), calls: callsIn(v, lang) });
+      push({ k: "throw", line: lineOf(n), value: one(v?.text ?? "", 120), calls: callsIn(v, lang) });
     } else if (t === "break_statement" || t === "continue_statement") {
       push({ k: "jump", line: lineOf(n), word: t === "break_statement" ? "break" : "continue" });
     } else if (t === "with_statement") {
