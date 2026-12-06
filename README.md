@@ -83,7 +83,8 @@ cis show parseInvoice                     # one function: tests, coverage, histo
 cis show lib/billing.ts                   # every function in a file
 cis history parseInvoice                  # every change to one function, oldest first
 cis flow serveStatic                      # how a function runs: branches, loops, early exits, calls
-cis view                                  # the codebase as a picture: map and flows, one local HTML page
+cis view                                  # the codebase as a picture: overview, flows, files; one local HTML page
+cis shots                                 # screenshots of pages and responses of GET routes, from the running app
 cis tui                                   # the same, by keyboard in the terminal
 cis hunt                                  # where bugs are most likely, with the facts behind each target
 cis docs                                  # docs that may be stale: older than the code they describe
@@ -99,86 +100,68 @@ cis status
 ### The picture
 
 `cis view` writes one self-contained HTML page (`.codeistory/view.html`, no server, nothing fetched) and opens
-it. Pick an app at the top:
+it. Pick an app at the top; three views:
 
-- **Map:** a treemap of the app laid out by folder path, so the layout stays the same from run to run. Size
-  is lines of code; colour is untested functions, past fixes, line coverage, or feature (when the AI layer
-  has named them). Click a folder name to zoom in; click a file for its functions, tests, changes, callers,
-  inferred summaries, and the flows that pass through it. Search dims everything that doesn't match.
-- **Flows:** every entry point of the app, by kind: routes, screens, CLI commands (a `switch` on the command),
-  MCP tools, jobs. **Simplified** is the chart a model drew with `/codeistory:index-ai`, in levels: the top
-  tells the story in at most 7 short plain-English boxes, and a box marked "▸ N steps inside" opens its own
-  small chart, with a breadcrumb back. Every branch is somewhere: codeistory rejects a chart unless each
-  decision and exit, in the entry and in every function the chart goes into, is drawn as a yes/no question or
-  an ending, or listed as plumbing (shown under the chart). It also checks that every box cites real lines,
-  that decisions are real ifs, endings real returns or throws, and "skip to the next" a real continue. The
-  chart is redrawn when any function on the flow changes; "show lines" puts the code locations under each box. **Every step** is the flowchart from the code itself: it starts
-  with what the entry does, decisions are yes/no diamonds ("Item doesn't exist?"), "No" carries on down and
-  "Yes" branches right, so guard clauses read as side exits ending in red stops ("Stop: item not found
-  (404)") and the main path ends in green. Calls that leave the code are tagged (database, http, queue,
-  sdk); a box that calls another function opens that function's chart, with a breadcrumb back. Black labels
-  were written by a model through `/codeistory:index-ai` (inferred; each cites its line, which codeistory
-  checks); grey ones are read straight from the code. The code sits small under each label ("show code"
-  turns it off). **Outline** shows the same flow as an indented list with health marks: untested branches,
-  lines changed on this branch, lines fixed before.
+- **Overview:** what the app does (in a sentence a model wrote), its main journey as cards (sign up → log in
+  → create an item), each with its screenshot when `cis shots` has taken one and what's missing (failures
+  nothing reports, untested code, no success metric). Then four numbers at a glance (functions with tests,
+  flows with failures nothing reports, flows whose success is measured, live checks), a ranked list of what
+  needs attention, the app's pages as a gallery, and everything it does grouped by area.
+- **How it works:** every entry point, grouped by area (its URL's first segment past `/api/vN`, or its
+  folder) under a plain-English title, with its URL or code name beneath and a dot for its health. A flow
+  shows four status cards (tests, failures, success signal, live check), its flowchart, and beside it what
+  the page looks like or what the endpoint answered, the step under the pointer explained, and what can go
+  wrong. **Summary** is the chart a model drew with `/codeistory:index-ai`, in levels: the top tells the
+  story in at most 7 short plain-English boxes, and a box marked "▸ N steps inside" opens its own small
+  chart, with a breadcrumb back. Every branch is somewhere: codeistory rejects a chart unless each decision
+  and exit, in the entry and in every function the chart goes into, is drawn as a yes/no question or an
+  ending, or listed as plumbing (shown under the chart). It also checks that every box cites real lines, that
+  decisions are real ifs, endings real returns or throws, and "skip to the next" a real continue. The chart
+  is redrawn when any function on the flow changes. **Every step** is the flowchart from the code itself:
+  decisions are yes/no diamonds, "No" carries on down and "Yes" branches right, so guard clauses read as side
+  exits; calls that leave the code are tagged (database, http, queue, sdk), and a box that calls another
+  function opens that function's chart. **Outline** shows every call as an indented list with health marks.
+- **Files:** folders and files as a table (lines, functions, share tested, fix commits, line coverage when
+  there's a report), sortable, opening on the first folder that has more than one thing in it. A file shows
+  its functions, tests, callers, summaries, the flows through it and, with a change map, its open gaps week
+  by week; with nothing picked, the commits that opened or closed the most gaps, each with its card.
 
-- **Time slider** (with a change map): drag back up to two years and the map recolours by that week's untested
-  functions, with files not yet written faded and the layout held still so you can follow a folder. The
-  commits that opened or closed the most gaps are marked on the timeline; clicking one shows its card. A
-  file's panel charts its open gaps week by week.
+It follows the system's light or dark mode. Press `/` to search.
 
-It follows the system's light or dark mode. Generating it for trpc (51 apps, 758 files, 396 flows) takes
-about 13 seconds.
+### Screenshots
 
-### Production readiness
+`cis shots` takes a screenshot of every page and calls every GET route of a running app, so the page shows the
+product next to its code. `cis shots --init` writes `codeistory.shots.json` with each app's local address
+guessed; add how to log in if pages need a session:
 
-`cis readiness [app]` asks of each entry point, critical path first: does every failure emit a signal someone
-could alert on, does success emit a metric, and is the code on its path tested? It finds what code emits (logs
-by level, captured errors from Sentry and similar, metrics from StatsD, Prometheus, Datadog and OpenTelemetry,
-product events from PostHog and similar, and traces), then follows every throw and 4xx/5xx return on the
-flow to where it's handled: a log just before it, a catch up the call chain that logs (or one that swallows it),
-or the framework's global error handler (tRPC `onError`, Express error middleware, Hono, FastAPI, Flask, a
-CLI's top level) or Sentry for what's unhandled. It reports failures handled without any signal, expected 4xx
-failures separately, handlers that log at error level only for some failures, and critical-path steps that
-emit no metric or event, so nothing could tell you they stopped working. Alert rules (in code and in your
-monitoring tools) are planned in the Stage 5 milestone.
+```json
+{
+  "apps": { "frontend": "http://localhost:5173", "app": "http://localhost:8000" },
+  "login": { "app": "frontend", "path": "/login", "fields": { "Email": "$ADMIN_EMAIL", "Password": "$ADMIN_PASSWORD" }, "submit": "Log In" },
+  "api": { "auth": { "request": "POST /api/v1/login/access-token", "form": { "username": "$ADMIN_EMAIL", "password": "$ADMIN_PASSWORD" }, "token": "access_token" } }
+}
+```
 
-### Alerts
+- **Pages** open in Chromium through Playwright (the repo's own install, or `CIS_PLAYWRIGHT`), logged out
+  first so sign-in and sign-up pages look like themselves; pages that send a visitor to sign in are taken
+  again after logging in. Each keeps its HTTP status, title, where it ended up and console errors. The same
+  steps are written as a Playwright test (`.codeistory/shots/screens.spec.ts`) to copy into your tests and run
+  in CI, where it fails on a broken page or a console error.
+- **API routes** are called with GET only: `{id}` and `:id` come from `params` in the config or from an
+  earlier list response (`/items/{id}` takes an id from `/items/`). POST, PUT, PATCH and DELETE change data,
+  so they're called only when listed under `requests` with their body. GETs that look like logging out or
+  deleting are skipped. Values under secret-looking keys and bearer tokens are redacted before a response is
+  kept.
+- `"$NAME"` reads an environment variable, so the config holds no secrets. Only local addresses are contacted
+  unless `--allow-remote`. Everything stays in `.codeistory/shots` (ignored by git).
 
-`cis alerts` finds alert rules kept as code: Prometheus and Alertmanager rules (and PrometheusRule resources),
-Grafana alert provisioning, Terraform for Datadog monitors, Sentry issue and metric alerts, Grafana rule groups,
-New Relic NRQL conditions and CloudWatch alarms and log metric filters, Datadog monitors as JSON, and AWS CDK
-alarms. Each rule is reduced to what it watches (metric names, log text, errors in general) and matched to the
-code that emits it, across naming styles (`payments.failed` in StatsD is `payments_failed_total` in
-Prometheus). It reports rules nothing in the code feeds (left behind by a rename) and metrics no rule watches.
-Rules usually live in an infrastructure repo: `--rules <path>` reads one alongside this code. `cis readiness`
-then says whether reported errors would page anyone.
-
-Most rules live in the monitoring tool itself. `cis alerts sync` reads them, read-only, with credentials from the
-environment (never stored or printed): Sentry issue and metric alerts plus the top unresolved issues, each
-located at the in-app line it fires on (`SENTRY_AUTH_TOKEN`, `SENTRY_ORG`); Datadog monitors (`DD_API_KEY`,
-`DD_APP_KEY`); Grafana alert rules (`GRAFANA_URL`, `GRAFANA_TOKEN`); Prometheus's loaded rules
-(`PROMETHEUS_URL`); New Relic NRQL conditions (`NEW_RELIC_API_KEY`, `NEW_RELIC_ACCOUNT_ID`); PagerDuty services
-and recent incidents (`PAGERDUTY_TOKEN`); CloudWatch alarms through the `aws` CLI. `cis alerts` and
-`cis readiness` then use them alongside the rules kept as code, and `cis alerts` lists the errors firing
-most, at the code in this repo they come from.
-
-### Share what models wrote
-
-Summaries, labels, charts and journeys cost model tokens, so they're kept and reused until the code they describe
-changes. A chart depends only on the code it draws (the entry's own code and the functions it opens), not on
-everything past a closed box, and its line references follow that code when lines are added above it.
-
-`cis ai export` writes every result that's valid now to `codeistory-ai.jsonl` at the repo root: sorted, one per
-line, small (5 Documenso charts and a journey are 10 KB). Commit it. `cis index` imports it (or run
-`cis ai import`), and nothing in it is trusted: each line goes through the same checks as a fresh result, against
-the code in that checkout, and is dropped unless that code still hashes the same as the code it was made for. A
-team pays for each result once per change, not once per person or CI run.
+On the full-stack FastAPI template: all 8 pages captured (4 signed in), all 6 GET routes answered, with ids
+filled from list responses.
 
 ### Drill down, and search
 
-When a model has drawn them (`/codeistory:index-ai`), the page opens on the app's **critical path**: the main
-journey through it, such as sign up → log in → create an item, or index → review a change → explore. Click a
+When a model has drawn them (`/codeistory:index-ai`), the Overview leads with the app's **main journey**: the
+critical path through it, such as sign up → log in → create an item, or index → review a change → explore. Click a
 step to see how that entry point works: its own critical path, in a few plain-English steps. Click a step there
 to open its branches: the checks, failures and skips, down to every decision in the code.
 
@@ -186,8 +169,7 @@ The search box (and `cis search <words>`, and the MCP `search` tool) finds code 
 means, ranked: function names split into words (`getUserByEmail` is "get user by email"), the words in its code,
 its string literals (error messages, log lines, SQL), its doc comment, and what models wrote about it (its
 summary and the chart boxes that cite it). Words match by prefix and stem ("passwords" finds "password"). A hit
-on a chart box opens that chart at the right level with the box highlighted; a function opens its file on the
-map.
+on a chart box opens that chart at the right level with the box highlighted; a function opens its file.
 
 ### How a function runs
 
@@ -493,7 +475,7 @@ Work is tracked in [GitHub Issues](https://github.com/vodoman123/codeistory/issu
   (#37: summaries, branch labels, features), a review on every PR (#38), an AI backtest scored only where the
   model can't have seen the answer (#39), and `cis hunt` for bugs confirmed by a failing test (#40).
 - **After the visualizer:** lanes v1 (#24), and trends over time: time series (#25), sparklines in `cis map` (#26)
-  and a time slider (#28).
+  and history (#28): open gaps per file over time and the commits that moved them most.
 - **Doc staleness (#17):** flags docs whose functions changed after them, with no AI. Can ship before the backtest.
 - **Later:** issues labelled [`later`](https://github.com/vodoman123/codeistory/labels/later): GitHub Action,
   why records, interactive terminal view, editor extensions, incident learning.

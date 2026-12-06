@@ -1,0 +1,462 @@
+/**
+ * Screenshots of entry points (#60): what each screen looks like and what each API route answers, so the page
+ * shows the product next to its code.
+ *
+ *   screens   a browser (Playwright, the repo's own install or CIS_PLAYWRIGHT) opens each screen's URL, logged in
+ *             when the config says how, and saves a screenshot with the page title, the HTTP status, where it
+ *             ended up (a redirect to /login says the screen needs a session) and any console errors. The same
+ *             steps are written as a Playwright spec (.codeistory/shots/screens.spec.ts) to copy into your tests.
+ *   API       each GET route is called and its response kept: status, time, and the body with secrets redacted.
+ *             Path parameters come from the config or from earlier responses (/items/{id} takes an id from
+ *             /items/). Other methods change data, so they're only called when the config lists them with a body.
+ *
+ * Config, codeistory.shots.json at the repo root (no secrets in it: "$NAME" reads an environment variable):
+ *   {
+ *     "apps": { "frontend": "http://localhost:5173", "backend": "http://localhost:8000" },
+ *     "login": { "app": "frontend", "path": "/login", "fields": { "Email": "$ADMIN_EMAIL", "Password": "$ADMIN_PASSWORD" }, "submit": "Log in" },
+ *     "api": { "auth": { "request": "POST /api/v1/login/access-token", "form": { "username": "$ADMIN_EMAIL", "password": "$ADMIN_PASSWORD" }, "token": "access_token" },
+ *              "headers": { "x-api-key": "$API_KEY" } },
+ *     "params": { "id": "1" },
+ *     "requests": { "POST /api/v1/items/": { "json": { "title": "Example" } } },
+ *     "skip": ["screen /reset-password"]
+ *   }
+ * Only local hosts are contacted unless --allow-remote: this sends requests with your credentials.
+ */
+
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { DB } from "./store.ts";
+import { UserError } from "./store.ts";
+
+export const CONFIG_FILE = "codeistory.shots.json";
+export const SHOTS_DIR = join(".codeistory", "shots");
+
+export interface ShotsConfig {
+  apps?: Record<string, string>;
+  login?: { app?: string; path: string; fields: Record<string, string>; submit?: string; waitFor?: string };
+  api?: { auth?: { request: string; form?: Record<string, string>; json?: Record<string, unknown>; token: string; header?: string; scheme?: string }; headers?: Record<string, string> };
+  params?: Record<string, string>;
+  requests?: Record<string, { json?: unknown; form?: Record<string, string>; headers?: Record<string, string> }>;
+  skip?: string[];
+}
+
+export interface Shot {
+  app: string;
+  label: string; // the entry's label, how the page finds it
+  path: string; // the entry's file
+  kind: "screen" | "api";
+  url: string; // what was requested
+  at: string; // ISO time
+  ok: boolean;
+  status: number | null;
+  ms: number | null;
+  image?: string; // file name in .codeistory/shots
+  title?: string;
+  finalUrl?: string; // where the browser ended up
+  console?: string[]; // console errors on the screen
+  contentType?: string;
+  body?: string; // the response, redacted and trimmed
+  note?: string; // why it wasn't taken, or what's odd
+  signedIn?: boolean; // taken with a session (the screen sends visitors to sign in)
+}
+
+interface Target {
+  app: string;
+  kind: "screen" | "api";
+  label: string;
+  path: string;
+  method: string;
+  route: string; // path with parameters (/items/{id}, /users/:id)
+  base: string;
+}
+
+/** "$NAME" → the environment variable; anything else as written. */
+function env(v: string, e: Record<string, string | undefined>): string {
+  return v.replace(/^\$(\w+)$/, (_, n: string) => {
+    if (e[n] === undefined) throw new UserError(`${CONFIG_FILE} uses $${n}, which isn't set in the environment`);
+    return e[n]!;
+  });
+}
+const envAll = <T extends Record<string, string>>(o: T | undefined, e: Record<string, string | undefined>) =>
+  Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, env(v, e)]));
+
+const SECRET_KEY = /token|password|passwd|secret|api[_-]?key|authorization|cookie|session|credential|private/i;
+/** Secrets out of a JSON response before it's kept: values under secret-looking keys, and bearer tokens. */
+export function redact(body: string): string {
+  try {
+    const walk = (x: unknown): unknown =>
+      Array.isArray(x) ? x.map(walk) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, SECRET_KEY.test(k) && v !== null && typeof v !== "object" ? "[redacted]" : walk(v)])) : x;
+    return JSON.stringify(walk(JSON.parse(body)), null, 2);
+  } catch {
+    return body.replace(/(bearer\s+)[\w.~+/=-]{12,}/gi, "$1[redacted]").replace(/eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}/g, "[redacted]");
+  }
+}
+
+const isLocal = (u: string) => {
+  try {
+    const h = new URL(u).hostname;
+    return /^(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|::1|.*\.localhost|host\.docker\.internal)$/.test(h) || /^(10|192\.168)\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h);
+  } catch {
+    return false;
+  }
+};
+// A GET that ends a session or removes something isn't safe to call just to look at it.
+const UNSAFE = /log-?out|sign-?out|delete|remove|destroy|unsubscribe|revoke/i;
+
+export function slug(app: string, label: string): string {
+  const base = `${app}-${label}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
+  return `${base}-${createHash("sha1").update(`${app}\t${label}`).digest("hex").slice(0, 6)}`;
+}
+
+export function loadConfig(repo: string): ShotsConfig | null {
+  const p = join(repo, CONFIG_FILE);
+  if (!existsSync(p)) return null;
+  try {
+    return JSON.parse(readFileSync(p, "utf8"));
+  } catch (e) {
+    throw new UserError(`${CONFIG_FILE} isn't valid JSON: ${(e as Error).message}`);
+  }
+}
+
+/** A starting config: each app with screens or API routes, and a guess at its local address. */
+export function starterConfig(repo: string, db: DB): ShotsConfig {
+  const apps = db.prepare("SELECT app, SUM(kind = 'screen') AS screens, SUM(kind = 'route') AS routes FROM entries GROUP BY app HAVING screens > 0 OR routes > 0").all() as { app: string; screens: number; routes: number }[];
+  const out: ShotsConfig = { apps: {} };
+  let port = 3000;
+  for (const a of apps) {
+    const dir = (db.prepare("SELECT dir FROM apps WHERE name = ?").get(a.app) as { dir: string } | undefined)?.dir ?? "";
+    let pkg = "";
+    try {
+      pkg = readFileSync(join(repo, dir, "package.json"), "utf8");
+    } catch {}
+    const guess = /\bvite\b/.test(pkg) ? 5173 : a.screens === 0 && !pkg ? 8000 : port++;
+    out.apps![a.app] = `http://localhost:${guess}`;
+  }
+  out.skip = [];
+  return out;
+}
+
+/** Fill {id} / :id / [id] from config params, then from values earlier responses carried. */
+function fill(route: string, params: Record<string, string>, seen: Map<string, string>): string | null {
+  let missing = false;
+  const out = route.replace(/\{(\w+)(?::[^}]*)?\}|:(\w+)\??|\[(?:\.\.\.)?(\w+)\]/g, (_, a: string, b: string, c: string) => {
+    const name = a ?? b ?? c;
+    const v = params[name] ?? seen.get(`${route.split(/[{:[]/)[0]}|${name}`) ?? seen.get(`${route.split(/[{:[]/)[0]}|id`);
+    if (v === undefined) {
+      if (b && _.endsWith("?")) return "";
+      missing = true;
+      return _;
+    }
+    return encodeURIComponent(v);
+  });
+  return missing ? null : out.replace(/\/{2,}/g, "/");
+}
+
+/** Values a list response offers for the routes under it: GET /items/ → [{id: 3}] gives /items/{id} id=3. */
+function remember(route: string, body: unknown, seen: Map<string, string>) {
+  const list = Array.isArray(body) ? body : body && typeof body === "object" ? Object.values(body as object).find(Array.isArray) : null;
+  const first = Array.isArray(list) ? list.find((x) => x && typeof x === "object") : null;
+  if (!first) return;
+  const base = route.replace(/\/?$/, "/");
+  for (const [k, v] of Object.entries(first)) if (typeof v === "string" || typeof v === "number") seen.set(`${base}|${k}`, String(v));
+}
+
+function targets(db: DB, cfg: ShotsConfig, only?: "screens" | "api", app?: string): Target[] {
+  const rows = db.prepare("SELECT app, kind, label, path, url FROM entries WHERE kind IN ('screen', 'route')" + (app ? " AND app = ?" : "")).all(...(app ? [app] : [])) as { app: string; kind: string; label: string; path: string; url: string | null }[];
+  const out: Target[] = [];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    const base = cfg.apps?.[r.app];
+    if (!base || cfg.skip?.includes(r.label) || cfg.skip?.includes(r.url ?? "")) continue;
+    const [verb, ...rest] = (r.url ?? r.label).split(" ");
+    const route = rest.join(" ");
+    if (!route.startsWith("/") || route.includes("*")) continue;
+    const kind = r.kind === "screen" ? "screen" : "api";
+    if (only && (only === "screens") !== (kind === "screen")) continue;
+    if (kind === "api" && !/^(GET|POST|PUT|PATCH|DELETE)$/.test(verb)) continue;
+    const key = `${r.app}\t${kind}\t${verb}\t${route}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ app: r.app, kind, label: r.label, path: r.path, method: kind === "screen" ? "GET" : verb, route, base: base.replace(/\/$/, "") });
+  }
+  // lists before the routes under them, so their ids can fill parameters
+  return out.sort((a, b) => a.route.split("/").length - b.route.split("/").length || a.route.localeCompare(b.route));
+}
+
+export interface ShotsOptions {
+  only?: "screens" | "api";
+  app?: string;
+  allowRemote?: boolean;
+  env?: Record<string, string | undefined>;
+  fetch?: typeof fetch;
+  playwright?: string; // a directory with playwright-core / playwright in node_modules, or the package itself
+  progress?: (msg: string) => void;
+}
+
+export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): Promise<{ shots: Shot[]; spec: string | null }> {
+  const cfg = loadConfig(repo);
+  if (!cfg) throw new UserError(`No ${CONFIG_FILE}. Run \`cis shots --init\` to write one, then set each app's local address.`);
+  const e = opts.env ?? process.env;
+  const say = opts.progress ?? (() => {});
+  const f = opts.fetch ?? fetch;
+  const all = targets(db, cfg, opts.only, opts.app);
+  if (!all.length) throw new UserError(`Nothing to capture: no screens or API routes in the apps ${CONFIG_FILE} gives an address for (${Object.keys(cfg.apps ?? {}).join(", ") || "none"}).`);
+  for (const t of all) if (!opts.allowRemote && !isLocal(t.base)) throw new UserError(`${t.base} isn't a local address. Shots send requests with your credentials: pass --allow-remote to use it anyway.`);
+  const out = join(repo, SHOTS_DIR);
+  mkdirSync(out, { recursive: true });
+  const shots: Shot[] = [];
+  const now = () => new Date().toISOString();
+  const params = envAll(cfg.params, e);
+  const seen = new Map<string, string>();
+
+  // ---- API
+  const apis = all.filter((t) => t.kind === "api");
+  if (apis.length) {
+    const headers: Record<string, string> = envAll(cfg.api?.headers, e);
+    const auth = cfg.api?.auth;
+    if (auth) {
+      const [m, p] = auth.request.split(" ");
+      const base = apis[0].base;
+      const body = auth.form ? new URLSearchParams(envAll(auth.form, e)).toString() : JSON.stringify(auth.json ?? {});
+      const res = await f(base + p, { method: m, headers: { "content-type": auth.form ? "application/x-www-form-urlencoded" : "application/json" }, body });
+      if (!res.ok) throw new UserError(`Logging in to the API (${auth.request}) failed: ${res.status}`);
+      const tok = (await res.json())?.[auth.token];
+      if (!tok) throw new UserError(`The login response has no "${auth.token}"`);
+      headers[auth.header ?? "authorization"] = `${auth.scheme ?? "Bearer"} ${tok}`;
+    }
+    for (const t of apis) {
+      const configured = cfg.requests?.[`${t.method} ${t.route}`];
+      const base: Shot = { app: t.app, label: t.label, path: t.path, kind: "api", url: `${t.method} ${t.route}`, at: now(), ok: false, status: null, ms: null };
+      if (t.method !== "GET" && !configured) continue; // changes data: only when asked, with a body
+      if (t.method === "GET" && UNSAFE.test(t.route) && !configured) {
+        shots.push({ ...base, note: "not called: a GET that may end a session or remove something" });
+        continue;
+      }
+      const path = fill(t.route, params, seen);
+      if (!path) {
+        shots.push({ ...base, note: `needs ${(t.route.match(/\{(\w+)|:(\w+)|\[(\w+)/g) ?? []).map((x) => x.replace(/[{:[]/, "")).join(", ")}: set it under "params"` });
+        continue;
+      }
+      const t0 = Date.now();
+      try {
+        const h = { ...headers, ...envAll(configured?.headers, e) };
+        let body: string | undefined;
+        if (configured?.form) body = new URLSearchParams(envAll(configured.form, e)).toString();
+        else if (configured?.json !== undefined) body = JSON.stringify(configured.json);
+        if (body) h["content-type"] = configured?.form ? "application/x-www-form-urlencoded" : "application/json";
+        const res = await f(t.base + path, { method: t.method, headers: h, body, signal: AbortSignal.timeout(15_000) });
+        const text = await res.text();
+        const ct = res.headers.get("content-type") ?? "";
+        if (/json/.test(ct)) {
+          try {
+            remember(t.route, JSON.parse(text), seen);
+          } catch {}
+        }
+        shots.push({ ...base, url: `${t.method} ${path}`, ok: res.ok, status: res.status, ms: Date.now() - t0, contentType: ct, body: redact(text).slice(0, 6000) });
+        say(`  ${res.status} ${t.method} ${path}`);
+      } catch (err) {
+        shots.push({ ...base, url: `${t.method} ${path}`, ms: Date.now() - t0, note: `no response: ${(err as Error).message}` });
+      }
+    }
+  }
+
+  // ---- screens
+  const screens = all.filter((t) => t.kind === "screen");
+  let spec: string | null = null;
+  if (screens.length) {
+    const plan = screens.map((t) => {
+      const path = fill(t.route, params, seen);
+      return { t, path, image: `${slug(t.app, t.label)}.png` };
+    });
+    const login = cfg.login ? { base: cfg.apps?.[cfg.login.app ?? screens[0].app]?.replace(/\/$/, "") ?? screens[0].base, path: cfg.login.path, fields: cfg.login.fields, submit: cfg.login.submit, waitFor: cfg.login.waitFor } : null;
+    spec = writeSpec(out, plan.filter((p) => p.path).map((p) => ({ name: p.t.label, url: p.t.base + p.path, image: p.image })), login);
+    for (const p of plan.filter((x) => !x.path)) shots.push({ app: p.t.app, label: p.t.label, path: p.t.path, kind: "screen", url: p.t.route, at: now(), ok: false, status: null, ms: null, note: `needs ${(p.t.route.match(/:(\w+)|\[(\w+)|\{(\w+)/g) ?? []).map((x) => x.replace(/[{:[]/, "")).join(", ")}: set it under "params"` });
+    const pw = await loadPlaywright(repo, opts.playwright ?? e.CIS_PLAYWRIGHT);
+    const browser = await pw.chromium.launch().catch((err: Error) => {
+      throw new UserError(`Playwright couldn't start Chromium: ${err.message.split("\n")[0]}. Install it with \`npx playwright install chromium\`.`);
+    });
+    // Logged out first: public screens (sign-in, sign-up) look like themselves, not like the redirect a session
+    // gives them. Screens that send a visitor to sign in are visited again after logging in.
+    const toLogin = (u: string) => (login ? new URL(u).pathname.replace(/\/$/, "") === login.path.replace(/\/$/, "") : false) || /\/(login|sign-?in|auth)\b/i.test(new URL(u).pathname);
+    const session = async (logIn: boolean) => {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on("console", (m: any) => {
+        if (m.type() === "error") errors.push(m.text().slice(0, 200));
+      });
+      page.on("pageerror", (err: Error) => errors.push(err.message.slice(0, 200)));
+      if (logIn && login) {
+        say(`  logging in at ${login.base}${login.path}`);
+        await page.goto(login.base + login.path, { waitUntil: "domcontentloaded" });
+        await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
+        for (const [field, v] of Object.entries(login.fields)) await fillField(page, field, env(v, e));
+        await clickSubmit(page, login.submit);
+        // the page is idle the instant before the sign-in request goes out: wait to leave the login page instead
+        const left = await page
+          .waitForURL(login.waitFor ? `**${login.waitFor}` : (u: URL) => u.pathname.replace(/\/$/, "") !== login.path.replace(/\/$/, ""), { timeout: 15_000 })
+          .then(() => true, () => false);
+        if (!left) throw new UserError(`Logging in at ${login.path} didn't leave the login page within 15s: check the fields and "submit" in ${CONFIG_FILE}, and the credentials`);
+        await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
+      }
+      const visit = async (p: (typeof plan)[number]): Promise<Shot> => {
+        errors.length = 0;
+        const url = p.t.base + p.path;
+        const t0 = Date.now();
+        const shot: Shot = { app: p.t.app, label: p.t.label, path: p.t.path, kind: "screen", url, at: now(), ok: false, status: null, ms: null };
+        try {
+          const res = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
+          await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
+          await page.screenshot({ path: join(out, p.image) });
+          const finalUrl = page.url();
+          const moved = new URL(finalUrl).pathname !== new URL(url).pathname;
+          Object.assign(shot, { ok: !!res && res.status() < 400 && !(moved && toLogin(finalUrl)), status: res?.status() ?? null, ms: Date.now() - t0, image: p.image, title: await page.title(), finalUrl, console: [...errors] });
+          if (moved) shot.note = `ended up at ${new URL(finalUrl).pathname}${toLogin(finalUrl) ? ": needs a session" + (login ? " (logging in didn't give one)" : ' (set "login" in the config)') : ""}`;
+          say(`  ${shot.status ?? "—"} ${p.t.label}${moved ? ` → ${new URL(finalUrl).pathname}` : ""}${logIn ? " (signed in)" : ""}`);
+        } catch (err) {
+          shot.note = `didn't load: ${(err as Error).message.split("\n")[0]}`;
+        }
+        return shot;
+      };
+      return { visit, close: () => ctx.close() };
+    };
+    try {
+      const anon = await session(false);
+      const taken: Shot[] = [];
+      for (const p of plan.filter((x) => x.path)) taken.push(await anon.visit(p));
+      await anon.close();
+      const again = login ? plan.filter((p) => p.path && taken.some((s) => s.label === p.t.label && s.app === p.t.app && s.finalUrl && toLogin(s.finalUrl) && !toLogin(s.url))) : [];
+      if (again.length) {
+        const signed = await session(true);
+        for (const p of again) {
+          const s = await signed.visit(p);
+          s.signedIn = true;
+          taken[taken.findIndex((x) => x.label === p.t.label && x.app === p.t.app)] = s;
+        }
+        await signed.close();
+      }
+      shots.push(...taken);
+    } finally {
+      await browser.close();
+    }
+  }
+  saveShots(repo, shots);
+  return { shots, spec };
+}
+
+async function fillField(page: any, field: string, value: string) {
+  // a label, a placeholder, or a CSS selector; pages that render in the browser need a moment to show the form
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    for (const loc of [page.getByLabel(field, { exact: false }), page.getByPlaceholder(field, { exact: false }), page.locator(field)]) {
+      try {
+        if ((await loc.count()) > 0) {
+          await loc.first().fill(value, { timeout: 5_000 });
+          return;
+        }
+      } catch {}
+    }
+    await page.waitForTimeout(250);
+  }
+  throw new UserError(`The login page has no field "${field}" (tried its label, placeholder and as a selector)`);
+}
+async function clickSubmit(page: any, submit?: string) {
+  if (submit) {
+    const byRole = page.getByRole("button", { name: submit });
+    if ((await byRole.count()) > 0) return byRole.first().click();
+    return page.locator(submit).first().click();
+  }
+  return page.keyboard.press("Enter");
+}
+
+/** Playwright from the repo's own install (any package's node_modules), or the directory CIS_PLAYWRIGHT names. */
+async function loadPlaywright(repo: string, hint?: string): Promise<any> {
+  const dirs: string[] = [];
+  if (hint) dirs.push(resolve(hint));
+  dirs.push(repo);
+  try {
+    for (const d of readdirSync(repo, { withFileTypes: true })) if (d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules") {
+      dirs.push(join(repo, d.name));
+      try {
+        for (const s of readdirSync(join(repo, d.name), { withFileTypes: true })) if (s.isDirectory() && s.name !== "node_modules") dirs.push(join(repo, d.name, s.name));
+      } catch {}
+    }
+  } catch {}
+  for (const d of dirs) {
+    for (const pkg of ["playwright-core", "playwright"]) {
+      for (const p of [join(d, "node_modules", pkg), d.endsWith(pkg) ? d : ""]) {
+        if (p && existsSync(join(p, "package.json"))) {
+          const main = existsSync(join(p, "index.mjs")) ? join(p, "index.mjs") : join(p, "index.js");
+          const mod = await import(pathToFileURL(main).href);
+          return mod.chromium ? mod : mod.default;
+        }
+      }
+    }
+  }
+  throw new UserError("Screens need Playwright: install it in the repo (`npm i -D @playwright/test && npx playwright install chromium`) or set CIS_PLAYWRIGHT to a folder that has it in node_modules. API routes don't: `cis shots --only api`.");
+}
+
+/** The same steps as a Playwright test file, to copy into the repo's tests and run in CI. */
+function writeSpec(out: string, screens: { name: string; url: string; image: string }[], login: { base: string; path: string; fields: Record<string, string>; submit?: string } | null): string {
+  const q = (s: string) => JSON.stringify(s);
+  const val = (v: string) => (/^\$\w+$/.test(v) ? `process.env.${v.slice(1)}!` : q(v));
+  const lines = [
+    "// Generated by `cis shots`: opens every screen and saves a screenshot. Copy it into your Playwright tests to",
+    "// run in CI; regenerate after adding screens. Credentials come from environment variables, never this file.",
+    'import { test, expect, type Page } from "@playwright/test";',
+    "",
+    "const SCREENS = [",
+    ...screens.map((s) => `  { name: ${q(s.name)}, url: ${q(s.url)}, image: ${q(s.image)} },`),
+    "];",
+    "",
+    "test.describe.configure({ mode: \"serial\" });",
+    "let page: Page;",
+    "test.beforeAll(async ({ browser }) => {",
+    "  page = await browser.newPage({ viewport: { width: 1280, height: 800 } });",
+  ];
+  if (login) {
+    lines.push(`  await page.goto(${q(login.base + login.path)});`);
+    for (const [k, v] of Object.entries(login.fields)) lines.push(`  await page.getByLabel(${q(k)}).or(page.getByPlaceholder(${q(k)})).first().fill(${val(v)});`);
+    lines.push(login.submit ? `  await page.getByRole("button", { name: ${q(login.submit)} }).click();` : '  await page.keyboard.press("Enter");');
+    lines.push('  await page.waitForLoadState("networkidle");');
+  }
+  lines.push("});", "test.afterAll(async () => page.close());", "");
+  lines.push("for (const s of SCREENS) {", "  test(s.name, async () => {", "    const errors: string[] = [];", '    page.on("pageerror", (e) => errors.push(e.message));', "    const res = await page.goto(s.url);", '    await page.waitForLoadState("networkidle");', '    await page.screenshot({ path: "shots/" + s.image });', "    expect(res?.status() ?? 0, s.url).toBeLessThan(400);", "    expect(errors, \"errors on \" + s.url).toEqual([]);", "  });", "}", "");
+  const p = join(out, "screens.spec.ts");
+  writeFileSync(p, lines.join("\n"));
+  return p;
+}
+
+export function saveShots(repo: string, shots: Shot[]) {
+  const dir = join(repo, SHOTS_DIR);
+  mkdirSync(dir, { recursive: true });
+  // keep shots of other apps or kinds from earlier runs; replace the ones taken now
+  const prev = loadShots(repo).filter((s) => !shots.some((n) => n.app === s.app && n.label === s.label && n.path === s.path));
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify([...prev, ...shots], null, 1));
+}
+
+export function loadShots(repo: string): Shot[] {
+  try {
+    return JSON.parse(readFileSync(join(repo, SHOTS_DIR, "manifest.json"), "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+export function renderShots(shots: Shot[], spec: string | null): string {
+  const out: string[] = [];
+  const screens = shots.filter((s) => s.kind === "screen");
+  const apis = shots.filter((s) => s.kind === "api");
+  if (screens.length) {
+    out.push(`Screens: ${screens.filter((s) => s.image).length} of ${screens.length} captured`);
+    for (const s of screens) out.push(`  ${s.image ? (s.ok ? "✓" : "✗") : "·"} ${s.label.replace(/^screen /, "").padEnd(32)} ${s.status ?? ""}${s.title ? `  "${s.title.slice(0, 40)}"` : ""}${s.console?.length ? `  ${s.console.length} console error${s.console.length === 1 ? "" : "s"}` : ""}${s.note ? `  ${s.note}` : ""}`);
+  }
+  if (apis.length) {
+    out.push(`API: ${apis.filter((s) => s.status !== null).length} of ${apis.length} called`);
+    for (const s of apis) out.push(`  ${s.status === null ? "·" : s.ok ? "✓" : "✗"} ${s.url.padEnd(44)} ${s.status ?? ""}${s.ms !== null ? ` ${s.ms}ms` : ""}${s.note ? `  ${s.note}` : ""}`);
+  }
+  out.push("", "Kept in .codeistory/shots; `cis view` shows them on each flow." + (spec ? ` As a Playwright test: ${spec}` : ""));
+  return out.join("\n");
+}

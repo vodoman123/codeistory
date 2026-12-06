@@ -38,6 +38,9 @@ Commands:
   status                           what the index holds
   tui                              the same, by keyboard in the terminal: map, files, functions, flows, card
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
+  shots [--init] [--only screens|api] [--app A]
+                                   screenshots of every screen (Playwright) and responses of API routes (GET only
+                                   unless configured), from a running app; addresses and login in codeistory.shots.json
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
   docs --backtest                  were doc comments that later got fixed flagged before the fix?
@@ -104,6 +107,9 @@ export async function main(argv: string[]): Promise<number> {
       every: { type: "string" },
       depth: { type: "string" },
       lanes: { type: "string" },
+      init: { type: "boolean", default: false },
+      only: { type: "string" },
+      "allow-remote": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -344,6 +350,25 @@ export async function main(argv: string[]): Promise<number> {
         if (!r) throw new UserError(`no ${file} to import`);
         print(`Imported ${r.imported}; ${r.known} already here; ${r.stale} for code that has changed${r.rejected ? `; ${r.rejected} rejected by the checks` : ""}.`);
       } else throw new UserError("cis ai export | cis ai import [file]");
+      return 0;
+    }
+    case "shots": {
+      const { CONFIG_FILE, loadConfig, renderShots, starterConfig, takeShots } = await import("./shots.ts");
+      const db = connect(repo);
+      if (values.init) {
+        const { existsSync, writeFileSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const p = join(repo, CONFIG_FILE);
+        if (existsSync(p)) throw new UserError(`${CONFIG_FILE} already exists`);
+        writeFileSync(p, JSON.stringify(starterConfig(repo, db), null, 2) + "\n");
+        print(`Wrote ${p}. Set each app's local address (guessed), and "login" if screens need a session. Then run \`cis shots\` with the app running.`);
+        return 0;
+      }
+      if (!loadConfig(repo)) throw new UserError(`No ${CONFIG_FILE}: run \`cis shots --init\` first.`);
+      const only = values.only === "screens" || values.only === "api" ? values.only : undefined;
+      const r = await takeShots(repo, db, { only, app: values.app, allowRemote: values["allow-remote"], progress: values.json ? undefined : (m) => process.stderr.write(`${m}\n`) });
+      if (values.json) printJson(r.shots);
+      else print(renderShots(r.shots, r.spec));
       return 0;
     }
     case "alerts": {

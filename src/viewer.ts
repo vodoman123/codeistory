@@ -20,6 +20,7 @@ import { initParsers } from "./parse.ts";
 import type { DB } from "./store.ts";
 import { getMeta, UserError } from "./store.ts";
 import { PAGE } from "./viewer-page.ts";
+import { loadShots } from "./shots.ts";
 import { buildCard, renderCard } from "./card.ts";
 import { trend } from "./trend.ts";
 import * as views from "./views.ts";
@@ -28,15 +29,15 @@ export interface ViewOptions {
   app?: string; // only this app (large monorepos); default: every app, flows for each
   flowsPerApp?: number;
   depth?: number;
-  weeks?: number; // how far back the time slider goes (default 104)
+  weeks?: number; // how far back each file's history of open gaps goes (default 104)
   marks?: number; // commits marked on the timeline, with their cards (default 20)
 }
 
 /**
- * The time slider's data (#28), computed once per repo: the weekly series of every file and folder, and the
+ * History (#28), computed once per repo: the weekly series of every file and folder, and the
  * commits that opened or closed the most gaps (with their cards). Each app then takes its own files and the
- * marked commits that touched them. The layout stays the current one so the eye can follow a folder; a file
- * that didn't exist yet shows faded.
+ * marked commits that touched them: a file's panel charts its open gaps week by week, and the Files view lists
+ * the marked commits.
  */
 async function repoTimeline(repo: string, db: DB, weeks: number, marks: number) {
   if (!db.prepare("SELECT 1 FROM meta WHERE key = 'replay_head'").get()) return null;
@@ -150,6 +151,8 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
   );
   const hasMap = !!meta.replay_head;
   const tl = await repoTimeline(repo, db, opts.weeks ?? 104, opts.marks ?? 20);
+  // screenshots and API responses from `cis shots` (#60), found by app, label and file
+  const shotOf = new Map(loadShots(repo).map((s) => [`${s.app}\t${s.label}\t${s.path}`, s]));
   let fileCount = 0;
   let flowCount = 0;
   const data = [];
@@ -214,7 +217,11 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
         fns: rd.fns,
         cov: Object.keys(cov).length ? cov : null,
       };
-      flows.push({ ...rest, key, readiness, health: overlay?.stats ?? null, chart: drawn ? { ...parseChart(drawn.text), model: drawn.model } : null });
+      const sh = shotOf.get(`${e.app}\t${e.label}\t${e.path}`);
+      const shot = sh
+        ? { kind: sh.kind, image: sh.image ? `shots/${sh.image}` : null, ok: sh.ok, status: sh.status, ms: sh.ms, url: sh.url, title: sh.title ?? null, finalUrl: sh.finalUrl ?? null, console: sh.console ?? [], note: sh.note ?? null, body: sh.body ? sh.body.slice(0, 2500) : null, at: sh.at, signedIn: !!sh.signedIn }
+        : null;
+      flows.push({ ...rest, url: (e as { url?: string | null }).url ?? null, key, readiness, health: overlay?.stats ?? null, chart: drawn ? { ...parseChart(drawn.text), model: drawn.model } : null, shot });
       flowCount++;
     }
     data.push({
@@ -231,7 +238,7 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
       dependsOn: app.dependsOn,
       summary: app.dir ? (current(db, "module", app.dir)?.text ?? null) : null,
       files,
-      entries: entries.map((e) => ({ kind: e.kind, label: e.label, path: e.path, line: e.line, tests: e.tests })),
+      entries: entries.map((e) => ({ kind: e.kind, label: e.label, path: e.path, line: e.line, tests: e.tests, url: e.url ?? null })),
       flows,
       // the app's critical path across its entry points, if a model has ordered them (inference kind "journey")
       journey: (() => {
