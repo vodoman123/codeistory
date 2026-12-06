@@ -1,0 +1,193 @@
+/**
+ * The app's data (#66): requirements in four states, each criterion with its proof, and an inbox of what needs a
+ * person. This is what `cis serve` shows, and what the end-state design is built on.
+ *
+ * Four states, for requirements and criteria alike; the lifecycle words (inferred, proposed, confirmed, changed,
+ * verified, failing, drift) stay in the files and show only as the reason:
+ *   needs     a person has to decide: a draft to confirm, a requirement with no criteria, a question, a conflict
+ *   progress  machine work: being built (changed), not proved yet, or re-checking after its code changed
+ *   done      agreed, and every criterion proved by evidence codeistory checked itself
+ *   broken    a criterion that fails, or an alarm firing on what its flows emit
+ *
+ * Outcome-based drift: code changing under a requirement doesn't make it broken. Its evidence goes stale (a test
+ * result older than the code, a model's verdict on other code), so it reads "re-checking" until the evidence is
+ * fresh again, and only a criterion that then fails is broken. A refactor that keeps every criterion green is
+ * silent.
+ *
+ * A model's reading is proof only together with something codeistory ran: on its own it's shown, labelled, and
+ * the criterion stays in progress.
+ */
+
+import { coverage, type CriterionView, type ReqView } from "./reqs.ts";
+import { loadShots, type Shot } from "./shots.ts";
+import type { DB } from "./store.ts";
+
+export type State = "needs" | "progress" | "done" | "broken";
+export const STATE_WORDS: Record<State, string> = { needs: "Needs you", progress: "In progress", done: "Done", broken: "Broken" };
+
+export type Proof =
+  | { kind: "test"; name: string; ok: boolean | null; at?: string; note?: string }
+  | { kind: "screen"; image: string; url: string; title?: string; ok: boolean }
+  | { kind: "response"; url: string; status: number | null; body?: string; ok: boolean }
+  | { kind: "model"; text: string; ok: boolean | null; at?: string }
+  | { kind: "metric" | "alert"; text: string; ok: boolean | null; at?: string };
+
+export interface AppCriterion {
+  id: string;
+  text: string;
+  verify: string;
+  state: State;
+  why: string; // the reason behind the state, in words
+  proof: Proof[];
+}
+export interface AppReq {
+  id: string;
+  title: string;
+  outcome: string;
+  app: string | null;
+  status: string; // the lifecycle word in the file
+  state: State;
+  why: string;
+  proved: number;
+  of: number;
+  rechecking: boolean; // its code changed since it was agreed, and the evidence is being redone
+  ticket: { source: string; url: string | null; status: string | null; epic: string | null } | null;
+  flows: { name: string; path: string; line: number; screen: string | null }[];
+  flowsMissing: string[];
+  criteria: AppCriterion[];
+  alarms: { tool: string; name: string; state: string | null; watches: string }[];
+  file: string;
+}
+export interface InboxItem {
+  group: "broken" | "needs";
+  kind: "failing" | "alarm" | "draft" | "empty" | "question" | "conflict";
+  title: string;
+  sub: string;
+  req: string | null;
+  criterion: string | null;
+  question: string | null; // a question's id (cis questions)
+  ask?: { code: string | null; at: string[]; choices: { id: string; label: string; effect: string; criterion?: string }[] };
+}
+export interface AppData {
+  repo: string;
+  reqs: AppReq[];
+  inbox: InboxItem[];
+  counts: Record<State, number>;
+  flows: { total: number; covered: number };
+}
+
+const lower = (s: string) => s.replace(/\.$/, "").replace(/^./, (x) => x.toLowerCase());
+
+function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion {
+  const proof: Proof[] = [];
+  for (const e of c.evidence) {
+    if (e.kind === "test") {
+      const m = /^(.+?)( passed| failed| skipped| \(no result yet\))(.*)$/.exec(e.text);
+      proof.push({ kind: "test", name: m ? m[1] : e.text, ok: e.ok, at: e.at, note: m ? (m[2] + m[3]).trim() : undefined });
+    } else if (e.kind === "model") proof.push({ kind: "model", text: e.text, ok: e.ok, at: e.at });
+    else if (e.kind === "metric" || e.kind === "alert") proof.push({ kind: e.kind, text: e.text, ok: e.ok, at: e.at });
+  }
+  // what the running app showed or answered, beside the criteria that are about it
+  if (c.verify === "screen" || c.verify === "api") {
+    for (const s of shots) {
+      if (s.kind === "screen" && s.image) proof.push({ kind: "screen", image: s.image, url: s.url, title: s.title, ok: s.ok });
+      if (s.kind === "api") proof.push({ kind: "response", url: s.url, status: s.status, body: s.body, ok: s.ok });
+    }
+  }
+  const ran = c.evidence.filter((e) => e.kind !== "model" && e.ok !== null);
+  const modelOnly = c.state === "verified" && !ran.some((e) => e.ok) && c.evidence.some((e) => e.kind === "model" && e.ok);
+  const stale = c.evidence.some((e) => e.kind === "test" && e.ok === null && /before the code changed/.test(e.text));
+  let state: State;
+  let why: string;
+  if (c.state === "failing") {
+    state = "broken";
+    const bad = c.evidence.find((e) => e.ok === false);
+    why = bad ? (bad.kind === "test" ? `${bad.text.split(" ")[0]} failed` : bad.text) : "a check fails";
+  } else if (c.state === "verified" && !modelOnly) {
+    state = "done";
+    why = `proved by ${ran.filter((e) => e.ok).map((e) => (e.kind === "test" ? "a test" : e.kind === "capture" ? "the running app" : e.kind)).filter((x, i, a) => a.indexOf(x) === i).join(" and ") || "a check"}`;
+  } else {
+    state = "progress";
+    why = modelOnly ? "a model's reading says it holds; nothing codeistory ran proves it yet" : stale ? "re-checking: the code changed since the test last ran" : c.verify === "test" ? "no test proves it yet" : c.verify === "screen" || c.verify === "api" ? "nothing captured from the running app yet" : "not checked yet";
+  }
+  return { id: c.id, text: c.text, verify: c.verify, state, why, proof };
+}
+
+function reqOf(r: ReqView, shots: Shot[]): AppReq {
+  const mine = shots.filter((s) => r.flowsFound.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
+  const criteria = r.criteria.map((c) => criterionOf(r, c, mine));
+  const proved = criteria.filter((c) => c.state === "done").length;
+  const firing = r.alarms.filter((a) => a.state === "firing");
+  const failing = criteria.filter((c) => c.state === "broken");
+  let state: State;
+  let why: string;
+  if (failing.length || firing.length) {
+    state = "broken";
+    why = [failing.length ? `${failing.map((c) => c.id).join(", ")} ${failing.length === 1 ? "fails" : "fail"}` : "", firing.length ? `${firing.map((a) => a.name).join(", ")} firing` : ""].filter(Boolean).join("; ");
+  } else if (!criteria.length) {
+    state = "needs";
+    why = "no acceptance criteria yet";
+  } else if (r.status === "inferred" || r.status === "proposed") {
+    state = "needs";
+    why = r.status === "inferred" ? "drafted from the code: confirm, change or reject it" : r.source ? `from ${r.source.split(" ")[1]}: confirm it's what you want` : "proposed: confirm it";
+  } else if (r.status === "changed") {
+    state = "progress";
+    why = "agreed change: the code must follow";
+  } else if (proved === criteria.length) {
+    state = "done";
+    why = `all ${criteria.length} criteria proved`;
+  } else {
+    state = "progress";
+    why = r.drift ? "re-checking: its code changed since it was agreed" : `${proved} of ${criteria.length} proved`;
+  }
+  const screenOf = (f: ReqView["flowsFound"][number]) => mine.find((s) => s.kind === "screen" && s.image && s.label === f.label && s.path === f.path)?.image ?? null;
+  return {
+    id: r.id,
+    title: r.title,
+    outcome: r.outcome,
+    app: r.app,
+    status: r.status,
+    state,
+    why,
+    proved,
+    of: criteria.length,
+    rechecking: r.drift && !failing.length,
+    ticket: r.source ? { source: r.source, url: r.url ?? null, status: r.trackerStatus ?? null, epic: r.epic ?? null } : null,
+    flows: r.flowsFound.map((f) => ({ name: f.name, path: f.path, line: f.line, screen: screenOf(f) })),
+    flowsMissing: r.flowsMissing,
+    criteria,
+    alarms: r.alarms,
+    file: r.path,
+  };
+}
+
+export async function appData(repo: string, db: DB, opts: { app?: string } = {}): Promise<AppData> {
+  const cov = coverage(repo, db, opts);
+  const shots = loadShots(repo);
+  const reqs = cov.reqs.filter((r) => r.status !== "rejected").map((r) => reqOf(r, shots));
+  const inbox: InboxItem[] = [];
+  // broken first: what used to hold and doesn't
+  for (const r of reqs.filter((x) => x.state === "broken")) {
+    for (const c of r.criteria.filter((x) => x.state === "broken")) inbox.push({ group: "broken", kind: "failing", title: `${r.title}: ${lower(c.text)} no longer holds`, sub: `${r.id} · ${c.id} · ${c.why}`, req: r.id, criterion: c.id, question: null });
+    for (const a of r.alarms.filter((x) => x.state === "firing")) inbox.push({ group: "broken", kind: "alarm", title: `${a.name} is firing`, sub: `${r.id} ${r.title} · ${a.tool}`, req: r.id, criterion: null, question: null });
+  }
+  // then what only a person can decide
+  for (const r of reqs.filter((x) => x.state === "needs")) {
+    inbox.push(
+      r.of
+        ? { group: "needs", kind: "draft", title: `Confirm ${r.id} ${r.title}`, sub: `${r.why} · ${r.of} criteria · ${r.proved} already proved`, req: r.id, criterion: null, question: null }
+        : { group: "needs", kind: "empty", title: `${r.id} ${r.title} has no acceptance criteria`, sub: r.ticket ? `from ${r.ticket.source.split(" ")[1]}: add them here or in the ticket` : "say what it must do", req: r.id, criterion: null, question: null },
+    );
+  }
+  try {
+    const { questions } = await import("./questions.ts");
+    for (const q of questions(repo, db, opts)) inbox.push({ group: "needs", kind: "question", title: q.title, sub: q.detail, req: q.req, criterion: q.criterion ?? null, question: q.id, ask: { code: q.code, at: q.at, choices: q.choices.map((c) => ({ id: c.id, label: c.label, effect: c.effect, criterion: c.criterion })) } });
+  } catch {}
+  try {
+    const { lastSync } = await import("./trackers.ts");
+    for (const res of lastSync(repo)?.results ?? []) for (const c of res.conflicts ?? []) inbox.push({ group: "needs", kind: "conflict", title: `${c} changed here and in ${res.source}`, sub: "neither was overwritten: make one side match the other, then sync", req: c.split(" ")[0], criterion: null, question: null });
+  } catch {}
+  const counts: Record<State, number> = { needs: 0, progress: 0, done: 0, broken: 0 };
+  for (const r of reqs) counts[r.state]++;
+  return { repo: repo.split("/").pop() ?? repo, reqs, inbox, counts, flows: { total: cov.totals.flows, covered: cov.totals.covered } };
+}

@@ -10,7 +10,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
-import { editReq, newReq, setStatus, STATUSES, type Status } from "./reqs.ts";
+import { editReq, loadReqs, newReq, setStatus, STATUSES, type Status } from "./reqs.ts";
 import { connect, UserError } from "./store.ts";
 import { SHOTS_DIR } from "./shots.ts";
 
@@ -33,6 +33,32 @@ function body(req: IncomingMessage): Promise<any> {
   });
 }
 
+/** One criterion changed, added or removed; the others keep their cited lines and tests. */
+function editCriterion(repo: string, id: string, b: { id?: string; text?: string; remove?: boolean }) {
+  const r = loadReqs(repo).find((x) => x.id === id);
+  if (!r) throw new UserError(`no requirement ${id}`);
+  let criteria = r.criteria.map((c) => ({ ...c }));
+  const text = String(b.text ?? "").trim();
+  if (b.id) {
+    const c = criteria.find((x) => x.id === b.id);
+    if (!c) throw new UserError(`${id} has no ${b.id}`);
+    if (b.remove) criteria = criteria.filter((x) => x !== c);
+    else {
+      if (!text) throw new UserError("the criterion's words");
+      if (text !== c.text) {
+        c.text = text;
+        // what it cited proved the old words, not these
+        c.at = [];
+      }
+    }
+  } else {
+    if (!text) throw new UserError("the criterion's words");
+    const n = Math.max(0, ...criteria.map((x) => Number(x.id.slice(1)) || 0)) + 1;
+    criteria.push({ id: `A${n}`, text, verify: "test", at: [], tests: [] });
+  }
+  return editReq(repo, id, { criteria });
+}
+
 export async function serve(repo: string, port: number, app?: string, opts: { open?: string } = {}): Promise<void> {
   const { buildView } = await import("./viewer.ts");
   const send = (res: ServerResponse, code: number, type: string, data: string | Buffer) => {
@@ -43,6 +69,20 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
       if (req.method === "GET" && url.pathname === "/") {
+        // the app: an inbox and a page per requirement (#66)
+        const { APP_PAGE } = await import("./app-page.ts");
+        return send(res, 200, "text/html; charset=utf-8", APP_PAGE);
+      }
+      if (req.method === "GET" && url.pathname === "/api/app") {
+        const { appData } = await import("./app.ts");
+        const db = connect(repo);
+        try {
+          return send(res, 200, "application/json", JSON.stringify(await appData(repo, db, { app })));
+        } finally {
+          db.close();
+        }
+      }
+      if (req.method === "GET" && url.pathname === "/map") {
         const db = connect(repo);
         const v = await buildView(repo, db, { app });
         db.close();
@@ -70,6 +110,8 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         const b = await body(req);
         const db = connect(repo);
         try {
+          const ce = /^\/api\/reqs\/(R-\d+)\/criterion$/.exec(url.pathname);
+          if (ce) return send(res, 200, "application/json", JSON.stringify(editCriterion(repo, ce[1], b)));
           const m = /^\/api\/reqs\/(R-\d+)(\/status)?$/.exec(url.pathname);
           if (m && m[2]) {
             if (!STATUSES.includes(b.status)) throw new UserError(`status is one of ${STATUSES.join(", ")}`);

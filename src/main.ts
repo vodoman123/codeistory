@@ -58,7 +58,8 @@ Commands:
                                    criteria, flows nothing covers); each answer becomes a criterion or a fix
   questions answer <id> <choice> [--note "…"]
   todo                             the work your answers created: fixes, tests to add, flows to remove
-  serve [--port 4280]              the page with editing: confirm, change or reject requirements on their flows
+  serve [--port 4280]              the app: an inbox of what needs you, a page per requirement with its proof,
+                                   and the code map at /map
   launch [app] [--out dir]         a launch readiness review per app, drafted from the code: verdict, risks with
                                    evidence, journeys with screenshots, how it's run, open questions (md + html)
   shots [--init] [--only screens|api] [--app A]
@@ -517,7 +518,7 @@ export async function main(argv: string[]): Promise<number> {
       print(qs.length ? `${qs.length} question${qs.length === 1 ? "" : "s"} only you can answer: ${[...new Set(qs.map((q) => q.kind))].join(", ")}.` : "No open questions.");
       db.close();
       const { serve } = await import("./serve.ts");
-      await serve(repo, Number(values.port ?? 4280), values.app, values["no-open"] ? {} : { open: "import" });
+      await serve(repo, Number(values.port ?? 4280), values.app, values["no-open"] ? {} : { open: "inbox" });
       return 0;
     }
     case "questions":

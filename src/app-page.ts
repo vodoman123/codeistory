@@ -1,0 +1,428 @@
+/**
+ * The app (#66): an inbox of what needs a person, and one page per requirement with its proof beside each
+ * criterion. Served by `cis serve` (data from /api/app); the code map is one click away at /map.
+ * Written without template literals or "${" so it can live inside String.raw.
+ */
+export const APP_PAGE = String.raw`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>codeistory</title>
+<style>
+:root{
+  --deck:#f6f6f7;--bg:#fff;--bg-2:#fafafa;--bg-3:#f2f2f4;--line:#e6e6ea;--line-2:#efeff2;
+  --text:#18181b;--text-2:#52525b;--text-3:#8b8b94;
+  --accent:#5b5bd6;--accent-soft:#eeeefd;--accent-line:#d6d6fa;
+  --green:#18794e;--green-soft:#e9f6ef;--green-line:#c6e8d4;
+  --red:#cd2b31;--red-soft:#fdeeee;--red-line:#f6caca;
+  --code:#f6f6f8;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI",system-ui,Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root{
+  --deck:#0e0e10;--bg:#141417;--bg-2:#18181c;--bg-3:#1f1f24;--line:#2a2a31;--line-2:#222228;
+  --text:#ededf0;--text-2:#a8a8b3;--text-3:#72727d;
+  --accent:#8a8af2;--accent-soft:#23233d;--accent-line:#34345a;
+  --green:#4cc38a;--green-soft:#14261d;--green-line:#1f3d2d;
+  --red:#ff6369;--red-soft:#2e1517;--red-line:#4a2226;--code:#1b1b20;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--deck);color:var(--text);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased;display:flex;flex-direction:column}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit}
+code,.mono{font-family:var(--mono);font-size:12px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.top{height:52px;display:flex;align-items:center;gap:18px;padding:0 20px;border-bottom:1px solid var(--line);background:var(--bg);flex:none}
+.brand{display:flex;align-items:center;gap:8px;font-weight:650}
+.logo{width:20px;height:20px;border-radius:6px;background:var(--text);position:relative}
+.logo:after{content:"";position:absolute;left:5px;top:5px;width:10px;height:10px;border-radius:50%;border:2px solid var(--bg);border-right-color:transparent;transform:rotate(-45deg)}
+.repo{color:var(--text-2);font-size:13px}
+.nav{display:flex;gap:2px}
+.nav a{font-size:13px;color:var(--text-2);padding:6px 10px;border-radius:6px;display:flex;gap:6px;align-items:center}
+.nav a.on{color:var(--text);background:var(--bg-3);font-weight:550}
+.count{font-size:11px;font-weight:650;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--accent);color:#fff;display:inline-flex;align-items:center;justify-content:center}
+.count.red{background:var(--red)}
+.spacer{flex:1}
+.find{width:240px;height:30px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--bg);font-size:13px}
+main{flex:1;min-height:0;display:flex}
+.state{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:550;padding:2px 8px 2px 7px;border-radius:999px;white-space:nowrap;line-height:18px}
+.state:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.st-needs{color:var(--accent);background:var(--accent-soft)}
+.st-progress{color:var(--text-2);background:var(--bg-3)}
+.st-done{color:var(--green);background:var(--green-soft)}
+.st-broken{color:var(--red);background:var(--red-soft)}
+.btn{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);font-weight:550;font-size:13px;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--text-3)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--text-2)}
+.btn.sm{height:26px;padding:0 9px;font-size:12px}
+.kbd{font-size:11px;border:1px solid currentColor;border-radius:4px;padding:0 4px;opacity:.6}
+.muted{color:var(--text-3)}
+.sec{font-size:11px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--text-3);margin:0 0 10px}
+.scroll{overflow:auto;flex:1;min-width:0}
+/* inbox */
+.ib{display:grid;grid-template-columns:400px 1fr;flex:1;min-height:0}
+.ib-list{border-right:1px solid var(--line);background:var(--bg);overflow:auto}
+.ib-head{padding:18px 18px 8px;display:flex;align-items:baseline;gap:10px}
+.ib-head h1{font-size:17px;margin:0}
+.ib-group{font-size:11px;font-weight:650;color:var(--text-3);letter-spacing:.05em;text-transform:uppercase;padding:14px 18px 6px}
+.ib-item{display:grid;grid-template-columns:22px 1fr;gap:10px;padding:11px 18px;border-left:2px solid transparent;cursor:pointer;width:100%;text-align:left;background:none;border-top:0;border-right:0;border-bottom:0}
+.ib-item:hover{background:var(--bg-2)}
+.ib-item.sel{background:var(--accent-soft);border-left-color:var(--accent)}
+.ic{width:22px;height:22px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700}
+.ic.broken{color:var(--red);background:var(--red-soft)}
+.ic.needs{color:var(--accent);background:var(--accent-soft)}
+.ib-t{font-size:13.5px;font-weight:550;line-height:1.35}
+.ib-s{font-size:12px;color:var(--text-3);margin-top:3px}
+.ib-done{margin:18px;padding:12px 14px;border-radius:10px;background:var(--bg-2);border:1px solid var(--line-2);font-size:12.5px;color:var(--text-3)}
+.ib-detail{padding:28px 36px 40px;overflow:auto;background:var(--bg)}
+.empty{padding:80px 40px;text-align:center;color:var(--text-3)}
+.empty h2{color:var(--text);font-size:20px;margin:0 0 6px}
+/* requirement page */
+.rq{display:grid;grid-template-columns:minmax(0,1fr) 320px;flex:1;min-height:0}
+.rq-main{padding:28px 36px 60px;overflow:auto;background:var(--bg)}
+.rq-side{padding:28px 24px;background:var(--bg-2);border-left:1px solid var(--line);overflow:auto}
+.crumbs{font-size:12.5px;color:var(--text-3);display:flex;gap:8px;align-items:center}
+.crumbs a{color:var(--text-2)}
+.title{display:flex;align-items:center;gap:12px;margin:10px 0 6px;flex-wrap:wrap}
+.title h1{font-size:24px;letter-spacing:-.02em;margin:0;text-wrap:balance}
+.outcome{font-size:15.5px;color:var(--text-2);line-height:1.6;margin:14px 0;max-width:680px}
+.meta{display:flex;flex-wrap:wrap;gap:16px;font-size:12.5px;color:var(--text-3)}
+.banner{display:flex;align-items:center;gap:12px;padding:11px 14px;border-radius:10px;border:1px solid var(--accent-line);background:var(--accent-soft);margin:20px 0;font-size:13.5px;flex-wrap:wrap}
+.banner.red{border-color:var(--red-line);background:var(--red-soft)}
+.banner .acts{margin-left:auto;display:flex;gap:8px}
+.crit{display:grid;grid-template-columns:26px minmax(0,1fr) minmax(0,300px);gap:14px;padding:16px 0;border-top:1px solid var(--line-2)}
+.crit:last-child{border-bottom:1px solid var(--line-2)}
+.cs{width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700}
+.cs.done{color:var(--green);background:var(--green-soft)}
+.cs.broken{color:var(--red);background:var(--red-soft)}
+.cs.progress,.cs.needs{color:var(--text-3);border:1.5px dashed var(--line)}
+.ctext{font-size:14px;line-height:1.5}
+.cid{font:650 11.5px var(--mono);color:var(--text-3);margin-right:6px}
+.cwhy{font-size:12px;color:var(--text-3);margin-top:4px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:2px 8px;border-radius:6px;font-size:12px;border:1px solid var(--line);color:var(--text-2);max-width:100%}
+.chip code{font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip.ok{color:var(--green);border-color:var(--green-line);background:var(--green-soft)}
+.chip.bad{color:var(--red);border-color:var(--red-line);background:var(--red-soft)}
+.chip.model{border-style:dashed}
+.chip .tag{font-size:10px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--text-3)}
+.proof{display:flex;flex-direction:column;gap:8px;min-width:0}
+.shot{border-radius:8px;overflow:hidden;border:1px solid var(--line);display:block;position:relative;background:#000;cursor:zoom-in}
+.shot img{display:block;width:100%}
+.shot span{position:absolute;left:6px;bottom:6px;font-size:10.5px;color:#fff;background:rgba(0,0,0,.6);padding:1px 6px;border-radius:4px}
+.resp{border:1px solid var(--line);border-radius:8px;background:var(--code);overflow:hidden;font:11.5px/1.5 var(--mono)}
+.resp-h{display:flex;gap:8px;align-items:center;padding:5px 10px;border-bottom:1px solid var(--line);font-size:11px;color:var(--text-3);font-family:var(--sans)}
+.http{font:650 11px var(--mono);padding:1px 6px;border-radius:4px;color:var(--green);background:var(--green-soft)}
+.http.bad{color:var(--red);background:var(--red-soft)}
+.resp pre{margin:0;padding:8px 10px;white-space:pre-wrap;word-break:break-word;max-height:140px;overflow:auto}
+.side-card{margin-bottom:26px}
+.node{display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:12px;margin-bottom:6px}
+.node img{width:56px;border-radius:4px}
+.kv{display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-2);padding:4px 0;gap:10px}
+.kv b{color:var(--text);font-weight:550}
+.edit{width:100%;border:1px solid var(--accent);border-radius:8px;padding:8px 10px;font:inherit;font-size:14px;background:var(--bg);color:var(--text);resize:vertical}
+.row-acts{display:flex;gap:6px;margin-top:8px}
+/* requirements list */
+.list{max-width:1100px;margin:0 auto;padding:28px 32px 60px;width:100%}
+.list h1{font-size:22px;margin:0 0 4px}
+.tabs{display:flex;gap:6px;margin:18px 0 12px;flex-wrap:wrap}
+.tabs button{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:4px 12px;font-size:12.5px;cursor:pointer;color:var(--text-2)}
+.tabs button.on{border-color:var(--text);color:var(--text);font-weight:550}
+.rrow{display:grid;grid-template-columns:64px minmax(0,1fr) 160px 110px;gap:14px;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);margin-bottom:8px;cursor:pointer}
+.rrow:hover{border-color:var(--text-3)}
+.rrow .why{font-size:12px;color:var(--text-3)}
+.bar{height:6px;border-radius:3px;background:var(--bg-3);overflow:hidden;display:flex}
+.bar i{display:block;height:100%;background:var(--green)}
+.bar i.bad{background:var(--red)}
+/* questions */
+.q{border:1px solid var(--accent-line);border-radius:12px;overflow:hidden;margin-top:16px}
+.q pre{margin:0;padding:10px 14px;font:12px/1.55 var(--mono);background:var(--code);overflow:auto;border-bottom:1px solid var(--line)}
+.opts{display:flex;flex-direction:column;gap:8px;padding:14px}
+.opt{text-align:left;border:1px solid var(--line);background:var(--bg);border-radius:9px;padding:10px 12px;font-size:14px;cursor:pointer;display:flex;justify-content:space-between;gap:10px}
+.opt:hover{border-color:var(--accent);background:var(--accent-soft)}
+.opt .kbd{align-self:flex-start;flex:none}
+.opt small{display:block;color:var(--text-3);font-size:12px;margin-top:2px}
+.note{margin:0 14px 14px;width:calc(100% - 28px);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;font-size:13px;background:var(--bg);color:var(--text)}
+.lightbox{position:fixed;inset:0;background:rgba(0,0,0,.8);display:none;align-items:center;justify-content:center;z-index:9;cursor:zoom-out;padding:24px}
+.lightbox.on{display:flex}
+.lightbox img{max-width:100%;max-height:100%;border-radius:8px}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:13px;display:none;z-index:10}
+@media (max-width:900px){
+  .ib{grid-template-columns:1fr}.ib-detail{display:none}.ib.open .ib-list{display:none}.ib.open .ib-detail{display:block}
+  .rq{grid-template-columns:1fr}.rq-side{border-left:0;border-top:1px solid var(--line)}
+  .crit{grid-template-columns:26px minmax(0,1fr)}.crit .proof{grid-column:2}
+  .find{display:none}.rrow{grid-template-columns:56px minmax(0,1fr) 90px}.rrow .bar{display:none}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#inbox"><span class="logo"></span>codeistory</a>
+  <span class="repo" id="repo"></span>
+  <nav class="nav">
+    <a id="nav-inbox" href="#inbox">Inbox <span class="count" id="ncount"></span></a>
+    <a id="nav-reqs" href="#reqs">Requirements</a>
+    <a href="/map">Code map</a>
+  </nav>
+  <span class="spacer"></span>
+  <input class="find" id="find" type="search" placeholder="Find a requirement" aria-label="Find a requirement" autocomplete="off">
+</header>
+<main id="main"><div class="empty" style="flex:1">Reading the requirements…</div></main>
+<div class="lightbox" id="lightbox"><img alt="" id="lbimg"></div>
+<div class="toast" id="toast"></div>
+<script>
+(function () {
+  var D = null, sel = 0, filter = "all", findText = "", editing = null;
+  var WORDS = { needs: "Needs you", progress: "In progress", done: "Done", broken: "Broken" };
+  var MARK = { done: "✓", broken: "✗", progress: "", needs: "" };
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
+  function state(s, why) { var e = el("span", "state st-" + s, WORDS[s]); if (why) e.title = why; return e; }
+  function toast(t) { var x = $("toast"); x.textContent = t; x.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(function () { x.style.display = "none"; }, 2600); }
+  function api(path, body) {
+    return fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-cis": "1" }, body: JSON.stringify(body) }).then(function (r) {
+      return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; });
+    });
+  }
+  function load(then) {
+    return fetch("/api/app").then(function (r) { return r.json(); }).then(function (d) { D = d; $("repo").textContent = d.repo; var n = d.inbox.length; $("ncount").textContent = n ? String(n) : ""; $("ncount").className = "count" + (d.inbox.some(function (i) { return i.group === "broken"; }) ? " red" : ""); if (then) then(); });
+  }
+  function act(p, done) { p.then(function () { toast(done); load(route); }, function (e) { toast("Not saved: " + e.message); }); }
+  function reqById(id) { return D.reqs.filter(function (r) { return r.id === id; })[0]; }
+  function zoom(src) { $("lbimg").src = src; $("lightbox").classList.add("on"); }
+  $("lightbox").onclick = function () { this.classList.remove("on"); };
+
+  // ---------------------------------------------------------------- proof
+  function proofOf(c) {
+    var box = el("div", "proof");
+    c.proof.forEach(function (p) {
+      if (p.kind === "screen") {
+        var a = el("a", "shot"); var img = el("img"); img.src = "/shots/" + encodeURIComponent(p.image); img.alt = p.title || p.url; img.loading = "lazy";
+        add(a, img, el("span", null, p.url.replace(/^https?:\/\/[^/]+/, "") || "/")); a.onclick = function () { zoom(img.src); }; box.appendChild(a);
+      } else if (p.kind === "response") {
+        var r = el("div", "resp"), h = el("div", "resp-h");
+        add(h, el("span", "http" + (p.ok ? "" : " bad"), p.status == null ? "—" : String(p.status)), el("span", "mono", p.url.replace(/^https?:\/\/[^/]+/, "")));
+        r.appendChild(h); if (p.body) r.appendChild(el("pre", null, p.body.slice(0, 600))); box.appendChild(r);
+      }
+    });
+    return box.childNodes.length ? box : null;
+  }
+  function chipsOf(c) {
+    var w = el("div", "chips");
+    c.proof.forEach(function (p) {
+      if (p.kind === "test") { var t = el("span", "chip " + (p.ok === true ? "ok" : p.ok === false ? "bad" : "")); add(t, el("span", null, p.ok === true ? "✓" : p.ok === false ? "✗" : "·"), el("code", null, p.name)); if (p.note && p.ok == null) t.title = p.note; w.appendChild(t); }
+      else if (p.kind === "model") { var m = el("span", "chip model"); add(m, el("span", "tag", "Model's reading"), el("span", null, p.text.length > 120 ? p.text.slice(0, 118) + "…" : p.text)); m.title = p.text + (p.at ? " (" + p.at + ")" : ""); w.appendChild(m); }
+      else if (p.kind === "metric" || p.kind === "alert") w.appendChild(el("span", "chip " + (p.ok === true ? "ok" : p.ok === false ? "bad" : ""), p.text));
+    });
+    return w.childNodes.length ? w : null;
+  }
+
+  // ---------------------------------------------------------------- inbox
+  function inbox() {
+    var m = $("main"); m.innerHTML = "";
+    var wrap = el("div", "ib"), list = el("div", "ib-list"), det = el("div", "ib-detail");
+    add(wrap, list, det); m.appendChild(wrap);
+    var head = el("div", "ib-head"); add(head, el("h1", null, "Inbox"), el("span", "muted", D.inbox.length ? D.inbox.length + " to decide" : "")); list.appendChild(head);
+    var groups = [["broken", "Broken"], ["needs", "Needs you"]];
+    var flat = [];
+    groups.forEach(function (g) {
+      var items = D.inbox.filter(function (i) { return i.group === g[0]; });
+      if (!items.length) return;
+      list.appendChild(el("div", "ib-group", g[1]));
+      items.forEach(function (it) {
+        var idx = flat.length; flat.push(it);
+        var b = el("button", "ib-item" + (idx === sel ? " sel" : ""));
+        var ic = el("span", "ic " + it.group, it.kind === "question" ? "?" : it.kind === "alarm" ? "!" : it.group === "broken" ? "✗" : "✓");
+        var tx = el("div"); add(tx, el("div", "ib-t", it.title), el("div", "ib-s", it.sub));
+        add(b, ic, tx);
+        b.onclick = function () { sel = idx; wrap.classList.add("open"); inbox(); };
+        list.appendChild(b);
+      });
+    });
+    var c = D.counts;
+    list.appendChild(el("div", "ib-done", c.done + " Done · " + c.progress + " in progress · " + D.flows.covered + " of " + D.flows.total + " flows covered by a requirement"));
+    if (!flat.length) { det.appendChild(add(el("div", "empty"), el("h2", null, "Nothing needs you."), el("div", null, "New items appear when something breaks or only you can decide."))); return; }
+    if (sel >= flat.length) sel = 0;
+    detail(det, flat[sel], flat);
+  }
+  function detail(det, it, flat) {
+    var r = it.req ? reqById(it.req) : null;
+    var cr = el("div", "crumbs"); cr.appendChild(state(it.group === "broken" ? "broken" : "needs"));
+    if (r) { var a = el("a", null, r.id + " " + r.title); a.href = "#r/" + r.id; cr.appendChild(a); if (it.criterion) cr.appendChild(el("span", null, "› " + it.criterion)); }
+    det.appendChild(cr);
+    det.appendChild(add(el("h2", null, it.title)));
+    det.lastChild.style.cssText = "font-size:21px;line-height:1.3;margin:10px 0 6px;letter-spacing:-.015em";
+    det.appendChild(el("div", "muted", it.sub));
+    if (it.kind === "question") return question(det, it);
+    if (r && it.criterion) {
+      var c = r.criteria.filter(function (x) { return x.id === it.criterion; })[0];
+      if (c) det.appendChild(critRow(r, c, false));
+      var acts = el("div", "row-acts"); acts.style.marginTop = "18px";
+      var open = el("a", "btn primary", "Open " + r.id); open.href = "#r/" + r.id;
+      var ch = el("button", "btn", "Change the criterion instead"); ch.onclick = function () { editing = r.id + "/" + it.criterion; location.hash = "#r/" + r.id; };
+      add(acts, open, ch); det.appendChild(acts);
+      return;
+    }
+    if (r) {
+      if (r.outcome) det.appendChild(add(el("p", "outcome", r.outcome)));
+      r.criteria.forEach(function (c) { det.appendChild(critRow(r, c, false)); });
+      var bar = el("div", "row-acts"); bar.style.marginTop = "18px";
+      if (it.kind === "draft") {
+        var yes = el("button", "btn primary"); add(yes, el("span", null, "Confirm"), el("span", "kbd", "Y"));
+        yes.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "confirmed" }), r.id + " confirmed"); };
+        var no = el("button", "btn", "Not intended"); no.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "rejected" }), r.id + " marked not intended"); };
+        var ed = el("a", "btn ghost", "Change it"); ed.href = "#r/" + r.id;
+        add(bar, yes, no, ed);
+      } else { var o = el("a", "btn primary", "Open " + r.id); o.href = "#r/" + r.id; bar.appendChild(o); }
+      det.appendChild(bar);
+    }
+  }
+  function question(det, it) {
+    var q = it.ask; if (!q) return;
+    (function () {
+      var box = el("div", "q");
+      if (q.code) box.appendChild(el("pre", null, q.code));
+      var opts = el("div", "opts"), note = el("input", "note"); note.placeholder = "Anything to add? It goes into the criterion (optional)"; note.id = "qnote";
+      q.choices.forEach(function (c, i) {
+        var b = el("button", "opt"), l = el("span"); l.appendChild(document.createTextNode(c.label));
+        if (c.criterion) l.appendChild(el("small", null, (c.effect === "fix" ? "Becomes a fix: " : "Becomes a criterion: ") + c.criterion));
+        add(b, l, el("span", "kbd", String(i + 1)));
+        b.onclick = function () { act(api("/api/questions/" + it.question, { choice: c.id, note: note.value || undefined }), c.effect === "later" ? "Asked again later" : "Answered: " + c.label); };
+        opts.appendChild(b);
+      });
+      add(box, opts, note); det.appendChild(box);
+      det.appendChild(el("div", "muted", q.at.join(", "))).style.cssText = "font-size:12px;margin-top:10px";
+    })();
+  }
+
+  // ---------------------------------------------------------------- one requirement
+  function critRow(r, c, editable) {
+    var row = el("div", "crit");
+    row.appendChild(el("div", "cs " + c.state, MARK[c.state]));
+    var mid = el("div");
+    var key = r.id + "/" + c.id;
+    if (editable && editing === key) {
+      var ta = el("textarea", "edit"); ta.value = c.text; ta.rows = 2; ta.id = "edit-" + c.id;
+      var acts = el("div", "row-acts"), save = el("button", "btn primary sm", "Save"), cancel = el("button", "btn ghost sm", "Cancel"), del = el("button", "btn ghost sm", "Remove");
+      save.onclick = function () { editing = null; act(api("/api/reqs/" + r.id + "/criterion", { id: c.id, text: ta.value }), c.id + " changed: the code must follow"); };
+      cancel.onclick = function () { editing = null; route(); };
+      del.onclick = function () { editing = null; act(api("/api/reqs/" + r.id + "/criterion", { id: c.id, remove: true }), c.id + " removed"); };
+      add(acts, save, cancel, del); add(mid, ta, acts);
+      setTimeout(function () { ta.focus(); }, 0);
+    } else {
+      var t = el("div", "ctext"); add(t, el("span", "cid", c.id), document.createTextNode(c.text));
+      if (editable) { t.style.cursor = "text"; t.title = "Click to change"; t.onclick = function () { editing = key; route(); }; }
+      add(mid, t, el("div", "cwhy", c.why), chipsOf(c));
+    }
+    add(row, mid, proofOf(c) || el("div"));
+    return row;
+  }
+  function page(id) {
+    var r = reqById(id), m = $("main"); m.innerHTML = "";
+    if (!r) { m.appendChild(add(el("div", "empty"), el("h2", null, "No requirement " + id))); return; }
+    var wrap = el("div", "rq"), main = el("div", "rq-main"), side = el("div", "rq-side");
+    add(wrap, main, side); m.appendChild(wrap);
+    var cr = el("div", "crumbs"), back = el("a", null, "Requirements"); back.href = "#reqs"; add(cr, back, el("span", null, "› " + r.id)); main.appendChild(cr);
+    var t = el("div", "title"); add(t, el("h1", null, r.title), state(r.state, r.why)); main.appendChild(t);
+    if (r.outcome) main.appendChild(el("p", "outcome", r.outcome));
+    var meta = el("div", "meta"); meta.appendChild(el("span", null, r.why));
+    if (r.ticket) { var tk = el("a", null, r.ticket.source); if (r.ticket.url) { tk.href = r.ticket.url; tk.target = "_blank"; tk.rel = "noopener"; } meta.appendChild(tk); }
+    meta.appendChild(el("code", null, r.file));
+    main.appendChild(meta);
+    if (r.state === "needs" && r.of) {
+      var b = el("div", "banner"); b.appendChild(el("span", null, r.why));
+      var acts = el("span", "acts"), yes = el("button", "btn primary sm", "Confirm"), no = el("button", "btn sm", "Not intended");
+      yes.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "confirmed" }), r.id + " confirmed"); };
+      no.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "rejected" }), r.id + " marked not intended"); };
+      add(acts, yes, no); b.appendChild(acts); main.appendChild(b);
+    }
+    if (r.rechecking) { var rb = el("div", "banner"); rb.appendChild(el("span", null, "Its code changed since it was agreed. Run the tests (cis reqs verify --junit …) to re-prove the criteria; only a criterion that then fails is Broken.")); main.appendChild(rb); }
+    var head = el("div", "sec", "Acceptance criteria · " + r.proved + " of " + r.of + " proved"); head.style.marginTop = "26px"; main.appendChild(head);
+    r.criteria.forEach(function (c) { main.appendChild(critRow(r, c, true)); });
+    var addBtn = el("button", "btn ghost sm", "+ Add a criterion"); addBtn.style.marginTop = "12px";
+    addBtn.onclick = function () {
+      var ta = el("textarea", "edit"); ta.rows = 2; ta.placeholder = "One thing it must do, that someone could check";
+      var s = el("button", "btn primary sm", "Add"); s.onclick = function () { if (ta.value.trim()) act(api("/api/reqs/" + r.id + "/criterion", { text: ta.value }), "Criterion added"); };
+      addBtn.replaceWith(add(el("div"), ta, add(el("div", "row-acts"), s))); ta.focus();
+    };
+    main.appendChild(addBtn);
+    // where it lives, and how it's doing in production
+    var w = el("div", "side-card"); w.appendChild(el("div", "sec", "Where it lives"));
+    if (!r.flows.length) w.appendChild(el("div", "muted", r.flowsMissing.length ? "Not built yet: " + r.flowsMissing.join(", ") : "No flow linked yet"));
+    r.flows.forEach(function (f) {
+      var n = el("div", "node");
+      if (f.screen) { var img = el("img"); img.src = "/shots/" + encodeURIComponent(f.screen); img.alt = ""; img.onclick = function () { zoom(img.src); }; n.appendChild(img); }
+      var tx = el("div"); add(tx, el("div", null, f.name), el("code", "muted", f.path + ":" + f.line)); n.appendChild(tx); w.appendChild(n);
+    });
+    side.appendChild(w);
+    var pr = el("div", "side-card"); pr.appendChild(el("div", "sec", "In production"));
+    if (!r.alarms.length) pr.appendChild(el("div", "muted", "No alarm watches what its flows emit."));
+    r.alarms.forEach(function (a) { var k = el("div", "kv"); add(k, el("span", null, a.name + " (" + a.tool + ")"), el("b", null, a.state ? a.state.toUpperCase() : "—")); if (a.state === "firing") k.lastChild.style.color = "var(--red)"; pr.appendChild(k); });
+    side.appendChild(pr);
+    if (r.ticket) {
+      var tc = el("div", "side-card"); tc.appendChild(el("div", "sec", "Ticket"));
+      add(tc, add(el("div", "kv"), el("span", null, r.ticket.source), el("b", null, r.ticket.status || "")));
+      if (r.ticket.epic) tc.appendChild(el("div", "muted", r.ticket.epic));
+      tc.appendChild(el("div", "muted", "Criteria changed here are written back to it on the next sync.")).style.fontSize = "12px";
+      side.appendChild(tc);
+    }
+  }
+
+  // ---------------------------------------------------------------- all requirements
+  function reqs() {
+    var m = $("main"); m.innerHTML = "";
+    var sc = el("div", "scroll"), w = el("div", "list"); sc.appendChild(w); m.appendChild(sc);
+    add(w, el("h1", null, "Requirements"), el("div", "muted", D.reqs.length + " requirements · " + D.flows.covered + " of " + D.flows.total + " flows covered"));
+    var tabs = el("div", "tabs");
+    [["all", "All"], ["broken", "Broken"], ["needs", "Needs you"], ["progress", "In progress"], ["done", "Done"]].forEach(function (t) {
+      var n = t[0] === "all" ? D.reqs.length : D.counts[t[0]];
+      var b = el("button", filter === t[0] ? "on" : "", t[1] + " · " + n); b.onclick = function () { filter = t[0]; reqs(); }; tabs.appendChild(b);
+    });
+    w.appendChild(tabs);
+    var order = { broken: 0, needs: 1, progress: 2, done: 3 };
+    D.reqs.filter(function (r) { return (filter === "all" || r.state === filter) && (!findText || (r.id + " " + r.title + " " + r.outcome).toLowerCase().indexOf(findText) >= 0); })
+      .sort(function (a, b) { return order[a.state] - order[b.state] || a.id.localeCompare(b.id, undefined, { numeric: true }); })
+      .forEach(function (r) {
+        var row = el("a", "rrow"); row.href = "#r/" + r.id;
+        var mid = el("div"); add(mid, el("div", null, r.title), el("div", "why", r.why));
+        var bar = el("div", "bar"), g = el("i"), bad = el("i", "bad");
+        g.style.width = (r.of ? 100 * r.proved / r.of : 0) + "%"; bad.style.width = (r.of ? 100 * r.criteria.filter(function (c) { return c.state === "broken"; }).length / r.of : 0) + "%";
+        add(bar, g, bad);
+        add(row, el("code", "muted", r.id), mid, bar, state(r.state, r.why));
+        w.appendChild(row);
+      });
+  }
+
+  // ---------------------------------------------------------------- routing and keys
+  function route() {
+    var h = location.hash.replace(/^#/, "");
+    $("nav-inbox").className = h === "" || h === "inbox" ? "on" : "";
+    $("nav-reqs").className = h === "reqs" || h.indexOf("r/") === 0 ? "on" : "";
+    if (h.indexOf("r/") === 0) page(decodeURIComponent(h.slice(2)));
+    else if (h === "reqs") reqs();
+    else inbox();
+  }
+  window.addEventListener("hashchange", function () { editing = editing && location.hash.indexOf(editing.split("/")[0]) > 0 ? editing : null; route(); });
+  $("find").oninput = function () { findText = this.value.toLowerCase(); if (location.hash !== "#reqs") location.hash = "#reqs"; else reqs(); };
+  document.addEventListener("keydown", function (e) {
+    var t = e.target && e.target.tagName;
+    if (t === "INPUT" || t === "TEXTAREA") { if (e.key === "Escape") e.target.blur(); return; }
+    if (e.key === "Escape") $("lightbox").classList.remove("on");
+    if (e.key === "/") { e.preventDefault(); $("find").focus(); }
+    var h = location.hash.replace(/^#/, "");
+    if (h !== "" && h !== "inbox") return;
+    if (e.key === "j" || e.key === "ArrowDown") { sel = Math.min(sel + 1, D.inbox.length - 1); inbox(); }
+    if (e.key === "k" || e.key === "ArrowUp") { sel = Math.max(sel - 1, 0); inbox(); }
+    var n = Number(e.key);
+    if (n >= 1 && n <= 9) { var b = document.querySelectorAll(".opt")[n - 1]; if (b) b.click(); }
+    if (e.key === "y") { var y = document.querySelector(".ib-detail .btn.primary"); if (y && y.tagName === "BUTTON") y.click(); }
+  });
+  load(route);
+})();
+</script>
+</body>
+</html>
+`;

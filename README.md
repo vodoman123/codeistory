@@ -98,7 +98,7 @@ cis shots                                 # screenshots of pages and responses o
 cis launch                                # a launch readiness review per deployable app, drafted from the code
 cis reqs                                  # requirements: flows covered, criteria verified, drift
 cis reqs import                           # two-way sync with the trackers you use (found, no config)
-cis serve                                 # the page with editing: confirm, change or reject requirements on their flows
+cis serve                                 # the app: an inbox of what needs you, and a page per requirement with its proof
 cis tui                                   # the same, by keyboard in the terminal
 cis hunt                                  # where bugs are most likely, with the facts behind each target
 cis docs                                  # docs that may be stale: older than the code they describe
@@ -140,10 +140,19 @@ The loop:
    flows by outcome and writes criteria a PM can agree or disagree with. Every criterion cites the lines that
    carry it out, and codeistory refuses citations outside the flows. Drafts are `inferred` until a person
    decides.
-2. **Confirm, change or reject, on the flow** (`cis serve`): the page shows each requirement beside the
-   flowchart and screenshot of the flows it governs. **Confirm** ("that's what it should do") records the code
-   it was agreed against. **Change** edits it, and it becomes `changed`: the code must follow. **Not intended**
-   marks behaviour as a bug. **Add a requirement** writes a `proposed` one. Every edit is written to the file.
+2. **Decide in the inbox** (`cis serve`): the app opens on an inbox of only what needs a person, broken things
+   first: a criterion that fails, an alarm firing, a draft to confirm, a question only you can answer, a
+   tracker conflict. Each requirement has one page with its proof beside every criterion (the test that passed,
+   the screen or response captured from the running app; a model's reading is shown, labelled, and never counts
+   alone), where it lives in the code, its alarms and its ticket. Every requirement and criterion is in one of
+   four states: **Needs you**, **In progress**, **Done**, **Broken**. **Confirm** ("that's what it should do")
+   records the code it was agreed against; clicking a criterion changes it, and the requirement becomes
+   `changed`: the code must follow. **Not intended** marks behaviour as a bug. Every edit is written to the file.
+   The code map (charts, files) is at `/map`.
+
+   Code changing under a requirement doesn't break it: its evidence goes stale, so it reads "re-checking" until
+   the tests run again, and only a criterion that then fails is **Broken**. A refactor that keeps every criterion
+   green is silent, on the page and on the PR card.
 3. **Build** (`/codeistory:build R-003`): the agent reads the requirement and the flows it touches, changes the
    code, writes a test per criterion named by its ID (`test_r003_a5_blank_title_refused`, `it("R-003/A5 …")`),
    runs them, captures screens, and loops until every criterion is verified. People confirm it as built.

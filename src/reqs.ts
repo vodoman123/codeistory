@@ -811,7 +811,10 @@ export function renderImpact(m: ReqImpact): string[] {
   for (const t of m.touched) {
     const state = `${t.verified}/${t.criteria} verified${t.failing ? `, ${t.failing} failing` : ""}`;
     if (t.reqChanged) out.push(`  ${t.failing ? "✗" : t.verified === t.criteria ? "✓" : "·"}  ${t.id} ${t.title}: requirement changed in this change (${state})`);
-    else out.push(`  !  ${t.id} ${t.title}: its code changed, the requirement didn't; check it still holds (${state})`);
+    // outcome-based (#66): a code change only matters if an agreed criterion stops holding
+    else if (t.failing) out.push(`  ✗  ${t.id} ${t.title}: ${t.failing} criteri${t.failing === 1 ? "on fails" : "a fail"} after this change (${state})`);
+    else if (t.criteria && t.verified === t.criteria) out.push(`  ✓  ${t.id} ${t.title}: its code changed; every criterion still holds`);
+    else out.push(`  ·  ${t.id} ${t.title}: its code changed; ${t.criteria - t.verified} criteri${t.criteria - t.verified === 1 ? "on" : "a"} to re-prove (run the tests with a JUnit report)`);
   }
   for (const f of m.unspecified) out.push(`  ?  ${f}: changed, and no requirement says what it should do`);
   return out;
