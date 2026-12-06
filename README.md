@@ -150,6 +150,13 @@ The loop:
    `changed`: the code must follow. **Not intended** marks behaviour as a bug. Every edit is written to the file.
    The code map (charts, files) is at `/map`.
 
+   **Accept a build.** When a requirement someone changed is built and every criterion is proved, it waits in the
+   inbox. Its review shows only what changed: each criterion's words as a diff against the default branch, the
+   outcome before and after (captures are kept by the commit they were taken on), and a warning when a reworded
+   criterion is proved only by tests that didn't change. Unchanged criteria fold to one line. **Accept**
+   confirms it against the code as it is; **Send back** takes one sentence, which the agent reads as its next
+   instruction (`/codeistory:build`), and the requirement reads "sent back" until the code changes.
+
    Code changing under a requirement doesn't break it: its evidence goes stale, so it reads "re-checking" until
    the tests run again, and only a criterion that then fails is **Broken**. A refactor that keeps every criterion
    green is silent, on the page and on the PR card.

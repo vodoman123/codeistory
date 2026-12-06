@@ -23,7 +23,8 @@
  * Only local hosts are contacted unless --allow-remote: this sends requests with your credentials.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -59,6 +60,7 @@ export interface Shot {
   contentType?: string;
   body?: string; // the response, redacted and trimmed
   note?: string; // why it wasn't taken, or what's odd
+  commit?: string; // the commit the app was running from (#69); "-dirty" when the working tree had changes
   signedIn?: boolean; // taken with a session (the screen sends visitors to sign in)
 }
 
@@ -429,12 +431,66 @@ function writeSpec(out: string, screens: { name: string; url: string; image: str
   return p;
 }
 
+/** The commit the working tree is on, "-dirty" when it has changes (codeistory's own files aside). */
+export function commitOf(repo: string): string | null {
+  try {
+    const sha = execFileSync("git", ["-C", repo, "rev-parse", "--short=12", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const dirty = execFileSync("git", ["-C", repo, "status", "--porcelain", "--", ".", ":(exclude).codeistory", ":(exclude)reqs"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return sha + (dirty ? "-dirty" : "");
+  } catch {
+    return null;
+  }
+}
+
 export function saveShots(repo: string, shots: Shot[]) {
   const dir = join(repo, SHOTS_DIR);
   mkdirSync(dir, { recursive: true });
+  const commit = commitOf(repo);
+  for (const s of shots) if (commit && !s.commit) s.commit = commit;
+  const all = loadShots(repo);
+  const replaced = all.filter((s) => shots.some((n) => n.app === s.app && n.label === s.label && n.path === s.path));
+  // what they replace is kept by the commit it was taken on: the "before" of a later change (#69)
+  for (const old of replaced) {
+    if (!old.commit || old.commit === commit) continue;
+    const h = join(dir, "history", old.commit);
+    mkdirSync(h, { recursive: true });
+    if (old.image && existsSync(join(dir, old.image))) copyFileSync(join(dir, old.image), join(h, old.image));
+    const mf = join(h, "manifest.json");
+    const kept: Shot[] = existsSync(mf) ? JSON.parse(readFileSync(mf, "utf8")) : [];
+    writeFileSync(mf, JSON.stringify([...kept.filter((k) => !(k.app === old.app && k.label === old.label && k.path === old.path)), old], null, 1));
+  }
   // keep shots of other apps or kinds from earlier runs; replace the ones taken now
-  const prev = loadShots(repo).filter((s) => !shots.some((n) => n.app === s.app && n.label === s.label && n.path === s.path));
+  const prev = all.filter((s) => !replaced.includes(s));
   writeFileSync(join(dir, "manifest.json"), JSON.stringify([...prev, ...shots], null, 1));
+}
+
+/** Captures as they were at a commit this one descends from: the newest kept from base or before it. */
+export function shotsBefore(repo: string, base: string): (Shot & { dir: string })[] {
+  const isAncestor = (c: string) => {
+    try {
+      execFileSync("git", ["-C", repo, "merge-base", "--is-ancestor", c.replace(/-dirty$/, ""), base], { stdio: "ignore" });
+      return !c.endsWith("-dirty");
+    } catch {
+      return false;
+    }
+  };
+  const out = new Map<string, Shot & { dir: string }>();
+  const key = (s: Shot) => `${s.app}\t${s.label}\t${s.path}`;
+  const consider = (s: Shot, dir: string) => {
+    if (!s.commit || !isAncestor(s.commit)) return;
+    const prev = out.get(key(s));
+    if (!prev || prev.at < s.at) out.set(key(s), { ...s, dir });
+  };
+  for (const s of loadShots(repo)) consider(s, "");
+  const hist = join(repo, SHOTS_DIR, "history");
+  if (existsSync(hist)) {
+    for (const c of readdirSync(hist)) {
+      try {
+        for (const s of JSON.parse(readFileSync(join(hist, c, "manifest.json"), "utf8")) as Shot[]) consider(s, `history/${c}/`);
+      } catch {}
+    }
+  }
+  return [...out.values()];
 }
 
 export function loadShots(repo: string): Shot[] {

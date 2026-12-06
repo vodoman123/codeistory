@@ -12,11 +12,13 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
 1. Call `index` (fast). With no id given, call `next_to_build`: in a project started with `cis new`, build the
    requirement it names (the next in journey order), and say so. Then `req` with the id. Read the outcome, every criterion and its state, and the
    `flowDetail` of each flow it governs: that's the code you'll change and what else runs through it.
-2. If the requirement is `inferred` or `rejected`, stop and ask: inferred ones need a person to confirm them
+2. If its notes end with "Sent back on <date>: …", that sentence is the person's verdict on your last build and
+   your next instruction: do that first.
+3. If the requirement is `inferred` or `rejected`, stop and ask: inferred ones need a person to confirm them
    first; rejected ones describe behaviour that should be removed - confirm that's the job.
-3. If a criterion is ambiguous, ask the user one question before writing code. Don't guess an outcome.
-4. For a flow it names that doesn't exist (`flowsMissing`), you are creating that entry point.
-5. Say your plan in a few lines: which flows and files change, and which criteria each change satisfies.
+4. If a criterion is ambiguous, ask the user one question before writing code. Don't guess an outcome.
+5. For a flow it names that doesn't exist (`flowsMissing`), you are creating that entry point.
+6. Say your plan in a few lines: which flows and files change, and which criteria each change satisfies.
 
 ## 2. Build
 

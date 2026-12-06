@@ -18,6 +18,8 @@
  * the criterion stays in progress.
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { coverage, type CriterionView, type ReqView } from "./reqs.ts";
 import { loadShots, type Shot } from "./shots.ts";
 import type { DB } from "./store.ts";
@@ -60,7 +62,7 @@ export interface AppReq {
 }
 export interface InboxItem {
   group: "broken" | "needs";
-  kind: "failing" | "alarm" | "draft" | "empty" | "question" | "conflict";
+  kind: "failing" | "alarm" | "draft" | "empty" | "question" | "conflict" | "accept";
   title: string;
   sub: string;
   req: string | null;
@@ -101,6 +103,7 @@ function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion 
   const ran = c.evidence.filter((e) => e.kind !== "model" && e.ok !== null);
   const modelOnly = c.state === "verified" && !ran.some((e) => e.ok) && c.evidence.some((e) => e.kind === "model" && e.ok);
   const stale = c.evidence.some((e) => e.kind === "test" && e.ok === null && /before the code changed/.test(e.text));
+  const reworded = c.evidence.some((e) => e.kind === "test" && e.ok === null && /before the criterion was reworded/.test(e.text));
   let state: State;
   let why: string;
   if (c.state === "failing") {
@@ -112,12 +115,12 @@ function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion 
     why = `proved by ${ran.filter((e) => e.ok).map((e) => (e.kind === "test" ? "a test" : e.kind === "capture" ? "the running app" : e.kind)).filter((x, i, a) => a.indexOf(x) === i).join(" and ") || "a check"}`;
   } else {
     state = "progress";
-    why = modelOnly ? "a model's reading says it holds; nothing codeistory ran proves it yet" : stale ? "re-checking: the code changed since the test last ran" : c.verify === "test" ? "no test proves it yet" : c.verify === "screen" || c.verify === "api" ? "nothing captured from the running app yet" : "not checked yet";
+    why = modelOnly ? "a model's reading says it holds; nothing codeistory ran proves it yet" : stale ? "re-checking: the code changed since the test last ran" : reworded ? "reworded: its test hasn't run since" : c.verify === "test" ? "no test proves it yet" : c.verify === "screen" || c.verify === "api" ? "nothing captured from the running app yet" : "not checked yet";
   }
   return { id: c.id, text: c.text, verify: c.verify, state, why, proof };
 }
 
-function reqOf(r: ReqView, shots: Shot[]): AppReq {
+function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; hash: string }> = {}): AppReq {
   const mine = shots.filter((s) => r.flowsFound.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
   const criteria = r.criteria.map((c) => criterionOf(r, c, mine));
   const proved = criteria.filter((c) => c.state === "done").length;
@@ -137,6 +140,13 @@ function reqOf(r: ReqView, shots: Shot[]): AppReq {
   } else if (!r.flowsFound.length && proved === 0) {
     state = "progress";
     why = r.flowsMissing.length ? `not built yet: ${r.flowsMissing.join(", ")}` : "not built yet";
+  } else if (r.status === "changed" && sent[r.id] && sent[r.id].hash === r.hashNow) {
+    state = "progress";
+    why = `sent back: ${sent[r.id].note}`;
+  } else if (r.status === "changed" && proved === criteria.length) {
+    // built, and every criterion proved: the person who asked for it accepts it (#69)
+    state = "needs";
+    why = "built and proved: accept the change";
   } else if (r.status === "changed") {
     state = "progress";
     why = "agreed change: the code must follow";
@@ -171,7 +181,11 @@ function reqOf(r: ReqView, shots: Shot[]): AppReq {
 export async function appData(repo: string, db: DB, opts: { app?: string } = {}): Promise<AppData> {
   const cov = coverage(repo, db, opts);
   const shots = loadShots(repo);
-  const reqs = cov.reqs.filter((r) => r.status !== "rejected").map((r) => reqOf(r, shots));
+  let sent: Record<string, { note: string; hash: string }> = {};
+  try {
+    sent = JSON.parse(readFileSync(join(repo, ".codeistory", "sent-back.json"), "utf8"));
+  } catch {}
+  const reqs = cov.reqs.filter((r) => r.status !== "rejected").map((r) => reqOf(r, shots, sent));
   const inbox: InboxItem[] = [];
   const re = (await import("./watch.ts")).lastRecheck(repo);
   // broken first: what used to hold and doesn't
@@ -186,6 +200,10 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
   }
   // then what only a person can decide
   for (const r of reqs.filter((x) => x.state === "needs")) {
+    if (r.status === "changed") {
+      inbox.push({ group: "needs", kind: "accept", title: `Accept the change to ${r.id}: ${r.title}`, sub: `built and proved · ${r.proved} of ${r.of} criteria`, req: r.id, criterion: null, question: null });
+      continue;
+    }
     inbox.push(
       r.of
         ? { group: "needs", kind: "draft", title: `Confirm ${r.id} ${r.title}`, sub: `${r.why} · ${r.of} criteria · ${r.proved} already proved`, req: r.id, criterion: null, question: null }

@@ -151,6 +151,17 @@ main{flex:1;min-height:0;display:flex}
 .lightbox.on{display:flex}
 .lightbox img{max-width:100%;max-height:100%;border-radius:8px}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:13px;display:none;z-index:10}
+/* accept a build */
+.wdiff{font-size:15.5px;line-height:1.6;margin:4px 0 12px}
+.wdiff del{color:var(--red);background:var(--red-soft);padding:0 2px;border-radius:3px}
+.wdiff ins{color:var(--green);background:var(--green-soft);text-decoration:none;padding:0 2px;border-radius:3px}
+.chg{margin-top:26px}
+.chg-h{display:flex;gap:10px;align-items:baseline;margin-bottom:4px}
+.tag2{font-size:11px;font-weight:650;color:var(--accent);background:var(--accent-soft);padding:1px 7px;border-radius:5px}
+.ba{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.ba-l{font-size:12px;color:var(--text-3);margin-bottom:6px}.ba-l b{color:var(--text)}
+.folded{margin-top:26px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;font-size:13px;color:var(--text-2);background:var(--bg)}
+@media (max-width:900px){.ba{grid-template-columns:1fr}}
 /* new project and the build track */
 .np{max-width:1180px;margin:0 auto;padding:28px 32px 120px;width:100%}
 .stepper{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text-3);margin-bottom:22px}
@@ -309,7 +320,9 @@ main{flex:1;min-height:0;display:flex}
       if (r.outcome) det.appendChild(add(el("p", "outcome", r.outcome)));
       r.criteria.forEach(function (c) { det.appendChild(critRow(r, c, false)); });
       var bar = el("div", "row-acts"); bar.style.marginTop = "18px";
-      if (it.kind === "draft") {
+      if (it.kind === "accept") {
+        var rv = el("a", "btn primary", "Review the change"); rv.href = "#accept/" + r.id; bar.appendChild(rv);
+      } else if (it.kind === "draft") {
         var yes = el("button", "btn primary"); add(yes, el("span", null, "Confirm"), el("span", "kbd", "Y"));
         yes.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "confirmed" }), r.id + " confirmed"); };
         var no = el("button", "btn", "Not intended"); no.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "rejected" }), r.id + " marked not intended"); };
@@ -371,7 +384,10 @@ main{flex:1;min-height:0;display:flex}
     if (r.ticket) { var tk = el("a", null, r.ticket.source); if (r.ticket.url) { tk.href = r.ticket.url; tk.target = "_blank"; tk.rel = "noopener"; } meta.appendChild(tk); }
     meta.appendChild(el("code", null, r.file));
     main.appendChild(meta);
-    if (r.state === "needs" && r.of) {
+    if (r.state === "needs" && r.status === "changed") {
+      var cb = el("div", "banner"); cb.appendChild(el("span", null, "A change is built and every criterion is proved."));
+      var rvb = el("a", "btn primary sm", "Review the change"); rvb.href = "#accept/" + r.id; add(cb, add(el("span", "acts"), rvb)); main.appendChild(cb);
+    } else if (r.state === "needs" && r.of) {
       var b = el("div", "banner"); b.appendChild(el("span", null, r.why));
       var acts = el("span", "acts"), yes = el("button", "btn primary sm", "Confirm"), no = el("button", "btn sm", "Not intended");
       yes.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "confirmed" }), r.id + " confirmed"); };
@@ -543,11 +559,56 @@ main{flex:1;min-height:0;display:flex}
     w.appendChild(mt);
   }
 
+
+  // ---------------------------------------------------------------- accept a build (#69)
+  function acceptPage(id) {
+    var m0 = $("main"); m0.innerHTML = "";
+    var m = el("div"); m.style.cssText = "display:flex;flex-direction:column;flex:1;min-width:0;min-height:0"; m0.appendChild(m);
+    var sc = el("div", "scroll"), w = el("div", "np"); sc.appendChild(w); m.appendChild(sc);
+    w.appendChild(el("div", "muted", "Reading the change…"));
+    fetch("/api/accept/" + encodeURIComponent(id)).then(function (r) { return r.json(); }).then(function (v) {
+      w.innerHTML = "";
+      if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
+      var r = v.req;
+      var cr = el("div", "crumbs"), back = el("a", null, r.id + " " + r.title); back.href = "#r/" + r.id; add(cr, back, el("span", null, "› Change")); w.appendChild(cr);
+      var t = el("div", "title"); add(t, el("h1", null, "Accept the change to " + r.id), state(r.state, r.why)); w.appendChild(t);
+      w.appendChild(el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" ? "On " + v.base.branch + ", compared with " + v.base.ref : "Compared with " + v.base.ref) + " · " + v.changed.filter(function (c) { return c.kind === "changed"; }).length + " changed, " + v.changed.filter(function (c) { return c.kind === "added"; }).length + " added" + (v.removed.length ? ", " + v.removed.length + " removed" : "") + " · " + r.proved + " of " + r.of + " proved by codeistory"));
+      if (v.sentBack) w.appendChild(add(el("div", "banner"), el("span", null, "Sent back: “" + v.sentBack.note + "”. Waiting for the agent to change the code.")));
+      v.changed.forEach(function (c) {
+        var b = el("div", "chg"), h = el("div", "chg-h"); add(h, el("span", "cid", c.id), el("span", "tag2", c.kind === "added" ? "Added" : "Changed"), el("span", "cwhy", c.after.why)); b.appendChild(h);
+        var p = el("p", "wdiff"); c.words.forEach(function (x) { p.appendChild(x.op === "=" ? document.createTextNode(x.t) : el(x.op === "+" ? "ins" : "del", null, x.t)); }); b.appendChild(p);
+        var after = proofOf(c.after);
+        if (c.before.length || after) {
+          var ba = el("div", "ba"), l = el("div"), rr = el("div");
+          add(l, add(el("div", "ba-l"), el("b", null, "Before"), document.createTextNode(" · " + v.base.ref)), c.before.length ? proofOf({ proof: c.before }) : el("div", "muted", "Nothing captured before this change."));
+          add(rr, add(el("div", "ba-l"), el("b", null, "After"), document.createTextNode(" · this branch")), after || el("div", "muted", "Nothing captured yet (cis shots)."));
+          add(ba, l, rr); b.appendChild(ba);
+        }
+        var ch = chipsOf(c.after); if (ch) b.appendChild(ch);
+        if (c.warn) { var wn = el("div", "banner"); wn.style.cssText = "margin:10px 0 0;font-size:13px"; wn.appendChild(el("span", null, c.warn)); b.appendChild(wn); }
+        w.appendChild(b);
+      });
+      v.removed.forEach(function (c) { var b = el("div", "chg"); add(b, add(el("div", "chg-h"), el("span", "cid", c.id), el("span", "tag2", "Removed")), add(el("p", "wdiff"), el("del", null, c.text))); w.appendChild(b); });
+      if (v.unchanged.length) {
+        var ok = v.unchanged.filter(function (c) { return c.state === "done"; }).length;
+        w.appendChild(el("div", "folded", v.unchanged.map(function (c) { return c.id; }).join(", ") + " unchanged" + (ok === v.unchanged.length ? " and still proved" : ": " + ok + " of " + v.unchanged.length + " proved")));
+      }
+      if (!v.changed.length && !v.removed.length) w.appendChild(el("p", "muted", "Its words are the same as on " + v.base.ref + ": the change is in the code only."));
+      var foot = el("div", "foot"), yes = el("button", "btn primary"), note = el("input", "note"), no = el("button", "btn", "Send back");
+      add(yes, document.createTextNode("Accept change"), el("span", "kbd", "A"));
+      note.id = "sendback"; note.placeholder = "Say what's wrong; the agent gets it as its next instruction"; note.style.cssText = "flex:1;min-width:200px;margin:0;width:auto";
+      yes.onclick = function () { act(api("/api/reqs/" + r.id + "/accept", {}), r.id + " accepted"); location.hash = "#r/" + r.id; };
+      no.onclick = function () { if (!note.value.trim()) { note.focus(); toast("Say what's wrong first"); return; } act(api("/api/reqs/" + r.id + "/sendback", { note: note.value }), "Sent back to the agent"); };
+      if (r.proved < r.of) { yes.disabled = true; yes.title = "Every criterion must be proved first"; }
+      add(foot, yes, no, note); m.appendChild(foot);
+    });
+  }
+
   // ---------------------------------------------------------------- routing and keys
   function route() {
     var h = location.hash.replace(/^#/, "");
     $("nav-inbox").className = (h === "" && !D.draft && D.reqs.length) || h === "inbox" ? "on" : "";
-    $("nav-reqs").className = h === "reqs" || h.indexOf("r/") === 0 ? "on" : "";
+    $("nav-reqs").className = h === "reqs" || h.indexOf("r/") === 0 || h.indexOf("accept/") === 0 ? "on" : "";
     $("nav-build").hidden = !D.track; $("nav-build").className = h === "build" ? "on" : "";
     // an empty project (no requirements, no draft) starts by describing it
     var fresh = !D.reqs.length && !D.track;
@@ -555,6 +616,7 @@ main{flex:1;min-height:0;display:flex}
     $("nav-new").hidden = !D.draft && !fresh; $("nav-new").className = h === "new" ? "on" : "";
     if (h === "new") newProject();
     else if (h === "build") buildTrack();
+    else if (h.indexOf("accept/") === 0) acceptPage(decodeURIComponent(h.slice(7)));
     else if (h.indexOf("r/") === 0) page(decodeURIComponent(h.slice(2)));
     else if (h === "reqs") reqs();
     else inbox();
@@ -565,6 +627,7 @@ main{flex:1;min-height:0;display:flex}
     var t = e.target && e.target.tagName;
     if (t === "INPUT" || t === "TEXTAREA") { if (e.key === "Escape") e.target.blur(); return; }
     if (e.key === "Escape") $("lightbox").classList.remove("on");
+    if (e.key === "a" && location.hash.indexOf("#accept/") === 0) { var ab = document.querySelector(".foot .btn.primary"); if (ab && !ab.disabled) ab.click(); }
     if (e.key === "/") { e.preventDefault(); $("find").focus(); }
     var h = location.hash.replace(/^#/, "");
     if (h !== "" && h !== "inbox") return;

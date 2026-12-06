@@ -198,8 +198,35 @@ export function loadReqs(repo: string): Req[] {
 export function saveReq(repo: string, r: Req): string {
   const full = join(repo, r.path);
   mkdirSync(dirname(full), { recursive: true });
+  // a criterion whose words changed: what proved the old words doesn't prove these (#69)
+  if (existsSync(full)) {
+    try {
+      const before = parseReq(readFileSync(full, "utf8"), r.path);
+      const edits = loadEdits(repo);
+      let n = 0;
+      for (const c of r.criteria) {
+        const was = before.criteria.find((x) => x.id === c.id);
+        if (was && was.text.trim() !== c.text.trim()) {
+          edits[`${r.id}/${c.id}`] = { at: new Date().toISOString(), text: c.text.trim() };
+          n++;
+        }
+      }
+      if (n) {
+        mkdirSync(join(repo, ".codeistory"), { recursive: true });
+        writeFileSync(join(repo, EDITS), JSON.stringify(edits, null, 1));
+      }
+    } catch {}
+  }
   writeFileSync(full, renderReq(r));
   return r.path;
+}
+const EDITS = join(".codeistory", "criterion-edits.json");
+function loadEdits(repo: string): Record<string, { at: string; text: string }> {
+  try {
+    return JSON.parse(readFileSync(join(repo, EDITS), "utf8"));
+  } catch {
+    return {};
+  }
 }
 
 const slugOf = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "req";
@@ -350,12 +377,32 @@ export function readJunit(repo: string, paths: string[], db?: DB): TestResult[] 
       out.push({ name: `${attr("classname") ?? ""} ${attr("name") ?? ""}`.trim(), file: attr("file"), status: /<(failure|error)\b/.test(inner) ? "fail" : /<skipped\b/.test(inner) ? "skip" : "pass" });
     }
   }
-  writeFileSync(join(repo, RESULTS), JSON.stringify({ at: new Date().toISOString(), code: db ? codeHash(db) : null, results: out }, null, 1));
+  // merged with earlier runs: a run of some tests (a re-check on save) keeps the others' results (#69). Each run
+  // remembers the code it ran against, file by file, so a result goes stale only when its own flows' code changes.
+  const prev = lastResults(repo);
+  const run = new Date().toISOString();
+  const runs: Results["runs"] = { ...(prev?.runs ?? {}) };
+  runs[run] = { at: run, blobs: db ? blobsOf(db) : null };
+  const results = [...(prev?.results ?? []).filter((r) => !out.some((o) => o.name === r.name)), ...out.map((o) => ({ ...o, run }))];
+  for (const k of Object.keys(runs)) if (!results.some((r) => r.run === k)) delete runs[k];
+  mkdirSync(join(repo, ".codeistory"), { recursive: true });
+  writeFileSync(join(repo, RESULTS), JSON.stringify({ at: run, runs, results } satisfies Results));
   return out;
 }
-function lastResults(repo: string): { at: string; code?: string | null; results: TestResult[] } | null {
+interface Results {
+  at: string;
+  runs: Record<string, { at: string; blobs: Record<string, string> | null }>;
+  results: (TestResult & { run: string })[];
+}
+function blobsOf(db: DB): Record<string, string> {
+  return Object.fromEntries((db.prepare("SELECT path, blob FROM file_cache").all() as { path: string; blob: string }[]).map((r) => [r.path, r.blob]));
+}
+function lastResults(repo: string): Results | null {
   try {
-    return JSON.parse(readFileSync(join(repo, RESULTS), "utf8"));
+    const j = JSON.parse(readFileSync(join(repo, RESULTS), "utf8"));
+    if (j.runs) return j;
+    // from before results were kept per run: one run, checked against the whole code as before
+    return { at: j.at, runs: { legacy: { at: j.at, blobs: null, code: j.code } as any }, results: (j.results ?? []).map((r: TestResult) => ({ ...r, run: "legacy" })) };
   } catch {
     return null;
   }
@@ -428,7 +475,18 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
   const tests = testsNaming(repo, db);
   const results = lastResults(repo);
   // results from before the code last changed say nothing about it now
-  const stale = !!results?.code && results.code !== codeHash(db);
+  const blobsNow = blobsOf(db);
+  const edits = loadEdits(repo);
+  const codeNow = codeHash(db);
+  /** A result ran against other code than its flows have now. */
+  const staleFor = (run: string, paths: string[]) => {
+    const r = results?.runs[run] as { blobs: Record<string, string> | null; code?: string } | undefined;
+    if (!r) return false;
+    if (!r.blobs) return !!r.code && r.code !== codeNow;
+    return paths.some((p) => r.blobs![p] !== blobsNow[p]);
+  };
+  const latestRun = results ? Object.values(results.runs).sort((a, b) => b.at.localeCompare(a.at))[0] : null;
+  const stale = !!latestRun && staleFor(Object.keys(results!.runs).find((k) => results!.runs[k] === latestRun)!, Object.keys(blobsNow));
   const shots = loadShots(repo);
   const verdicts = db.prepare("SELECT verdict, reason, citations, model FROM req_verdicts WHERE req = ? AND criterion = ? AND basis = ? ORDER BY created_at DESC LIMIT 1");
   // metrics on a flow, and whether an alert watches them
@@ -455,13 +513,19 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
     const infos = found.map(info).filter((x): x is FlowInfo => !!x);
     const hashNow = createHash("sha1").update(infos.map((i) => i.hash).join(",")).digest("hex").slice(0, 16);
     const reqShots = shots.filter((s) => found.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
+    // the files its flows run through: a test result is stale only if one of these changed since it ran
+    const flowPaths = [...new Set(infos.flatMap((i) => i.fns.map((f) => f.path)))];
     const criteria: CriterionView[] = r.criteria.map((c) => {
       const ev: CriterionView["evidence"] = [];
       const key = `${r.id}/${c.id}`;
       const named = c.tests.map((ref) => testRef(repo, ref)).filter((x): x is TestRef => !!x);
       for (const t of [...tests.filter((t) => t.keys.includes(key) || t.keys.includes(r.id)), ...named.filter((n) => !tests.some((t) => t.file === n.file && t.name === n.name && (t.keys.includes(key) || t.keys.includes(r.id))))]) {
         const res = results?.results.find((x) => x.name.split(/[\s.:]+/).includes(t.name) || x.name.endsWith(t.name));
-        ev.push({ kind: "test", text: `${t.name}${res ? ` ${res.status === "pass" ? "passed" : res.status === "fail" ? "failed" : "skipped"}${stale ? " before the code changed: run the tests again" : ""}` : " (no result yet)"}`, at: `${t.file}:${t.line}`, ok: res && !stale ? (res.status === "pass" ? true : res.status === "fail" ? false : null) : null });
+        const old = !!res && staleFor(res.run, flowPaths);
+        const edit = edits[key];
+        const reworded = !!res && !!edit && edit.text === c.text.trim() && (results!.runs[res.run]?.at ?? "") < edit.at;
+        const why = old ? " before the code changed: run the tests again" : reworded ? " before the criterion was reworded: run the tests again" : "";
+        ev.push({ kind: "test", text: `${t.name}${res ? ` ${res.status === "pass" ? "passed" : res.status === "fail" ? "failed" : "skipped"}${why}` : " (no result yet)"}`, at: `${t.file}:${t.line}`, ok: res && !old && !reworded ? (res.status === "pass" ? true : res.status === "fail" ? false : null) : null });
       }
       const v = verdicts.get(r.id, c.id, basisOf(r, c, infos, reqShots, repo)) as { verdict: string; reason: string; citations: string; model: string } | undefined;
       if (v) {
@@ -517,7 +581,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
       verified: crit.filter((c) => c.state === "verified").length,
       failing: crit.filter((c) => c.state === "failing").length,
       drift: views_.filter((r) => r.drift).length,
-      testsRun: results ? `${results.at}${stale ? " (before the code changed)" : ""}` : null,
+      testsRun: results ? `${latestRun?.at ?? results.at}${stale ? " (before the code changed)" : ""}` : null,
     },
   };
 }

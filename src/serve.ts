@@ -82,6 +82,16 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         req.on("close", () => listeners.delete(res));
         return;
       }
+      const av = /^\/api\/accept\/(R-\d+)$/.exec(url.pathname);
+      if (req.method === "GET" && av) {
+        const { acceptView } = await import("./accept.ts");
+        const db = connect(repo);
+        try {
+          return send(res, 200, "application/json", JSON.stringify(await acceptView(repo, db, av[1])));
+        } finally {
+          db.close();
+        }
+      }
       if (req.method === "GET" && url.pathname === "/api/app") {
         const { appData } = await import("./app.ts");
         const db = connect(repo);
@@ -119,6 +129,11 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         const b = await body(req);
         const db = connect(repo);
         try {
+          const ab = /^\/api\/reqs\/(R-\d+)\/(accept|sendback)$/.exec(url.pathname);
+          if (ab) {
+            const A = await import("./accept.ts");
+            return send(res, 200, "application/json", JSON.stringify(ab[2] === "accept" ? A.accept(repo, db, ab[1]) : A.sendBack(repo, db, ab[1], String(b.note ?? ""))));
+          }
           const ce = /^\/api\/reqs\/(R-\d+)\/criterion$/.exec(url.pathname);
           if (ce) return send(res, 200, "application/json", JSON.stringify(editCriterion(repo, ce[1], b)));
           const m = /^\/api\/reqs\/(R-\d+)(\/status)?$/.exec(url.pathname);
