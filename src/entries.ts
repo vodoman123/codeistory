@@ -67,6 +67,11 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
       const j = fns.findIndex((f) => f.start <= span[0] && f.end >= span[1] && !f.nested);
       if (j >= 0 && fns[j].end - fns[j].start - (span[1] - span[0]) <= 1) return ids[j];
     }
+    if (name?.includes(".")) {
+      // a method, by its qualified name in this file (CheckoutComplete.perform_mutation)
+      const k = fns.findIndex((f) => f.name === name);
+      if (k >= 0) return ids[k];
+    }
     if (name) {
       const hits = links.resolve(path, name);
       if (hits.length === 1) return hits[0].id;

@@ -230,3 +230,44 @@ test("not leaks: left on after success on purpose (the page navigates away), or 
   assert.deepEqual(leaks("r.ts", REDIRECT, "submit"), [], "undone only on failure: success keeps it on deliberately");
   assert.deepEqual(leaks("r.ts", REDIRECT, "verify"), [], "an await inside the catch failing isn't a new path");
 });
+
+test("races: a transaction alone isn't protection, a lock is; a lock held by every caller counts", async () => {
+  const { races } = await import("../src/edges.ts");
+  const { build } = await import("../src/indexer.ts");
+  const { connect } = await import("../src/store.ts");
+  const { execFileSync } = await import("node:child_process");
+  const { mkdirSync, mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join, dirname } = await import("node:path");
+  const r = mkdtempSync(join(tmpdir(), "cis-races-lock-"));
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  const w = (rel: string, t: string) => (mkdirSync(dirname(join(r, rel)), { recursive: true }), writeFileSync(join(r, rel), t));
+  w(
+    "shop/orders.py",
+    [
+      "def create_order(checkout):",
+      "    order = Order.objects.filter(token=checkout.token).first()",
+      "    if order is not None:",
+      "        return order",
+      "    return Order.objects.create(token=checkout.token)",
+      "",
+      "def complete(pk):",
+      "    with transaction.atomic():",
+      "        checkout = Checkout.objects.select_for_update().filter(pk=pk).first()",
+      "        return create_order(checkout)",
+      "",
+      "def redeem(code):",
+      "    with transaction.atomic():",
+      "        voucher = Voucher.objects.filter(code=code).first()",
+      "        if voucher is not None:",
+      "            raise ValueError('used')",
+      "        return Voucher.objects.create(code=code)",
+      "",
+    ].join("\n"),
+  );
+  await build(r);
+  const db = connect(r);
+  const found = races(r, db).map((x) => x.name);
+  db.close();
+  assert.deepEqual(found, ["redeem"], "create_order is only reached under complete()'s row lock; redeem's transaction doesn't stop two redeems");
+});

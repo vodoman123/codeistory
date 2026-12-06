@@ -262,6 +262,24 @@ function findEntries(root: Node, lang: Lang): { entries: EntryFact[]; defaultExp
             entries.push({ kind: "job", label: `job ${name}`, line: n.startPosition.row + 1, target: name });
           }
         }
+      } else if (t === "class_definition") {
+        // Graphene (GraphQL): a mutation class runs perform_mutation / mutate; a Query(ies) ObjectType resolves
+        // fields with resolve_<field>. Labelled by their GraphQL names: CheckoutComplete → checkoutComplete.
+        const cls = text(field(n, "name"));
+        const bases = text(field(n, "superclasses"));
+        const members = namedKids(field(n, "body") ?? n).map((m) => ({ node: m, def: m.type === "decorated_definition" ? field(m, "definition") : m })).filter((m) => m.def?.type === "function_definition");
+        const span = (m: { node: Node }) => [m.node.startPosition.row + 1, m.node.endPosition.row + 1] as [number, number];
+        if (/Mutation\b/.test(bases)) {
+          const run = members.find((m) => /^(perform_mutation|mutate|mutate_and_get_payload)$/.test(text(field(m.def!, "name"))));
+          if (run) entries.push({ kind: "procedure", label: `mutation ${cls.charAt(0).toLowerCase()}${cls.slice(1)}`, line: n.startPosition.row + 1, target: `${cls}.${text(field(run.def!, "name"))}`, span: span(run) });
+        } else if (/ObjectType\b/.test(bases) && /Quer(y|ies)$/.test(cls)) {
+          for (const m of members) {
+            const fn = text(field(m.def!, "name"));
+            if (!fn.startsWith("resolve_")) continue;
+            const gql = fn.slice(8).replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+            entries.push({ kind: "procedure", label: `query ${gql}`, line: m.node.startPosition.row + 1, target: `${cls}.${fn}`, span: span(m) });
+          }
+        }
       } else if (t === "match_statement" && COMMAND_SUBJECT.test(text(field(n, "subject")).trim())) {
         const cases = namedKids(field(n, "body") ?? n).filter((c) => c.type === "case_clause");
         const named = cases.map((c) => ({ c, s: /^['"]([\w:-]+)['"]$/.exec(text(namedKids(c).find((k) => k.type === "case_pattern") ?? null).trim()) })).filter((x) => x.s);

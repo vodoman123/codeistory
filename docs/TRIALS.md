@@ -77,3 +77,35 @@ question pointed at it.
 
 Follow-ups: say in `cis history` that fixes are counted on the main line; drop same-name links when the
 caller's imports point elsewhere; terser flow output for agents.
+
+## Saleor (saleor/saleor at f2f4d44476, 2026-12-04)
+
+E-commerce backend: Django, Graphene (GraphQL), Celery. 4,390 Python files, 7,892 functions, 7,074 commits on
+the main line.
+
+**Cost:** `cis index --history` 336 s (most of it `git blame` per file) plus 268 s for the change map, 1.4 GB
+peak; `cis edges` 10 s; `cis readiness` over 438 entries about a minute.
+
+| Gap | Effect | Fix |
+|---|---|---|
+| Graphene wasn't known | 40 entry points, all Celery jobs; the GraphQL API invisible | a class with a `…Mutation` base is `mutation <camelName>` at its `perform_mutation`/`mutate`; `resolve_<field>` on a `…Query/Queries` ObjectType is `query <field>`: 337 operations, each linked to its method |
+| `transaction.atomic()` counted as race protection | real races hidden; Prisma's `$transaction` the same | only locks count (`select_for_update`, lock helpers, upserts, `F()` expressions, serializable) |
+| a lock taken by a caller was invisible | `_create_order` (check for an order, then create one) flagged though every path holds the checkout row lock two calls up | a candidate is dropped when every call path, up to three callers up, holds a lock |
+| Django state changes (`order.status = …; order.save()`) | missed after a status check | counted as a status change |
+| the race check parsed every function | 55 s | functions that don't read and write storage are skipped by a text check first: 10 s |
+
+### Findings
+
+- **No races** after the fixes: every checkout path takes `select_for_update` on the checkout row. A credible
+  "nothing found", not a blind spot: the check now sees caller locks.
+- **Readiness:** Sentry is set up for unhandled errors. 820 failure paths across 438 entries, 282 expected, 7
+  handled without any signal. One is a deliberate recovery worth a signal: when deallocating stock fails,
+  `decrease_allocations` (`saleor/warehouse/management.py:577`) resets those allocations to zero with no log or
+  metric, so an inventory inconsistency is repaired silently and nobody learns how often it happens.
+- Only 4 of 438 entries emit a metric or event on success.
+- On Documenso, treating transactions as unprotected surfaced one more candidate, `verifyEmail` (a "completed?"
+  check, then the update), which is idempotent and harmless.
+
+### Still missing
+
+- Indexing large Python repos is slow: `git blame` file by file is most of the 336 s.

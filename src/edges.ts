@@ -346,7 +346,8 @@ const viaStorage = (call: string) => {
   return /_by_|By[A-Z]/.test(parts.at(-1)!) && recv.length > 0; // crud.get_user_by_email, users.findByEmail
 };
 // Protection: the database or a lock makes the check and the write one step.
-const PROTECTED = /select_for_update|with_for_update|for\s+update|on_conflict|on\s+conflict|upsert|get_or_create|update_or_create|findOneAndUpdate|findOrCreate|\$inc\b|insert\s+or\s+ignore|if\s+not\s+exists|\.lock\(|acquire\(|mutex|transaction\(|\.atomic|atomic\(|serializable|advisory_lock|redlock|setnx|SET\s+NX/i;
+// A transaction alone isn't one: at the default isolation two can both read the old value. Locks and upserts are.
+const PROTECTED = /select_for_update|with_for_update|for\s+update|on_conflict|on\s+conflict|upsert|get_or_create|update_or_create|findOneAndUpdate|findOrCreate|\$inc\b|insert\s+or\s+ignore|if\s+not\s+exists|\.lock\(|\block[A-Z]\w*\(|acquire\(|mutex|serializable|advisory_lock|redlock|setnx|SET\s+NX|F\(\s*['"]/i;
 const STOP = new Set(["get", "find", "by", "session", "db", "self", "this", "crud", "create", "add", "insert", "save", "await", "return", "const", "let", "var", "new", "in", "the", "of", "id", "data", "repo", "repository", "service", "client", "prisma", "model", "models", "objects", "query", "first", "one", "exec", "select", "where", "update", "set"]);
 const tokens = (s: string) => new Set(s.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 2 && !STOP.has(t)).map((t) => t.replace(/s$/, "")));
 
@@ -412,6 +413,11 @@ export function racesOf(path: string, source: string, fn: { id: string; name: st
         out.push({ fid: fn.id, path, name: fn.name, readLine: r.line, read: r.call, checkLine: g.line, check: g.cond, writeLine: l, write: m[1], kind: isCreate ? "duplicate" : "double-transition" });
         return;
       }
+      // a state change made by assignment and saved later (Django): `order.status = X` … `order.save()`
+      if (g.on === "state" && new RegExp(`\\b${v}\\.\\w+\\s*=(?!=)`).test(t) && new RegExp(`\\b${v}\\.save\\(`).test(body)) {
+        out.push({ fid: fn.id, path, name: fn.name, readLine: r.line, read: r.call, checkLine: g.line, check: g.cond, writeLine: l, write: `${v}.… = then ${v}.save`, kind: "double-transition" });
+        return;
+      }
       // in-place change of what was read: `item.stock -= qty`, `account.balance = account.balance - x`
       if (new RegExp(`\\b${v}\\.[\\w.]+\\s*[-+*]=`).test(t)) {
         out.push({ fid: fn.id, path, name: fn.name, readLine: r.line, read: r.call, checkLine: g.line, check: g.cond, writeLine: l, write: `${v}.… ${/[-+*]=/.exec(t)![0]}`, kind: "lost-update" });
@@ -459,6 +465,45 @@ export function racesOf(path: string, source: string, fn: { id: string; name: st
   return out;
 }
 
+/**
+ * Whether every way into a function holds a lock: each call site sits in a function that locks (select_for_update,
+ * a lock helper…) or is itself only reached that way, up to `depth` callers up. Saleor takes the checkout row
+ * lock in complete_checkout_with_payment, two calls above the order it creates.
+ */
+function lockedByCallers(repo: string, db: DB, short: string, files: Map<string, string | null>, depth: number, seen = new Set<string>()): boolean {
+  if (depth === 0 || seen.has(short)) return false;
+  seen.add(short);
+  const fnAt = db.prepare("SELECT id, name, short, start, end FROM functions WHERE path = ? AND start <= ? AND end >= ? ORDER BY end - start LIMIT 1");
+  const read = (p: string) => {
+    if (!files.has(p)) {
+      try {
+        files.set(p, readFileSync(join(repo, p), "utf8"));
+      } catch {
+        files.set(p, null);
+      }
+    }
+    return files.get(p);
+  };
+  let sites = 0;
+  const paths = (db.prepare("SELECT path FROM files WHERE is_test = 0").all() as { path: string }[]).map((r) => r.path);
+  const call = new RegExp(`(?<![\\w.])(?:\\w+\\.)?${short}\\(`);
+  for (const p of paths) {
+    const src = read(p);
+    if (!src || !src.includes(`${short}(`)) continue;
+    const lines = src.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (!call.test(lines[i]) || /^\s*(def|async def|function|export)\b/.test(lines[i])) continue;
+      const fn = fnAt.get(p, i + 1, i + 1) as { short: string; start: number; end: number } | undefined;
+      if (!fn) return false; // called from module level: no lock we can see
+      sites++;
+      const body = lines.slice(fn.start - 1, fn.end).join("\n");
+      if (PROTECTED.test(body)) continue;
+      if (!lockedByCallers(repo, db, fn.short, files, depth - 1, seen)) return false;
+    }
+  }
+  return sites > 0;
+}
+
 export function races(repo: string, db: DB, prefix = ""): Race[] {
   const rows = db
     .prepare("SELECT id, path, name, start, end FROM functions WHERE (path = ? OR path LIKE ? || '%') AND path NOT IN (SELECT path FROM files WHERE is_test = 1) ORDER BY path, start")
@@ -475,7 +520,15 @@ export function races(repo: string, db: DB, prefix = ""): Race[] {
     }
     const src = files.get(r.path);
     if (!src) continue;
-    out.push(...racesOf(r.path, src, r));
+    // only functions that read from storage and then write: skips the full parse for the rest
+    const body = src.split("\n").slice(r.start - 1, r.end).join("\n");
+    if (!/(objects\.|prisma\.|session\.|db\.|repo\w*\.|crud\.|tx\.|\.query\(|select\()/i.test(body)) continue;
+    if (!/(create|insert|add|save|register|update|increment|decrement|deduct|debit|credit|withdraw|deposit|consume|spend|reserve|claim|redeem|[-+*]=)/i.test(body)) continue;
+    for (const race of racesOf(r.path, src, r)) {
+      const short = r.name.split(".").at(-1)!;
+      if (lockedByCallers(repo, db, short, files, 3)) continue; // every way in holds a lock
+      out.push(race);
+    }
   }
   return out;
 }
