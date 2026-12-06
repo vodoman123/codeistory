@@ -97,6 +97,7 @@ cis view                                  # the codebase as a picture: overview,
 cis shots                                 # screenshots of pages and responses of GET routes, from the running app
 cis launch                                # a launch readiness review per deployable app, drafted from the code
 cis reqs                                  # requirements: flows covered, criteria verified, drift
+cis reqs import                           # features from GitHub, Jira, Linear, GitLab, Azure Boards, Shortcut
 cis serve                                 # the page with editing: confirm, change or reject requirements on their flows
 cis tui                                   # the same, by keyboard in the terminal
 cis hunt                                  # where bugs are most likely, with the facts behind each target
@@ -155,6 +156,36 @@ The loop:
 6. **Drift on every change**: the PR card lists requirements whose flows the change touches. "Its code
    changed, the requirement didn't; check it still holds" catches behaviour that moved without anyone agreeing.
    The launch review leads with requirements: failing criteria are high risks.
+
+**Bring your existing features.** `cis reqs import --init` writes `codeistory.reqs.json`; list the trackers
+your features live in, and `cis reqs import` (or **Sync now** in `cis serve`) turns each story, feature or epic
+into a requirement linked back to its ticket:
+
+| Tracker | Config | Credentials (from the environment) |
+|---|---|---|
+| GitHub Issues | `{"type": "github", "labels": ["enhancement"], "state": "open"}` | `GITHUB_TOKEN`, or your `gh` login |
+| Jira | `{"type": "jira", "jql": "project = PAY AND issuetype = Story", "acceptanceField": "customfield_10050"}` | `JIRA_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` |
+| Linear | `{"type": "linear", "team": "PAY"}` | `LINEAR_API_KEY` |
+| GitLab | `{"type": "gitlab", "project": "group/app", "labels": ["feature"]}` | `GITLAB_TOKEN` [`GITLAB_URL`] |
+| Azure Boards | `{"type": "azure", "query": "[System.WorkItemType] = 'User Story'"}` | `AZURE_DEVOPS_ORG`, `AZURE_DEVOPS_PROJECT`, `AZURE_DEVOPS_TOKEN` |
+| Shortcut | `{"type": "shortcut", "query": "type:feature"}` | `SHORTCUT_API_TOKEN` |
+
+Acceptance criteria come from the ticket: its acceptance field (Azure Boards, a Jira custom field), the list under
+an "Acceptance criteria" heading, its checklist, or its Given/When/Then scenarios. The tracker owns the words;
+codeistory owns the links and the evidence. Re-syncing updates a requirement whose ticket changed, and one people
+had confirmed becomes `changed`. Flows are linked from history: the lines that commits naming the ticket (`PAY-7`,
+`#61`) still own, inside each flow's own code. What history can't link, `/codeistory:reqs` links, with checked
+citations, proposing criteria only for tickets without any. The Requirements view is a board: no flow linked,
+to confirm, in progress, needs attention (a criterion fails, the code drifted, an alarm is firing), done.
+
+**Alarms on outcomes.** Alert rules kept as code and the ones `cis alerts sync` reads from Sentry, Datadog,
+Grafana, Prometheus, New Relic, PagerDuty and CloudWatch, with their state (ok, firing) where the tool reports it,
+are mapped to the requirements whose flows emit what they watch. Each requirement shows what watches it in
+production; the Overview shows requirements no alarm watches, alarms firing, and alarms that guard no agreed
+outcome.
+
+On codeistory's own 55 GitHub issues: every one imported; history linked "cis launch" (#61) to the `cis launch`
+command, the edge-case issues to `cis edges`, the plugin issue to the MCP tools.
 
 On the full-stack FastAPI template: 12 requirements drafted from its 32 flows (7 for the API, 5 for the web
 app), 19 of 29 criteria verified by its existing tests, 8 more by checking code, screenshots and responses,

@@ -107,7 +107,8 @@ export async function syncMonitors(env: Env = process.env, repoFiles: string[] =
   await attempt("datadog", !!(env.DD_API_KEY && env.DD_APP_KEY), async () => {
     const { datadogWatch } = await import("./alerts.ts");
     const monitors = (await getJson(f, `https://api.${env.DD_SITE ?? "datadoghq.com"}/api/v1/monitor`, { "DD-API-KEY": env.DD_API_KEY!, "DD-APPLICATION-KEY": env.DD_APP_KEY! })) as any[];
-    for (const m of monitors) out.rules.push({ tool: "datadog", name: m.name, at: `datadog:monitor/${m.id}`, query: m.query, ...datadogWatch(String(m.query ?? "")) });
+    const ddState = (x: string) => (x === "OK" ? "ok" : x === "Alert" || x === "Warn" ? "firing" : x === "No Data" ? "nodata" : null);
+    for (const m of monitors) out.rules.push({ tool: "datadog", name: m.name, at: `datadog:monitor/${m.id}`, query: m.query, ...datadogWatch(String(m.query ?? "")), state: ddState(String(m.overall_state ?? "")) });
     return `${monitors.length} monitors`;
   });
 
@@ -128,7 +129,7 @@ export async function syncMonitors(env: Env = process.env, repoFiles: string[] =
     for (const g of data?.data?.groups ?? [])
       for (const r of g.rules ?? []) {
         n++;
-        out.rules.push({ tool: "prometheus", name: r.name, at: `prometheus:${g.name}/${r.name}`, query: r.query, metrics: promMetrics(r.query ?? ""), logText: [], errors: false });
+        out.rules.push({ tool: "prometheus", name: r.name, at: `prometheus:${g.name}/${r.name}`, query: r.query, metrics: promMetrics(r.query ?? ""), logText: [], errors: false, state: r.state === "firing" ? "firing" : r.state === "pending" ? "pending" : r.state === "inactive" ? "ok" : null });
       }
     return `${n} rules`;
   });
@@ -161,7 +162,7 @@ export async function syncMonitors(env: Env = process.env, repoFiles: string[] =
   // ---- CloudWatch, through the aws CLI (it handles credentials and request signing)
   await attempt("cloudwatch", env.CIS_CLOUDWATCH === "1" || !!(env.AWS_PROFILE || env.AWS_ACCESS_KEY_ID), async () => {
     const data = JSON.parse(run("aws", ["cloudwatch", "describe-alarms", "--output", "json"], { stdio: ["ignore", "pipe", "pipe"] }).toString());
-    for (const a of data.MetricAlarms ?? []) out.rules.push({ tool: "cloudwatch", name: a.AlarmName, at: `cloudwatch:${a.AlarmName}`, query: `${a.Namespace} ${a.MetricName}`, metrics: a.MetricName ? [a.MetricName] : [], logText: [], errors: /error|fault|5xx/i.test(a.MetricName ?? "") });
+    for (const a of data.MetricAlarms ?? []) out.rules.push({ tool: "cloudwatch", name: a.AlarmName, at: `cloudwatch:${a.AlarmName}`, query: `${a.Namespace} ${a.MetricName}`, metrics: a.MetricName ? [a.MetricName] : [], logText: [], errors: /error|fault|5xx/i.test(a.MetricName ?? ""), state: a.StateValue === "OK" ? "ok" : a.StateValue === "ALARM" ? "firing" : a.StateValue === "INSUFFICIENT_DATA" ? "nodata" : null });
     return `${(data.MetricAlarms ?? []).length} alarms`;
   });
   return out;

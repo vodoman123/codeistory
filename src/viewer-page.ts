@@ -225,6 +225,17 @@ h2.section { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; 
 .rform input, .rform textarea { font: inherit; font-size: 14px; color: var(--ink); background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
 .att .btn { margin-left: auto; align-self: center; }
 
+.board { display: grid; grid-template-columns: repeat(5, minmax(200px, 1fr)); gap: 12px; margin-top: 14px; overflow-x: auto; align-items: start; }
+.bcol { background: var(--soft); border-radius: var(--r); padding: 10px; min-height: 120px; }
+.bh { display: flex; justify-content: space-between; align-items: baseline; }
+.bd { margin: 2px 0 10px; }
+.bcard { padding: 10px 12px; margin-bottom: 8px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
+.bcard:hover { border-color: var(--accent); }
+.bt { font-weight: 600; font-size: 14px; line-height: 1.35; }
+.pill.src { text-decoration: none; background: var(--accent-soft); color: var(--accent); }
+.alarms { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 2px 0 8px; }
+.srcs { padding: 12px 16px; margin-top: 16px; }
+
 /* files */
 .ftable { width: 100%; border-collapse: collapse; font-size: 14px; }
 .ftable th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 650; padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; white-space: nowrap; user-select: none; }
@@ -529,6 +540,19 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
         statCard("Waiting for confirmation", String(waiting), waiting ? "drafted from code: confirm, change or reject" : "every requirement is agreed", waiting ? "warn" : "good"));
       rs2.style.cursor = "pointer"; rs2.onclick = function () { setTab("reqs"); };
       p.appendChild(rs2);
+      // alarms (#63): what watches the agreed outcomes in production
+      var al = RQ.alarms || [];
+      if (al.length) {
+        var firing = al.filter(function (x) { return x.state === "firing"; }), loose = al.filter(function (x) { return !x.reqs.length && !x.errors; });
+        var watched = areqs.filter(function (r) { return (r.alarms || []).length; }).length;
+        p.appendChild(el("h2", "section", "Alarms"));
+        var as = el("div", "stats");
+        add(as,
+          statCard("Requirements watched in production", watched + " of " + areqs.length, "an alarm watches what their flows emit", watched === areqs.length ? "good" : "warn"),
+          statCard("Firing", String(firing.length), firing.length ? firing.slice(0, 2).map(function (x) { return x.tool + ": " + x.name; }).join("; ") : "every alarm is quiet", firing.length ? "bad" : "good"),
+          statCard("Alarms on no requirement", String(loose.length), loose.length ? "they watch something nobody agreed is an outcome" : "each watches an agreed outcome", loose.length ? "warn" : "good"));
+        p.appendChild(as);
+      }
     }
     p.appendChild(el("h2", "section", "At a glance"));
     var fns = 0, untested = 0; a.files.forEach(function (f) { fns += f.functions; untested += f.untested; });
@@ -1344,16 +1368,18 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   function reqCard(r, compact) {
     var c = el("div", "card req" + (r.status === "rejected" ? " dim" : ""));
     var h = el("div", "rh");
-    add(h, el("span", "mono muted", r.id), el("b", "rt", r.title), statusPill(r));
+    add(h, el("span", "mono muted", r.id), el("b", "rt", r.title), statusPill(r), sourceBadge(r), r.trackerStatus ? el("span", "pill", "tracker: " + r.trackerStatus) : null);
     if (r.drift) h.appendChild(el("span", "pill warn", "code changed since confirmed"));
     var n = r.criteria.length;
     h.appendChild(el("span", "pill " + (r.failing ? "bad" : r.verified === n && n ? "good" : ""), r.verified + "/" + n + " verified"));
     c.appendChild(h);
+    if (r.epic) c.appendChild(el("div", "small muted", "Epic: " + r.epic));
     if (r.outcome) c.appendChild(el("div", "ro", r.outcome));
     var fl = el("div", "rflows");
     r.flowsFound.forEach(function (x) { var a = el("a", "chip", x.name); a.onclick = function () { openFlowRef(x); }; fl.appendChild(a); });
     r.flowsMissing.forEach(function (x) { fl.appendChild(el("span", "chip missing", x + " (not built)")); });
     c.appendChild(fl);
+    if (!compact) c.appendChild(alarmRow(r));
     if (!compact) r.criteria.forEach(function (cr) { c.appendChild(criterionRow(cr)); });
     else r.criteria.filter(function (cr) { return cr.state !== "verified"; }).slice(0, 3).forEach(function (cr) { c.appendChild(criterionRow(cr)); });
     if (SERVED) {
@@ -1365,6 +1391,73 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     }
     c.appendChild(el("div", "mono muted small", r.path));
     return c;
+  }
+  // ---- the board (#63): where each requirement is, from agreed to verified in production
+  var TOOL_WORDS = { github: "GitHub", gitlab: "GitLab", jira: "Jira", linear: "Linear", azure: "Azure Boards", shortcut: "Shortcut" };
+  function columnOf(r) {
+    if (r.status === "rejected") return "rejected";
+    if (r.failing || r.drift || (r.alarms || []).some(function (a) { return a.state === "firing"; })) return "attention";
+    if (r.status === "inferred") return "confirm";
+    if (!r.flowsFound.length) return "notbuilt";
+    if (r.status === "confirmed" && r.criteria.length && r.verified === r.criteria.length) return "done";
+    return "progress";
+  }
+  var COLUMNS = [["notbuilt", "No flow linked", "Not linked to code yet: link it, or build it"], ["confirm", "To confirm", "Drafted from the code: is this what it should do?"], ["progress", "In progress", "Being built, changed, or not verified yet"], ["attention", "Needs attention", "A criterion fails, the code drifted, or an alarm is firing"], ["done", "Done", "Confirmed, and every criterion verified"]];
+  function sourceBadge(r) {
+    if (!r.source) return null;
+    var parts = r.source.split(" "), a = el(r.url ? "a" : "span", "pill src", (TOOL_WORDS[parts[0]] || parts[0]) + " " + parts.slice(1).join(" "));
+    if (r.url) { a.href = r.url; a.target = "_blank"; a.rel = "noopener"; }
+    return a;
+  }
+  function alarmRow(r) {
+    var al = r.alarms || [];
+    var d = el("div", "alarms");
+    if (!al.length) { d.appendChild(el("span", "muted small", "In production: no alarm watches it")); return d; }
+    d.appendChild(el("span", "small muted", "In production: "));
+    al.slice(0, 4).forEach(function (a) { d.appendChild(el("span", "pill " + (a.state === "firing" ? "bad" : a.state === "ok" ? "good" : ""), a.tool + " · " + a.name + (a.state ? " · " + a.state : ""))); });
+    return d;
+  }
+  function boardCard(r) {
+    var c = el("div", "card bcard");
+    var top = el("div", "rh"); add(top, el("span", "mono muted small", r.id), sourceBadge(r)); c.appendChild(top);
+    c.appendChild(el("div", "bt", r.title));
+    var meta = el("div", "rh");
+    var n = r.criteria.length;
+    add(meta, el("span", "pill " + (r.failing ? "bad" : n && r.verified === n ? "good" : ""), n ? r.verified + "/" + n + " verified" : "no criteria"), r.trackerStatus ? el("span", "pill", r.trackerStatus) : null, (r.alarms || []).some(function (a) { return a.state === "firing"; }) ? el("span", "pill bad", "alarm firing") : null, r.drift ? el("span", "pill warn", "drifted") : null);
+    c.appendChild(meta);
+    if (r.epic) c.appendChild(el("div", "small muted", r.epic));
+    c.onclick = function () { state.rview = "list"; state.rfocus = r.id; drawReqs(); };
+    return c;
+  }
+  function drawBoard(p, mine) {
+    var b = el("div", "board");
+    COLUMNS.forEach(function (col) {
+      var items = mine.filter(function (r) { return columnOf(r) === col[0]; });
+      var c = el("div", "bcol");
+      add(c, add(el("div", "bh"), el("b", null, col[1]), el("span", "muted", String(items.length))), el("div", "small muted bd", col[2]));
+      items.forEach(function (r) { c.appendChild(boardCard(r)); });
+      b.appendChild(c);
+    });
+    p.appendChild(b);
+    var rej = mine.filter(function (r) { return r.status === "rejected"; });
+    if (rej.length) p.appendChild(el("div", "small muted", "Not intended (bugs to remove): " + rej.map(function (r) { return r.id + " " + r.title; }).join(" · ")));
+  }
+  function sourcesPanel(p) {
+    var S = D.sources, c = el("div", "card srcs");
+    var h = el("div", "rh"); h.appendChild(el("b", null, "Sources"));
+    if (!S) { h.appendChild(el("span", "small muted", "Requirements from GitHub, Jira, Linear, GitLab, Azure Boards or Shortcut: cis reqs import --init")); c.appendChild(h); p.appendChild(c); return; }
+    S.sources.forEach(function (s) {
+      var last = S.last && S.last.results.filter(function (x) { return x.source === s.type; })[0];
+      h.appendChild(el("span", "pill " + (last ? (last.ok ? "good" : "bad") : ""), (TOOL_WORDS[s.type] || s.type) + (s.what ? ": " + s.what : "") + (last ? (last.ok ? " · " + last.note : " · " + last.note) : " · not synced")));
+    });
+    if (S.last) h.appendChild(el("span", "small muted", "synced " + S.last.at.slice(0, 16).replace("T", " ")));
+    if (SERVED) {
+      var sync = el("button", "btn", "Sync now");
+      sync.onclick = function () { sync.textContent = "Syncing…"; sync.disabled = true; act(api("/api/sync", {})); };
+      h.appendChild(sync);
+    }
+    c.appendChild(h);
+    p.appendChild(c);
   }
   function drawReqs() {
     var box = $("reqsview"); box.innerHTML = "";
@@ -1386,6 +1479,11 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
       statCard("Waiting for confirmation", String(mine.filter(function (r) { return r.status === "inferred" || r.status === "proposed"; }).length), "drafted from code or proposed", null),
       statCard("Changed", String(mine.filter(function (r) { return r.status === "changed" || r.drift; }).length), "the code must follow, or moved since confirmed", mine.some(function (r) { return r.drift; }) ? "warn" : null));
     p.appendChild(st);
+    sourcesPanel(p);
+    var vt = el("div", "seg"); vt.style.marginTop = "18px";
+    [["board", "Board"], ["list", "List"]].forEach(function (v) { var b = el("button", null, v[1]); b.setAttribute("aria-selected", (state.rview || "board") === v[0]); b.onclick = function () { state.rview = v[0]; state.rfocus = null; drawReqs(); }; vt.appendChild(b); });
+    p.appendChild(vt);
+    if ((state.rview || "board") === "board") { drawBoard(p, mine); return; }
     var filters = [["all", "All"], ["confirm", "Needs confirmation"], ["unverified", "Not verified"], ["changed", "Changed"]];
     var seg = el("div", "seg"); seg.style.marginTop = "22px";
     filters.forEach(function (fl) { var b = el("button", null, fl[1]); b.setAttribute("aria-selected", (state.rfilter || "all") === fl[0]); b.onclick = function () { state.rfilter = fl[0]; drawReqs(); }; seg.appendChild(b); });
@@ -1393,6 +1491,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     if (SERVED) { var nb = el("button", "btn primary", "Add a requirement"); nb.onclick = function () { state.newFlow = ""; p.insertBefore(editForm(null, function () { drawReqs(); }), list); }; bar.appendChild(nb); }
     p.appendChild(bar);
     var shown = mine.filter(function (r) {
+      if (state.rfocus) return r.id === state.rfocus;
       var f = state.rfilter || "all";
       return f === "all" || (f === "confirm" && (r.status === "inferred" || r.status === "proposed")) || (f === "unverified" && r.verified < r.criteria.length && r.status !== "rejected") || (f === "changed" && (r.status === "changed" || r.drift));
     });

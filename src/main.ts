@@ -40,6 +40,9 @@ Commands:
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
   reqs [app]                       requirements: flows covered by confirmed ones, criteria verified, drift
   reqs draft <app> [--record f]    flows no requirement names, for a model to draft from; --record checks and writes
+  reqs import [--init]             bring features from GitHub, Jira, Linear, GitLab, Azure Boards, Shortcut
+                                   (codeistory.reqs.json; credentials from the environment); re-run to sync
+  reqs link [--record f]           imported requirements to link to flows and lines, for a model; --record checks
   reqs verify [--junit report.xml] test results for criteria; then what a model should judge (code, screens, API)
   reqs verdict --record f          check and store a model's verdicts
   reqs confirm|change|reject <id>  set a requirement's status (confirm records the code it was agreed against)
@@ -382,6 +385,31 @@ export async function main(argv: string[]): Promise<number> {
           if (r.errors.length) throw new UserError(`not written:\n  ${r.errors.join("\n  ")}`);
           print(`Wrote ${r.written.length} requirement${r.written.length === 1 ? "" : "s"} (status inferred):\n  ${r.written.join("\n  ")}`);
         } else printJson(R.draftWork(repo, db, app, limit ?? 12));
+        return 0;
+      }
+      if (sub === "import") {
+        const T = await import("./trackers.ts");
+        if (values.init) {
+          const { existsSync, writeFileSync } = await import("node:fs");
+          const { join } = await import("node:path");
+          const p = join(repo, T.SOURCES_FILE);
+          if (existsSync(p)) throw new UserError(`${T.SOURCES_FILE} already exists`);
+          writeFileSync(p, JSON.stringify(T.starterSources(repo), null, 2) + "\n");
+          print(`Wrote ${p}: edit the sources (GitHub, Jira, Linear, GitLab, Azure Boards, Shortcut), then cis reqs import.`);
+          return 0;
+        }
+        const res = await T.syncRequirements(repo, db);
+        print(T.renderSync(res));
+        const work = R.linkWork(repo, db);
+        if (work.items.length) print(`\n${work.items.length + work.remaining} imported requirement(s) still need flows or citations: /codeistory:reqs in Claude Code links them (or cis reqs link --json / --record).`);
+        return res.every((r) => r.ok) ? 0 : 1;
+      }
+      if (sub === "link") {
+        if (values.record) {
+          const r = R.recordLinks(repo, db, readJson(values.record));
+          if (r.errors.length) throw new UserError(`not linked:\n  ${r.errors.join("\n  ")}`);
+          print(`Linked ${r.updated.join(", ")}.`);
+        } else printJson(R.linkWork(repo, db, { limit: limit ?? 10 }));
         return 0;
       }
       if (sub === "verify") {

@@ -66,6 +66,11 @@ export async function serve(repo: string, port: number, app?: string): Promise<v
             return send(res, 200, "application/json", JSON.stringify(setStatus(repo, db, m[1], b.status as Status)));
           }
           if (m) return send(res, 200, "application/json", JSON.stringify(editReq(repo, m[1], b)));
+          if (url.pathname === "/api/sync") {
+            // read the trackers in codeistory.reqs.json with this machine's credentials, and write the files
+            const { syncRequirements } = await import("./trackers.ts");
+            return send(res, 200, "application/json", JSON.stringify(await syncRequirements(repo, db)));
+          }
           if (url.pathname === "/api/reqs") {
             if (!String(b.title ?? "").trim()) throw new UserError("a title");
             return send(res, 200, "application/json", JSON.stringify(newReq(repo, b)));

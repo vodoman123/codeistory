@@ -46,7 +46,7 @@ const junit = (r: string, failing: string[] = []) => {
 };
 
 test("reqs: the file format round-trips; IDs are found in test names however they're written", () => {
-  const r: R.Req = { id: "R-001", title: "Delete your own items", status: "proposed", app: "app", flows: ["DELETE /items/{id}"], metric: null, confirmed: null, outcome: "Owners delete their items.", why: "", notes: "", criteria: [{ id: "A1", text: "Someone else's item answers 403.", verify: "test", at: ["app/main.py:7-8"], tests: ["tests/test_items.py::test_delete_item"] }], path: "reqs/app/R-001-x.md" };
+  const r: R.Req = { id: "R-001", title: "Delete your own items", status: "proposed", app: "app", flows: ["DELETE /items/{id}"], metric: null, confirmed: null, outcome: "Owners delete their items.", why: "", notes: "", criteria: [{ id: "A1", text: "Someone else's item answers 403.", verify: "test", at: ["app/main.py:7-8"], tests: ["tests/test_items.py::test_delete_item"] }], path: "reqs/app/R-001-x.md", source: null, url: null, trackerStatus: null, epic: null, synced: null };
   assert.deepEqual(R.parseReq(R.renderReq(r), r.path), r);
   assert.deepEqual(R.idsIn("test_r001_a1_refused"), ["R-001/A1"]);
   assert.deepEqual(R.idsIn('it("R-012/A3 shows the page")'), ["R-012/A3"]);

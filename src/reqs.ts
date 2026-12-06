@@ -69,6 +69,12 @@ export interface Req {
   notes: string;
   criteria: Criterion[];
   path: string; // repo-relative file
+  // from a tracker (#63): where it came from, what the tracker says, and the text it was last synced from
+  source?: string | null; // "jira PAY-123", "github #42"
+  url?: string | null;
+  trackerStatus?: string | null;
+  epic?: string | null;
+  synced?: string | null;
 }
 
 // ---------------------------------------------------------------- the file format
@@ -136,6 +142,11 @@ export function parseReq(text: string, path: string): Req {
     flows: flows.map((f) => f.replace(/^["']|["']$/g, "")),
     metric: typeof fm.metric === "string" ? fm.metric : null,
     confirmed: conf ? { date: conf[1], hash: conf[2] } : null,
+    source: typeof fm.source === "string" ? fm.source : null,
+    url: typeof fm.url === "string" ? fm.url : null,
+    trackerStatus: typeof fm.tracker === "string" ? fm.tracker : null,
+    epic: typeof fm.epic === "string" ? fm.epic : null,
+    synced: typeof fm.synced === "string" ? fm.synced : null,
     outcome: sections.get("") ?? "",
     why: sections.get("why") ?? "",
     notes: sections.get("notes") ?? "",
@@ -150,6 +161,11 @@ export function renderReq(r: Req): string {
   L.push("flows:", ...r.flows.map((f) => `  - ${f}`));
   if (r.metric) L.push(`metric: ${r.metric}`);
   if (r.confirmed) L.push(`confirmed: ${r.confirmed.date} ${r.confirmed.hash}`);
+  if (r.source) L.push(`source: ${r.source}`);
+  if (r.url) L.push(`url: ${r.url}`);
+  if (r.trackerStatus) L.push(`tracker: ${r.trackerStatus}`);
+  if (r.epic) L.push(`epic: ${r.epic}`);
+  if (r.synced) L.push(`synced: ${r.synced}`);
   L.push("---", r.outcome.trim(), "");
   if (r.why.trim()) L.push("## Why", "", r.why.trim(), "");
   L.push("## Acceptance", "");
@@ -387,10 +403,14 @@ export interface ReqView extends Omit<Req, "criteria"> {
   hashNow: string;
   verified: number;
   failing: number;
+  /** Alarms watching what its flows emit (#63): metrics, product events, log lines, with their state in the tool. */
+  alarms: { tool: string; name: string; at: string; state: string | null; watches: string }[];
 }
 export interface Coverage {
   reqs: ReqView[];
   flows: { app: string; name: string; label: string; path: string; line: number; reqs: string[]; covered: boolean }[];
+  /** Every alarm, and the requirements it watches: one watching none guards no agreed outcome. */
+  alarms: { tool: string; name: string; at: string; state: string | null; errors: boolean; reqs: string[] }[];
   totals: { flows: number; covered: number; reqs: number; confirmed: number; inferred: number; criteria: number; verified: number; failing: number; drift: number; testsRun: string | null };
 }
 
@@ -421,6 +441,14 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
     watched = new Set(matchAlerts(rules, emitted).rules.flatMap((x) => x.feeds.map((f) => f.name)));
   };
 
+  metricsSetup();
+  const rules = [...findRules(repo), ...(loadMonitors(db)?.rules ?? [])];
+  const matched = matchAlerts(rules, emitted!).rules;
+  const inFns = (at: string, infos: FlowInfo[]) => {
+    const i = at.lastIndexOf(":");
+    const p = at.slice(0, i), l = Number(at.slice(i + 1));
+    return infos.some((x) => x.fns.some((f) => f.path === p && l >= f.start && l <= f.end));
+  };
   const views_: ReqView[] = reqs.map((r) => {
     const { found, missing } = matchFlows(r, all);
     const infos = found.map(info).filter((x): x is FlowInfo => !!x);
@@ -452,8 +480,12 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
       const state: CriterionState = decisive.some((e) => e.ok === false) ? "failing" : decisive.length && (c.verify !== "metric" || decisive.every((e) => e.ok)) ? "verified" : "unverified";
       return { ...c, state, evidence: ev };
     });
+    const alarms = matched
+      .filter((m) => m.feeds.some((fd) => inFns(fd.at, infos)))
+      .map((m) => ({ tool: m.rule.tool, name: m.rule.name, at: m.rule.at, state: m.rule.state ?? null, watches: [...new Set(m.feeds.filter((fd) => inFns(fd.at, infos)).map((fd) => fd.name))].slice(0, 3).join(", ") }));
     return {
       ...r,
+      alarms,
       criteria,
       flowsFound: found.map((f) => ({ app: f.app, name: f.name, path: f.path, line: f.line, label: f.label })),
       flowsMissing: missing,
@@ -472,6 +504,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
   const crit = views_.flatMap((r) => (r.status === "rejected" ? [] : r.criteria));
   return {
     reqs: views_,
+    alarms: rules.map((rl) => ({ tool: rl.tool, name: rl.name, at: rl.at, state: rl.state ?? null, errors: rl.errors, reqs: views_.filter((v) => v.alarms.some((a) => a.at === rl.at && a.name === rl.name)).map((v) => v.id) })),
     flows: flowRows,
     totals: {
       flows: flowRows.length,
@@ -781,4 +814,73 @@ export function renderImpact(m: ReqImpact): string[] {
   }
   for (const f of m.unspecified) out.push(`  ?  ${f}: changed, and no requirement says what it should do`);
   return out;
+}
+
+// ---------------------------------------------------------------- linking imported requirements to code (#63)
+
+export const LINK_INSTRUCTIONS =
+  "These requirements came from a tracker. For each, decide which flows (by `name`) carry it out today, and for " +
+  "each acceptance criterion cite the lines that do (`at`: [\"path:start-end\"], inside a function on those flows) " +
+  "and any existing tests that check it (`tests`: [\"path::test_name\"]). A requirement nothing in the code does " +
+  "yet gets `flows: []`: it hasn't been built. If it has no criteria, propose 2-5 from the ticket's words (`add`), " +
+  "as observable behaviours a PM can agree with; don't invent scope the ticket doesn't state. JSON: {\"links\": " +
+  "[{\"id\", \"flows\": [names], \"criteria\": [{\"id\": \"A1\", \"at\": [...], \"tests\": [...]}], \"add\": [{\"text\", \"verify\"}]}]}";
+
+/** Imported requirements without flows or citations, with every flow of their app to choose from. */
+export function linkWork(repo: string, db: DB, opts: { limit?: number } = {}) {
+  const reqs = loadReqs(repo).filter((r) => r.source && r.status !== "rejected" && (!r.flows.length || r.criteria.some((c) => !c.at.length) || !r.criteria.length));
+  const flows = flowsOfRepo(db);
+  const charts = (f: (typeof flows)[number]) => {
+    const c = current(db, "chart", chartKey(db, f.app, f.label, f.path), repo);
+    try {
+      return c ? (JSON.parse(c.text).summary ?? null) : null;
+    } catch {
+      return null;
+    }
+  };
+  return {
+    instructions: LINK_INSTRUCTIONS,
+    items: reqs.slice(0, opts.limit ?? 10).map((r) => ({ id: r.id, title: r.title, outcome: r.outcome, source: r.source, url: r.url, flows: r.flows, criteria: r.criteria.map((c) => ({ id: c.id, text: c.text })) })),
+    flows: flows.filter((f) => reqs.some((r) => !r.app || r.app === f.app)).map((f) => ({ name: f.name, app: f.app, at: `${f.path}:${f.line}`, does: charts(f) })),
+    remaining: Math.max(0, reqs.length - (opts.limit ?? 10)),
+  };
+}
+
+export function recordLinks(repo: string, db: DB, json: { links: { id: string; flows: string[]; criteria?: { id: string; at?: string[]; tests?: string[] }[]; add?: { text: string; verify?: string }[] }[] }): { updated: string[]; errors: string[] } {
+  const reqs = loadReqs(repo);
+  const all = flowsOfRepo(db);
+  const files = new Map<string, string[]>();
+  const errors: string[] = [];
+  const ok: Req[] = [];
+  for (const l of json.links ?? []) {
+    const r = reqs.find((x) => x.id === l.id);
+    if (!r) {
+      errors.push(`${l.id}: no such requirement`);
+      continue;
+    }
+    const found = all.filter((f) => (l.flows ?? []).includes(f.name) || (l.flows ?? []).includes(f.label));
+    for (const n of l.flows ?? []) if (!all.some((f) => f.name === n || f.label === n)) errors.push(`${l.id}: no flow "${n}"`);
+    const fns = found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x).flatMap((x) => x.fns);
+    const before = errors.length;
+    for (const c of l.criteria ?? []) {
+      if (!r.criteria.some((x) => x.id === c.id)) errors.push(`${l.id}/${c.id}: no such criterion`);
+      for (const at of c.at ?? []) {
+        const m = AT.exec(at);
+        if (!m || !fns.some((f) => f.path === m[1] && Number(m[2]) >= f.start && Number(m[3] ?? m[2]) <= f.end)) errors.push(`${l.id}/${c.id}: ${at} isn't inside a function on its flows`);
+      }
+      for (const t of c.tests ?? []) if (!testRef(repo, t)) errors.push(`${l.id}/${c.id}: no test ${t}`);
+    }
+    if (errors.length > before) continue;
+    r.flows = [...new Set([...r.flows, ...(l.flows ?? [])])];
+    for (const c of l.criteria ?? []) {
+      const x = r.criteria.find((y) => y.id === c.id)!;
+      x.at = [...new Set([...x.at, ...(c.at ?? [])])];
+      x.tests = [...new Set([...x.tests, ...(c.tests ?? [])])];
+    }
+    for (const a of l.add ?? []) r.criteria.push({ id: `A${r.criteria.length + 1}`, text: a.text.trim(), verify: (VERIFIES.includes(a.verify as Verify) ? a.verify : "test") as Verify, at: [], tests: [] });
+    ok.push(r);
+  }
+  if (errors.length) return { updated: [], errors };
+  for (const r of ok) saveReq(repo, r);
+  return { updated: ok.map((r) => r.id), errors: [] };
 }

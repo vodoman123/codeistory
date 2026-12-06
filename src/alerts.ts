@@ -30,6 +30,8 @@ export interface AlertRule {
   metrics: string[]; // metric names it watches, as written
   logText: string[]; // log text it matches
   errors: boolean; // it fires on errors in general (Sentry issues, error-level logs, error counts)
+  /** Its state in the monitoring tool when last synced (#63): ok, firing, pending, nodata; absent for rules kept as code. */
+  state?: "ok" | "firing" | "pending" | "nodata" | null;
 }
 
 const PROM_WORDS = new Set(

@@ -15,6 +15,14 @@ confirmed - people do that.
 2. Call `reqs` for the current picture. With no app named, work on the app with the most flows no confirmed
    requirement covers, and say which in one line.
 
+## Import (features from trackers)
+
+If `codeistory.reqs.json` exists, call `reqs_import` first: features from GitHub Issues, Jira, Linear, GitLab,
+Azure Boards or Shortcut become requirements, with their acceptance criteria. Then call `reqs_link_work`: for
+each imported requirement, pick the flows that carry it out today (none, if it isn't built yet), cite the lines
+for each criterion and the tests that check it, and propose criteria only for tickets that have none, from the
+ticket's own words. Record with `reqs_link_record`. Draft (below) only for flows no ticket covers.
+
 ## Draft (flows no requirement names yet)
 
 1. Call `reqs_draft_work` with the app. Read its `instructions`, the app's `journey`, and each item's `chart`,

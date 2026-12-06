@@ -312,5 +312,32 @@ export async function serveMcp(repo: string): Promise<void> {
     }),
   );
 
+  server.registerTool(
+    "reqs_import",
+    { title: "Import requirements from trackers", description: "Read the trackers in codeistory.reqs.json (GitHub Issues, Jira, Linear, GitLab, Azure Boards, Shortcut; credentials from the environment) and write or update requirements. A ticket whose text changed updates its requirement; a confirmed one becomes changed. Flows are linked from commits that name the ticket.", inputSchema: {} },
+    guard(async () => {
+      await initParsers();
+      const { syncRequirements } = await import("./trackers.ts");
+      return json(await syncRequirements(repo, db()));
+    }),
+  );
+  server.registerTool(
+    "reqs_link_work",
+    { title: "Imported requirements to link", description: "Requirements from trackers that have no flows or no cited lines yet, with every flow to choose from and the instructions.", inputSchema: { limit: z.number().optional() } },
+    guard(async (a: { limit?: number }) => {
+      await initParsers();
+      return json((await R()).linkWork(repo, db(), { limit: a.limit }));
+    }),
+  );
+  server.registerTool(
+    "reqs_link_record",
+    { title: "Link imported requirements", description: "Record flows, cited lines and tests for imported requirements (checked like drafts), and proposed criteria for ones without any.", inputSchema: { links: z.array(z.any()) } },
+    guard(async (a: { links: any[] }) => {
+      await initParsers();
+      const r = (await R()).recordLinks(repo, db(), { links: a.links });
+      return r.errors.length ? { ...text(`rejected:\n- ${r.errors.join("\n- ")}`), isError: true } : text(`linked ${r.updated.join(", ")}`);
+    }),
+  );
+
   await server.connect(new StdioServerTransport());
 }
