@@ -47,6 +47,13 @@ Commands:
   reqs verdict --record f          check and store a model's verdicts
   reqs confirm|change|reject <id>  set a requirement's status (confirm records the code it was agreed against)
   reqs new "<title>" [--flow F]    write a proposed requirement
+  import [--no-open] [--port N]    bring an existing project in: index it, take screenshots if it's running
+                                   (codeistory.shots.json), then open the page on the questions only you can answer
+  questions [--app A] [--all]      import, step 2: what the code can't tell us, as questions only you can answer
+                                   (endpoints missing their neighbours' guard, races, silent failures, untested
+                                   criteria, flows nothing covers); each answer becomes a criterion or a fix
+  questions answer <id> <choice> [--note "…"]
+  todo                             the work your answers created: fixes, tests to add, flows to remove
   serve [--port 4280]              the page with editing: confirm, change or reject requirements on their flows
   launch [app] [--out dir]         a launch readiness review per app, drafted from the code: verdict, risks with
                                    evidence, journeys with screenshots, how it's run, open questions (md + html)
@@ -126,6 +133,7 @@ export async function main(argv: string[]): Promise<number> {
       model: { type: "string" },
       flow: { type: "string", multiple: true },
       port: { type: "string" },
+      note: { type: "string" },
       only: { type: "string" },
       "allow-remote": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -444,6 +452,62 @@ export async function main(argv: string[]): Promise<number> {
       const cov = R.coverage(repo, db, { app: sub ?? values.app });
       if (values.json) printJson(cov);
       else print(R.renderCoverage(cov));
+      return 0;
+    }
+    case "import": {
+      // an existing project: map it, then clarify what the code can't settle (#64)
+      const say = (m: string) => process.stderr.write(`  ${m}\n`);
+      process.stderr.write(`Reading ${repo}\n`);
+      const stats = await build(repo, { progress: say });
+      const db = connect(repo);
+      const apps = views.appRows(db);
+      const R = await import("./reqs.ts");
+      const flows = R.flowsOfRepo(db);
+      const reqs = R.loadReqs(repo);
+      const { existsSync } = await import("node:fs");
+      const { join } = await import("node:path");
+      const S = await import("./shots.ts");
+      let shots = "";
+      if (existsSync(join(repo, S.CONFIG_FILE))) {
+        try {
+          const r = await S.takeShots(repo, db, {});
+          shots = `${r.shots.length} screens and responses captured`;
+        } catch (e) {
+          shots = `screenshots skipped: ${(e as Error).message.split("\n")[0]}`;
+        }
+      }
+      const Q = await import("./questions.ts");
+      const qs = Q.questions(repo, db);
+      const cov = reqs.length ? R.coverage(repo, db) : null;
+      print(`Found ${apps.length} app${apps.length === 1 ? "" : "s"}, ${flows.length} flows, ${stats.functions} functions (${stats.testFiles} test files).`);
+      print(reqs.length ? `Requirements: ${reqs.length}, covering ${cov!.flows.filter((f) => f.reqs.length).length} of ${flows.length} flows.` : "No requirements yet: /codeistory:reqs in Claude Code drafts them from the code.");
+      if (shots) print(shots[0].toUpperCase() + shots.slice(1) + ".");
+      print(qs.length ? `${qs.length} question${qs.length === 1 ? "" : "s"} only you can answer: ${[...new Set(qs.map((q) => q.kind))].join(", ")}.` : "No open questions.");
+      db.close();
+      const { serve } = await import("./serve.ts");
+      await serve(repo, Number(values.port ?? 4280), values.app, values["no-open"] ? {} : { open: "import" });
+      return 0;
+    }
+    case "questions":
+    case "todo": {
+      const Q = await import("./questions.ts");
+      await initParsers();
+      const db = connect(repo);
+      if (cmd === "todo") {
+        const t = Q.todos(repo, db);
+        if (values.json) printJson(t);
+        else print(Q.renderTodos(t));
+        return 0;
+      }
+      if (rest[0] === "answer") {
+        if (!rest[1] || !rest[2]) throw new UserError('cis questions answer <id> <choice> [--note "…"]');
+        const d = Q.answer(repo, db, rest[1], rest[2], values.note);
+        print(`${d.choice}${d.criterion ? ` → ${d.criterion}` : ""}. Recorded in ${Q.DECISIONS}.`);
+        return 0;
+      }
+      const qs = Q.questions(repo, db, { app: values.app, all: values.all });
+      if (values.json) printJson(qs);
+      else print(Q.renderQuestions(qs, limit ?? 20));
       return 0;
     }
     case "serve": {

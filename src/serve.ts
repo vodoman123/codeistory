@@ -33,7 +33,7 @@ function body(req: IncomingMessage): Promise<any> {
   });
 }
 
-export async function serve(repo: string, port: number, app?: string): Promise<void> {
+export async function serve(repo: string, port: number, app?: string, opts: { open?: string } = {}): Promise<void> {
   const { buildView } = await import("./viewer.ts");
   const send = (res: ServerResponse, code: number, type: string, data: string | Buffer) => {
     res.writeHead(code, { "content-type": type, "cache-control": "no-store" });
@@ -55,6 +55,16 @@ export async function serve(repo: string, port: number, app?: string): Promise<v
         if (rel.startsWith("..") || !existsSync(p)) return send(res, 404, "text/plain", "not found");
         return send(res, 200, TYPES[extname(p)] ?? "application/octet-stream", readFileSync(p));
       }
+      if (req.method === "GET" && url.pathname === "/api/questions") {
+        // the import flow's clarify step: open questions, and the work earlier answers created
+        const Q = await import("./questions.ts");
+        const db = connect(repo);
+        try {
+          return send(res, 200, "application/json", JSON.stringify({ questions: Q.questions(repo, db, { app }), todos: Q.todos(repo, db), answered: Object.keys(Q.loadDecisions(repo)).length }));
+        } finally {
+          db.close();
+        }
+      }
       if (req.method === "POST" && url.pathname.startsWith("/api/")) {
         if (req.headers["x-cis"] !== "1") return send(res, 403, "text/plain", "missing x-cis header");
         const b = await body(req);
@@ -66,6 +76,11 @@ export async function serve(repo: string, port: number, app?: string): Promise<v
             return send(res, 200, "application/json", JSON.stringify(setStatus(repo, db, m[1], b.status as Status)));
           }
           if (m) return send(res, 200, "application/json", JSON.stringify(editReq(repo, m[1], b)));
+          const qa = /^\/api\/questions\/([a-z]+-[0-9a-f]{8})$/.exec(url.pathname);
+          if (qa) {
+            const Q = await import("./questions.ts");
+            return send(res, 200, "application/json", JSON.stringify(Q.answer(repo, db, qa[1], String(b.choice ?? ""), b.note ? String(b.note) : undefined)));
+          }
           if (url.pathname === "/api/sync") {
             // read the trackers in codeistory.reqs.json with this machine's credentials, and write the files
             const { syncRequirements } = await import("./trackers.ts");
@@ -88,6 +103,11 @@ export async function serve(repo: string, port: number, app?: string): Promise<v
     server.once("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? new UserError(`port ${port} is in use (another cis serve?): pass --port`) : e));
     server.listen(port, "127.0.0.1", ok);
   });
-  process.stderr.write(`codeistory at http://127.0.0.1:${port} (edits write to reqs/; Ctrl-C to stop)\n`);
+  const url = `http://127.0.0.1:${port}/${opts.open ? `#${opts.open}` : ""}`;
+  process.stderr.write(`codeistory at ${url} (edits write to reqs/; Ctrl-C to stop)\n`);
+  if (opts.open !== undefined) {
+    const { spawn } = await import("node:child_process");
+    spawn(process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", [url], { stdio: "ignore", detached: true }).unref();
+  }
   await new Promise(() => {});
 }

@@ -108,7 +108,8 @@ export function parseReq(text: string, path: string): Req {
     const h = /^##\s+(.+)$/.exec(line);
     if (h) {
       sections.set(name, buf.join("\n").trim());
-      name = h[1].trim().toLowerCase();
+      // "Acceptance criteria", "Acceptance Criteria:" and "Acceptance" are the same section
+      name = h[1].trim().toLowerCase().replace(/[:\s]+$/, "").replace(/^acceptance criteria$/, "acceptance");
       buf = [];
     } else buf.push(line);
   }
@@ -240,12 +241,12 @@ export function matchFlows<T extends FlowRef>(r: Req, flows: T[]): { found: T[];
   return { found, missing };
 }
 
-interface FlowInfo {
+export interface FlowInfo {
   flow: E2E;
   fns: { path: string; start: number; end: number; tested: boolean }[];
   hash: string;
 }
-function flowInfo(repo: string, db: DB, e: views.EntryRow, files: Map<string, string[]>): FlowInfo | null {
+export function flowInfo(repo: string, db: DB, e: views.EntryRow, files: Map<string, string[]>): FlowInfo | null {
   const flow = e2eFlowSync(repo, db, e, 3, 120);
   if (!flow) return null;
   const rd = readinessOfFlow(db, flow, e.kind, globalHandlersCached(repo, db));

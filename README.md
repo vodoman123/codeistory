@@ -193,6 +193,29 @@ and 2 with no evidence: nothing tested that a deactivated account can't log in o
 for those, and a changed requirement (titles can't be blank) built test-first, took it to 30 of 30. A later
 edit that changed the delete message was flagged on the card as drift, and its criterion failed.
 
+### Bringing in an existing project
+
+`cis import` maps a project you already have, then asks only what the code can't settle, instead of asking you to confirm every drafted requirement:
+
+```
+$ cis import
+Found 4 apps, 37 flows, 370 functions (27 test files).
+Requirements: 12, covering 29 of 37 flows.
+4 questions only you can answer: unspecified, race.
+codeistory at http://127.0.0.1:4280/#import
+```
+
+The page opens on the questions, one at a time, each with the code it's about and a few choices:
+
+- **Missing check:** an endpoint without the sign-in or permission check its neighbours have, or open to anyone with nothing describing it. Open on purpose, needs a check, or remove it?
+- **Two at once:** a check-then-act race (two sign-ups with the same email both pass the "taken?" check). Fine, or fix?
+- **Silent failure:** a failure nothing logs or reports. Log it, or fine silently?
+- **Left set:** state left set on one path (a loading flag, a lock). Fix?
+- **Nothing proves it:** a criterion no test checks. Keep the behaviour and add a test, or should it behave differently?
+- **Nothing describes it:** a page or endpoint no requirement covers. Keep it, or remove it?
+
+Each answer is written to `reqs/`: keeping a behaviour adds it as a criterion on the requirement that covers the flow; a fix adds the criterion the code must meet and marks the requirement changed, so it's work for your agent. Answers are kept in `reqs/decisions.json` and aren't asked again. `cis todo` lists the work they created (fixes, tests to add, flows to remove), ticked off as codeistory sees each one proved; `/codeistory:build` in Claude Code works through it. In the terminal: `cis questions`, then `cis questions answer <id> <choice> [--note "…"]`.
+
 ### The picture
 
 `cis view` writes one self-contained HTML page (`.codeistory/view.html`, no server, nothing fetched) and opens

@@ -54,3 +54,16 @@ ticket's own words. Record with `reqs_link_record`. Draft (below) only for flows
 4. Call `reqs_verdict_record`. Code verdicts cite the lines they rest on, with a short quote.
 5. Report: criteria verified, failing (with the reason), and still unverified (what's missing: a test, a
    capture).
+
+## Clarify (questions only the person can answer)
+
+Use this after importing a project, or when the user asks what needs deciding.
+
+1. Call `questions`. Each has a `title`, the `code` it's about, and `choices`.
+2. Ask the user the first few with AskUserQuestion, one question each, using the choices' labels as options (leave
+   out "Ask me later"; they can pick Other). Show the code lines in the question when they're short.
+3. Record each answer with `questions_answer` (the question's `id` and the chosen choice's `id`; put any words the
+   user added in `note`). Never choose for the user, and don't record an answer they didn't give.
+4. Report what changed (criteria added, fixes created) and the to-do list from `questions`' `todos`; offer to build
+   the fixes with /codeistory:build.
+

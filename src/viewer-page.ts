@@ -216,6 +216,28 @@ h2.section { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; 
 .ev { font-size: 12.5px; color: var(--muted); margin: 3px 0 0 23px; }
 .ev.good { color: var(--good); } .ev.bad { color: var(--bad); }
 .acts { display: flex; gap: 8px; margin: 10px 0 6px; flex-wrap: wrap; }
+.qcount { display: inline-flex; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 650; align-items: center; justify-content: center; margin-left: 4px; }
+.qcount:empty { display: none; }
+.qwrap { max-width: 860px; margin: 0 auto; padding: 28px 24px 60px; display: flex; flex-direction: column; gap: 18px; }
+.qprog { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
+.qprog .bar { flex: 1; height: 6px; border-radius: 3px; background: var(--soft); overflow: hidden; }
+.qprog .bar i { display: block; height: 100%; background: var(--good); }
+.qcard { padding: 20px 22px; display: flex; flex-direction: column; gap: 12px; }
+.qcard h2 { font-size: 19px; line-height: 1.4; margin: 0; text-wrap: balance; }
+.qcard .why { font-size: 13.5px; color: var(--ink2); }
+.qcard pre { margin: 0; font: 12px/1.55 var(--mono); background: var(--soft); border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
+.qopts { display: flex; flex-direction: column; gap: 8px; }
+.qopt { text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 9px; padding: 10px 12px; font-size: 14px; cursor: pointer; color: var(--ink); }
+.qopt:hover, .qopt:focus-visible { border-color: var(--accent); background: var(--accent-soft); outline: none; }
+.qopt.later { color: var(--muted); border-style: dashed; }
+.qopt kbd { float: right; font-size: 11px; color: var(--muted); }
+.qnote { width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13.5px; background: var(--panel); color: var(--ink); }
+.qnext { display: flex; flex-direction: column; gap: 4px; }
+.qnext div { font-size: 13px; color: var(--ink2); padding: 6px 0; border-top: 1px solid var(--line); cursor: pointer; }
+.qnext div:hover { color: var(--accent); }
+.qkind { font: 600 11px var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.todo { display: flex; gap: 10px; font-size: 13.5px; padding: 7px 0; border-top: 1px solid var(--line); }
+.todo .m { width: 16px; color: var(--muted); } .todo.done { color: var(--muted); text-decoration: line-through; } .todo.done .m { color: var(--good); }
 .btn { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13.5px; font-weight: 550; }
 .btn:hover { border-color: var(--accent); }
 .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -309,6 +331,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   <select id="app" class="appsel" aria-label="App"></select>
   <nav class="tabs" role="tablist">
     <button role="tab" id="tab-overview" aria-selected="true">Overview</button>
+    <button role="tab" id="tab-questions" aria-selected="false" hidden>Questions <span class="qcount" id="qcount"></span></button>
     <button role="tab" id="tab-reqs" aria-selected="false">Requirements</button>
     <button role="tab" id="tab-flows" aria-selected="false">How it works</button>
     <button role="tab" id="tab-files" aria-selected="false">Files</button>
@@ -324,6 +347,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
 <main>
   <section class="view on" id="view-overview"><div class="scroll" id="overview"></div></section>
   <section class="view" id="view-reqs"><div class="scroll" id="reqsview"></div></section>
+  <section class="view" id="view-questions"><div class="scroll" id="qview"></div></section>
   <section class="view" id="view-flows">
     <aside class="side"><div class="filter"><input type="search" id="ffilter" placeholder="Filter" aria-label="Filter flows" autocomplete="off"></div><div class="list" id="entries"></div></aside>
     <div class="scroll" id="flowscroll"><div class="fpage" id="flow"></div></div>
@@ -460,8 +484,8 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   // ---------------------------------------------------------------- tabs
   function setTab(t) {
     state.tab = t;
-    ["overview", "reqs", "flows", "files"].forEach(function (x) { $("tab-" + x).setAttribute("aria-selected", x === t); $("view-" + x).classList.toggle("on", x === t); });
-    if (t === "overview") drawOverview(); else if (t === "reqs") drawReqs(); else if (t === "flows") { drawEntries(); drawFlow(); } else drawFiles();
+    ["overview", "questions", "reqs", "flows", "files"].forEach(function (x) { $("tab-" + x).setAttribute("aria-selected", x === t); $("view-" + x).classList.toggle("on", x === t); });
+    if (t === "overview") drawOverview(); else if (t === "questions") drawQuestions(); else if (t === "reqs") drawReqs(); else if (t === "flows") { drawEntries(); drawFlow(); } else drawFiles();
   }
   function openFlow(i) { state.flow = i; state.fview = "auto"; state.sstack = []; state.stack = []; state.hl = null; state.pick = null; setTab("flows"); $("flowscroll").scrollTop = 0; }
   function flowIndexOf(step) {
@@ -1307,6 +1331,89 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     return svg;
   }
 
+
+  // ---------------------------------------------------------------- questions (#64)
+  // The import flow's clarify step: what the code can't settle on its own, one question at a time. Each answer
+  // is written to reqs/ (a criterion, or a fix the code must meet) and the work it creates shows underneath.
+  var QS = { list: null, todos: [], answered: 0, cur: 0, busy: false };
+  var KIND_WORDS = { guard: "Missing check", race: "Two at once", silent: "Silent failure", leak: "Left set", untested: "Nothing proves it", unspecified: "Nothing describes it" };
+  function loadQuestions(then) {
+    fetch("/api/questions").then(function (r) { return r.json(); }).then(function (j) {
+      QS.list = j.questions || []; QS.todos = j.todos || []; QS.answered = j.answered || 0;
+      if (QS.cur >= QS.list.length) QS.cur = 0;
+      $("qcount").textContent = QS.list.length ? String(QS.list.length) : "";
+      if (then) then();
+    }, function () { QS.list = []; if (then) then(); });
+  }
+  function drawQuestions() {
+    var root = $("qview");
+    if (!QS.list) { root.innerHTML = ""; root.appendChild(el("div", "qwrap", "Reading the code…")); loadQuestions(drawQuestions); return; }
+    root.innerHTML = "";
+    var w = el("div", "qwrap");
+    root.appendChild(w);
+    var total = QS.list.length + QS.answered;
+    var prog = el("div", "qprog");
+    var bar = el("div", "bar"), fill = el("i");
+    fill.style.width = (total ? Math.round(100 * QS.answered / total) : 100) + "%";
+    bar.appendChild(fill);
+    add(prog, el("span", null, QS.answered + " of " + total + " answered"), bar);
+    w.appendChild(prog);
+    var q = QS.list[QS.cur];
+    if (!q) {
+      var done = el("div", "card qcard");
+      add(done, el("h2", null, total ? "Every question has an answer." : "No questions: the checks found nothing only you can decide."), el("div", "why", "New ones appear when the code changes. Your answers are in reqs/decisions.json and the requirements they changed."));
+      w.appendChild(done);
+    } else {
+      var card = el("div", "card qcard");
+      add(card, el("div", "qkind", (KIND_WORDS[q.kind] || q.kind) + (q.req ? " · " + q.req : "") + " · " + q.at.join(", ")), el("h2", null, q.title), el("div", "why", q.detail));
+      if (q.code) card.appendChild(el("pre", null, q.code));
+      var note = el("input", "qnote");
+      note.id = "qnote"; note.placeholder = "Anything to add? It goes into the criterion (optional)";
+      var opts = el("div", "qopts");
+      q.choices.forEach(function (c, i) {
+        var b = el("button", "qopt" + (c.effect === "later" ? " later" : ""));
+        add(b, el("span", null, c.label), el("kbd", null, String(i + 1)));
+        if (c.criterion) b.title = "Writes: " + c.criterion;
+        b.onclick = function () { answerQ(q, c, note.value); };
+        opts.appendChild(b);
+      });
+      add(card, opts, note);
+      w.appendChild(card);
+      if (QS.list.length > 1) {
+        var nx = el("div", "qnext");
+        nx.appendChild(el("div", "sec", "Next"));
+        QS.list.forEach(function (o, i) { if (i === QS.cur) return; var d = el("div", null, (KIND_WORDS[o.kind] || o.kind) + ": " + o.title); d.onclick = function () { QS.cur = i; drawQuestions(); }; nx.appendChild(d); });
+        w.appendChild(nx);
+      }
+    }
+    if (QS.todos.length) {
+      var t = el("div", "card qcard");
+      add(t, el("h2", null, "What your answers created"), el("div", "why", "Fixes and tests for your coding agent: /codeistory:build in Claude Code works through them. Each one ticks off when codeistory sees it proved."));
+      QS.todos.forEach(function (x) {
+        var r = el("div", "todo" + (x.done ? " done" : ""));
+        add(r, el("span", "m", x.done ? "✓" : "○"), el("span", null, (x.kind === "fix" ? "Fix: " : x.kind === "test" ? "" : "") + x.text), x.req ? el("span", "mono muted", x.req) : null);
+        t.appendChild(r);
+      });
+      w.appendChild(t);
+    }
+  }
+  function answerQ(q, c, note) {
+    if (QS.busy) return;
+    QS.busy = true;
+    api("/api/questions/" + q.id, { choice: c.id, note: note || undefined }).then(function () {
+      QS.busy = false;
+      loadQuestions(drawQuestions);
+    }, function (e) { QS.busy = false; alert("Not saved: " + e.message); });
+  }
+  document.addEventListener("keydown", function (e) {
+    if (state.tab !== "questions" || !QS.list || !QS.list[QS.cur]) return;
+    var t = e.target && e.target.tagName;
+    if (t === "INPUT" || t === "TEXTAREA") return;
+    var n = Number(e.key);
+    var q = QS.list[QS.cur];
+    if (n >= 1 && n <= q.choices.length) answerQ(q, q.choices[n - 1], $("qnote") ? $("qnote").value : "");
+  });
+
   // ---------------------------------------------------------------- requirements (#62)
   // What people agreed the code should do, on the flows it governs, with the evidence that it does. Served by
   // cis serve, the page can confirm, change, reject and add requirements: edits are written to reqs/*.md.
@@ -1776,9 +1883,15 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   $("tab-overview").onclick = function () { setTab("overview"); };
   $("tab-flows").onclick = function () { setTab("flows"); };
   $("tab-reqs").onclick = function () { setTab("reqs"); };
+  $("tab-questions").onclick = function () { setTab("questions"); };
   $("tab-files").onclick = function () { setTab("files"); };
   $("app").onchange = function () { state.app = Number(this.value); state.folder = ""; state.sel = null; state.flow = app().journey ? -1 : 0; state.filter = ""; $("ffilter").value = ""; state.allAtt = false; setTab(state.tab); };
   state.flow = app().journey ? -1 : 0;
+  // served: the clarify step is a tab, and opens first while it has questions (cis import)
+  if (SERVED) {
+    $("tab-questions").hidden = false;
+    loadQuestions(function () { setTab(/questions/.test(location.hash) || (QS.list.length && /import/.test(location.hash)) ? "questions" : state.tab || "overview"); });
+  }
   setTab("overview");
 })();
 </script>

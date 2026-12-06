@@ -313,6 +313,24 @@ export async function serveMcp(repo: string): Promise<void> {
   );
 
   server.registerTool(
+    "questions",
+    { title: "Questions only the person can answer", description: "The import flow's clarify step: what the code can't settle on its own, from codeistory's checks (an endpoint missing the guard its neighbours have, check-then-act races, failures nothing reports, state left set, criteria nothing proves, flows no requirement covers). Ask the person each one with its choices (AskUserQuestion), then record the answer with questions_answer. Never answer for them.", inputSchema: { app: z.string().optional(), limit: z.number().optional() } },
+    guard(async (a: { app?: string; limit?: number }) => {
+      await initParsers();
+      const Q = await import("./questions.ts");
+      return json({ questions: Q.questions(repo, db(), { app: a.app }).slice(0, a.limit ?? 10), todos: Q.todos(repo, db()) });
+    }),
+  );
+  server.registerTool(
+    "questions_answer",
+    { title: "Record the person's answer", description: "Record the choice the person made for a question (its id and the choice id), with their words as a note if they gave any. A kept behaviour becomes a criterion on the requirement that covers it; a fix becomes a criterion the code must meet (the requirement turns changed, so it's work to build). Only record what the person chose.", inputSchema: { id: z.string(), choice: z.string(), note: z.string().optional() } },
+    guard(async (a: { id: string; choice: string; note?: string }) => {
+      await initParsers();
+      const Q = await import("./questions.ts");
+      return json(Q.answer(repo, db(), a.id, a.choice, a.note));
+    }),
+  );
+  server.registerTool(
     "reqs_import",
     { title: "Import requirements from trackers", description: "Read the trackers in codeistory.reqs.json (GitHub Issues, Jira, Linear, GitLab, Azure Boards, Shortcut; credentials from the environment) and write or update requirements. A ticket whose text changed updates its requirement; a confirmed one becomes changed. Flows are linked from commits that name the ticket.", inputSchema: {} },
     guard(async () => {
