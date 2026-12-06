@@ -223,7 +223,9 @@ function resolveCall(ctx: Ctx, path: string, call: string, locals: Set<string> =
     if (hits.length === 1) return fnTarget(ctx, call, hits[0].id, hits[0].path);
     // `supabase.from()` where supabase comes from a module that wraps a database client
     const key = [...ctx.links.paths()].find((p) => moduleKey(p) === ctx.links.importKeyOf(path, binding.spec));
-    const wrapped = key ? (ctx.facts.get(key)?.imports ?? []).map(boundaryOf).find(Boolean) : undefined;
+    // ...but not a function the module defines (handleError.bind(), in a module that imports axios for a type)
+    const isFn = !!key && (/^(bind|call|apply)$/.test(prop) || ctx.links.idsOf(key).some((id) => id.endsWith(`::${binding.imported === "default" ? root : binding.imported}`)));
+    const wrapped = key && !isFn ? (ctx.facts.get(key)?.imports ?? []).map(boundaryOf).find(Boolean) : undefined;
     if (wrapped) return { call, kind: "boundary", boundary: wrapped, pkg: binding.spec };
     return null;
   }

@@ -38,6 +38,8 @@ Commands:
   status                           what the index holds
   tui                              the same, by keyboard in the terminal: map, files, functions, flows, card
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
+  launch [app] [--out dir]         a launch readiness review per app, drafted from the code: verdict, risks with
+                                   evidence, journeys with screenshots, how it's run, open questions (md + html)
   shots [--init] [--only screens|api] [--app A]
                                    screenshots of every screen (Playwright) and responses of API routes (GET only
                                    unless configured), from a running app; addresses and login in codeistory.shots.json
@@ -108,6 +110,7 @@ export async function main(argv: string[]): Promise<number> {
       depth: { type: "string" },
       lanes: { type: "string" },
       init: { type: "boolean", default: false },
+      out: { type: "string" },
       only: { type: "string" },
       "allow-remote": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -350,6 +353,25 @@ export async function main(argv: string[]): Promise<number> {
         if (!r) throw new UserError(`no ${file} to import`);
         print(`Imported ${r.imported}; ${r.known} already here; ${r.stale} for code that has changed${r.rejected ? `; ${r.rejected} rejected by the checks` : ""}.`);
       } else throw new UserError("cis ai export | cis ai import [file]");
+      return 0;
+    }
+    case "launch": {
+      const { buildLaunch, launchApps, writeLaunch } = await import("./launch.ts");
+      const { join } = await import("node:path");
+      await initParsers();
+      const db = connect(repo);
+      const apps = rest[0] ?? values.app ? [views.findApp(db, (rest[0] ?? values.app)!).app.name] : launchApps(db);
+      if (!apps.length) throw new UserError("No app has entry points (routes, pages, commands, jobs) to review.");
+      const out = values.out ? resolve(values.out) : join(repo, ".codeistory", "launch");
+      const reviews = [];
+      for (const a of apps) {
+        const r = buildLaunch(repo, db, a);
+        if (!r.entries.length) continue;
+        const paths = writeLaunch(repo, r, out);
+        reviews.push({ ...r, files: paths });
+        if (!values.json) print(`${r.app.padEnd(28)} ${r.verdict.padEnd(17)} ${String(r.risks.filter((x) => x.severity === "high").length).padStart(3)} high ${String(r.risks.filter((x) => x.severity === "medium").length).padStart(3)} medium   ${paths.html}`);
+      }
+      if (values.json) printJson(reviews);
       return 0;
     }
     case "shots": {

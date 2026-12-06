@@ -157,7 +157,7 @@ export interface Failure {
   path: string[]; // the functions from the entry to the failure
 }
 
-const EXPECTED = /NOT_FOUND|NotFound|UNAUTHORI[SZ]ED|FORBIDDEN|INVALID|BAD_REQUEST|LIMIT|ALREADY|CONFLICT|EXPIRED|status_code\s*=\s*4\d\d|\b40[0-9]\b|\b4[1-2][0-9]\b|ValidationError|PermissionDenied|Unauthori[sz]ed|Forbidden/;
+const EXPECTED = /\.retry\(|NOT_FOUND|NotFound|UNAUTHORI[SZ]ED|FORBIDDEN|INVALID|BAD_REQUEST|LIMIT|ALREADY|CONFLICT|EXPIRED|status_code\s*=\s*4\d\d|\b40[0-9]\b|\b4[1-2][0-9]\b|ValidationError|PermissionDenied|Unauthori[sz]ed|Forbidden/;
 
 interface Frame {
   catchSignals: Signal[] | null; // the catch's own signals; null = no catch (try/finally)

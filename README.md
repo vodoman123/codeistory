@@ -85,6 +85,7 @@ cis history parseInvoice                  # every change to one function, oldest
 cis flow serveStatic                      # how a function runs: branches, loops, early exits, calls
 cis view                                  # the codebase as a picture: overview, flows, files; one local HTML page
 cis shots                                 # screenshots of pages and responses of GET routes, from the running app
+cis launch                                # a launch readiness review per deployable app, drafted from the code
 cis tui                                   # the same, by keyboard in the terminal
 cis hunt                                  # where bugs are most likely, with the facts behind each target
 cis docs                                  # docs that may be stale: older than the code they describe
@@ -127,6 +128,27 @@ it. Pick an app at the top; three views:
   by week; with nothing picked, the commits that opened or closed the most gaps, each with its card.
 
 It follows the system's light or dark mode. Press `/` to search.
+
+### Launch readiness
+
+`cis launch` drafts a launch readiness review (an operational readiness review, a go-live checklist) for each
+app you deploy, from the code: `.codeistory/launch/<app>/launch-readiness.md` and a styled `.html` beside it
+(`--out docs/launch` to keep them in the repo and review changes in pull requests). A deployable app is reviewed
+with the workspace packages it ships. Each review has:
+
+- **a verdict** (ready, ready with risks, not ready) and the rules that set it;
+- **top risks**, each with its evidence (`path:line`) and where it came from: the code, alert rules, a live
+  check, the repo, or a model's text checked against the lines it cites;
+- **the main journey**, step by step with screenshots, and for every entry point: tests (including end-to-end
+  tests that call it over HTTP), ways to fail and whether anything reports them, the success signal, whether
+  alerts watch it, guards its siblings have that it lacks, the live check, and what it reaches outside the code;
+- **how it's run**: health check, error tracking, tracing, metrics, alerts, feature flags, rate limiting,
+  migrations and whether they can be undone, outbound calls without a timeout, CI running tests, deploy
+  config, runbooks and owners, load tests, and committed placeholder secrets (low when the code refuses them);
+- **open questions only an owner can answer** (capacity, rollback, on-call, dependencies, data, rollout,
+  security, configuration), each with what the code suggests.
+
+Nothing the code can't show is guessed. A sample: [the full-stack FastAPI template's API](docs/examples/launch-readiness-fastapi-template.md).
 
 ### Screenshots
 

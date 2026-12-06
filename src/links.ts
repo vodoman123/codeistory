@@ -332,8 +332,10 @@ export class LinkIndex {
   }
 
   resolve(callerPath: string, name: string): Entry[] {
-    let cands = this.byShort.get(name);
-    if (!cands) return [];
+    // a Python call never runs a TypeScript function (a model class User() isn't the frontend's <User>)
+    const family = (p: string) => (p.endsWith(".py") ? "py" : "js");
+    let cands = this.byShort.get(name)?.filter((c) => family(c.path) === family(callerPath));
+    if (!cands?.length) return [];
     const same = cands.filter((c) => c.path === callerPath);
     if (same.length) return same;
     // The file's own import says where the name comes from: `import { build } from "./indexer"`, or a lazy
@@ -349,6 +351,9 @@ export class LinkIndex {
       // re-exported through a barrel: anything the imported module reaches
       const via = !key ? [] : (this.byShort.get(want) ?? []).filter((c) => !c.fn.nested && this.reachOfKey(key).has(moduleKey(c.path)));
       if (new Set(via.map((c) => moduleKey(c.path))).size === 1) return via;
+      // imported from a module here that has no function by that name: a class or a constant, not some other
+      // function that happens to share the name
+      if (key) return [];
     }
     cands = cands.filter((c) => !c.fn.nested);
     const imports = this.reach(callerPath);

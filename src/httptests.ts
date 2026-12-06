@@ -27,14 +27,26 @@ const wordsOf = (id: string) =>
   );
 const sameWords = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((w) => b.has(w));
 
-/** "/sign/:token" or "/envelope/{id}" as a pattern for a test's path, where ${…} became "X". */
-function pathPattern(p: string): RegExp {
-  const parts = p
-    .replace(/\/$/, "")
-    .split("/")
-    .map((seg) => (/^[:{[$*]|^\(.*\)$/.test(seg) ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-  return new RegExp(`(^|X)${parts.join("/")}/?$`);
+/**
+ * "/sign/:token" or "/envelope/{id}" as patterns for a test's path, where ${…} or {…} became "X". A leading X can
+ * stand for the start of the URL (f"{settings.API_V1_STR}/items/{id}" is /api/v1/items/{id}), as long as what's
+ * left has a literal segment: "X/{id}" alone would match any route.
+ */
+function pathPatterns(p: string): { rx: RegExp; score: number }[] {
+  const segs = p.replace(/\/$/, "").split("/").slice(1);
+  const param = (seg: string) => /^[:{[$*]|^\(.*\)$/.test(seg);
+  const part = (seg: string) => (param(seg) ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  // score: literal segments matched first (/users/me beats /users/{user_id}), then the less X stands for
+  const score = (rest: string[], k: number) => rest.filter((x) => !param(x)).length * 100 - k;
+  const out = [{ rx: new RegExp(`(^|X)/${segs.map(part).join("/")}/?$`), score: score(segs, 0) }];
+  for (let k = 1; k < segs.length; k++) {
+    const rest = segs.slice(k);
+    if (rest.some((x) => !param(x))) out.push({ rx: new RegExp(`^X/${rest.map(part).join("/")}/?$`), score: score(rest, k) });
+  }
+  return out;
 }
+/** How well a test's path matches an entry's: 0 for no match. */
+const matchScore = (p: string, s: string) => Math.max(0, ...pathPatterns(p).filter((x) => x.rx.test(s)).map((x) => x.score + 1000));
 
 export interface EntryTest {
   app: string;
@@ -76,7 +88,7 @@ export function linkHttpTests(repo: string, facts: Map<string, FileFacts>, entri
   // test reached them without saying which code ran.
   const routes = entries.filter((e) => {
     if (e.kind !== "route" && e.kind !== "screen") return false;
-    const [verb, path = ""] = e.label.split(" ");
+    const [verb, path = ""] = (e.url ?? e.label).split(" ");
     return !/^(USE|ROUTE|ALL|ANY|OPTIONS)$/.test(verb) && path !== "/" && !path.includes("*");
   });
   const out: EntryTest[] = [];
@@ -98,14 +110,26 @@ export function linkHttpTests(repo: string, facts: Map<string, FileFacts>, entri
       if (e) link(e, test);
     }
     // URL paths in strings, with ${…} as X
-    for (const m of src.matchAll(/[`'"]((?:\$\{[^}]*\})?\/[^`'"\s]{1,120})[`'"]/g)) {
-      const s = m[1].replace(/\$\{[^}]*\}/g, "X").replace(/\?.*$/, "");
+    for (const m of src.matchAll(/[`'"]((?:\$?\{[^}]*\})?\/[^`'"\s]{1,120})[`'"]/g)) {
+      const s = m[1].replace(/\$?\{[^}]*\}/g, "X").replace(/\?.*$/, "");
       if (!s.includes("/")) continue;
-      const hits = routes.filter((e) => pathPattern(e.label.replace(/^\S+ /, "")).test(s));
-      const paths = new Set(hits.map((h) => h.label.replace(/^\S+ /, "")));
+      const pathOf = (e: Entry) => (e.url ?? e.label).replace(/^\S+ /, "");
+      // X/items/ matches the API's /api/v1/items/ and the frontend's /items page: keep the ones nearest the test
+      const near = (e: Entry) => {
+        const a = e.path.split("/"), b = test.split("/");
+        let i = 0;
+        while (i < a.length - 1 && i < b.length - 1 && a[i] === b[i]) i++;
+        return i;
+      };
+      let hits = routes.filter((e) => matchScore(pathOf(e), s) > 0);
+      const best = Math.max(0, ...hits.map(near));
+      if (new Set(hits.map(pathOf)).size > 1) hits = hits.filter((e) => near(e) === best);
+      const top = Math.max(0, ...hits.map((e) => matchScore(pathOf(e), s)));
+      if (new Set(hits.map(pathOf)).size > 1) hits = hits.filter((e) => matchScore(pathOf(e), s) === top);
+      const paths = new Set(hits.map(pathOf));
       if (hits.length && paths.size === 1) for (const h of hits) link(h, test);
       for (const o of openapi) {
-        if (!pathPattern(o.path).test(s)) continue;
+        if (!(matchScore(o.path, s) > 0)) continue;
         const file = metaUse.get(o.metaName);
         const e = file ? procs.find((x) => x.path === file) : undefined;
         if (e) link(e, test);
