@@ -16,6 +16,8 @@ import { buildCard, renderCard, type Card } from "./card.ts";
 import * as gitlog from "./gitlog.ts";
 import { build } from "./indexer.ts";
 import * as owners from "./owners.ts";
+import * as accept from "./accept.ts";
+import { resolve } from "node:path";
 
 export const MARKER = "<!-- codeistory-card -->";
 
@@ -43,6 +45,8 @@ const LANE_WORD: Record<string, string> = { quick: "Quick lane", normal: "Normal
 /** The card as a PR comment: headline, where to look, fix before review, findings, and the rest folded. */
 export function cardMarkdown(card: Card): string {
   const lines: string[] = [MARKER];
+  // outcomes first: what the change does to what people agreed, before the code (#70)
+  if (card.outcomes?.length) lines.push(...outcomeMarkdown(card.outcomes), "");
   const lane = LANE_WORD[card.lane.lane];
   lines.push(`### ${lane}${card.laneReasons.length ? ` · ${card.laneReasons.join(" · ")}` : ""}`);
   const c = card.counts;
@@ -75,6 +79,53 @@ export function cardMarkdown(card: Card): string {
   }
   lines.push(`<sub>codeistory · lanes v${card.lane.version} (docs/LANES.md) · base ${card.base.sha.slice(0, 7)}</sub>`);
   return lines.join("\n");
+}
+
+export function outcomeMarkdown(os: import("./accept.ts").Outcome[]): string[] {
+  const { wordsMarkdown } = accept;
+  const proved = os.reduce((n, o) => n + o.proved, 0);
+  const of = os.reduce((n, o) => n + o.of, 0);
+  const failing = os.filter((o) => o.failing.length);
+  const waiting = os.filter((o) => o.accepted === false);
+  const head = [`This change touches ${os.length} requirement${os.length === 1 ? "" : "s"}.`, `${proved} of ${of} criteria proved.`];
+  if (failing.length) head.push(`**${failing.map((o) => `${o.id} ${o.failing.join(", ")}`).join("; ")} ${failing.reduce((n, o) => n + o.failing.length, 0) === 1 ? "fails" : "fail"}.**`);
+  if (waiting.length) head.push(`Waiting on product OK for ${waiting.map((o) => o.id).join(", ")}.`);
+  const out = ["### Outcome review", head.join(" "), "", "| Requirement | What changes | Proved | Product OK |", "|---|---|---|---|"];
+  for (const o of os) {
+    const what = o.changes.length ? o.changes.map((c) => `${c.id}${c.kind === "added" ? " (new)" : c.kind === "removed" ? " (removed)" : ""}: ${wordsMarkdown(c.words)}`).join("<br>") : o.codeOnly ? "Its code changed; its criteria didn't" : "New requirement";
+    const ok = o.accepted === null ? "—" : o.accepted ? "✓ accepted" : "waiting";
+    out.push(`| **${o.id}** ${o.title.replace(/\|/g, "\\|")} | ${what} | ${o.failing.length ? `✗ ${o.proved}/${o.of}` : `${o.proved}/${o.of}`} | ${ok} |`);
+  }
+  out.push("", "<sub>Proved: by tests codeistory read from this run's JUnit report, or captures it took itself; a model's reading never counts alone. Accept or send back in `cis serve` (Inbox).</sub>");
+  return out;
+}
+
+/** Two checks on outcomes: whether agreed criteria still hold, and (opt-in) whether changed ones were accepted. */
+export async function outcomeChecks(g: GitHub, headSha: string, os: import("./accept.ts").Outcome[], productOk: boolean, say: (m: string) => void): Promise<void> {
+  const failing = os.filter((o) => o.failing.length);
+  const unproved = os.filter((o) => o.proved < o.of);
+  const runs: unknown[] = [
+    {
+      name: "codeistory · outcomes",
+      head_sha: headSha,
+      status: "completed",
+      // a criterion people agreed to that now fails is the one thing worth stopping for
+      conclusion: failing.length ? "failure" : unproved.length ? "neutral" : "success",
+      output: { title: failing.length ? `${failing.map((o) => `${o.id} ${o.failing.join(", ")}`).join("; ")} fail` : unproved.length ? `${unproved.length} requirement${unproved.length === 1 ? "" : "s"} not fully proved` : "Every agreed criterion it touches holds", summary: outcomeMarkdown(os).join("\n").slice(0, 65000) },
+    },
+  ];
+  if (productOk) {
+    const waiting = os.filter((o) => o.accepted === false);
+    runs.push({ name: "codeistory · product OK", head_sha: headSha, status: "completed", conclusion: waiting.length ? "action_required" : "success", output: { title: waiting.length ? `Waiting on product OK for ${waiting.map((o) => o.id).join(", ")}` : "Every changed requirement is accepted", summary: "A requirement whose words this change edits is accepted when its file is confirmed again (Accept in cis serve, or cis reqs confirm), and that's committed to the branch." } });
+  }
+  for (const r of runs) {
+    try {
+      await gh(g, "POST", `/repos/${g.repo}/check-runs`, r);
+    } catch (e) {
+      say(`no outcome check (needs \`checks: write\`): ${e instanceof Error ? e.message.split("\n")[0] : e}`);
+      return;
+    }
+  }
 }
 
 /** Create the card comment, or edit the one already there. Returns the comment id. */
@@ -175,12 +226,25 @@ export async function runAction(repo: string, opts: { comment?: boolean; fetch?:
   const mb = gitlog.mergeBase(repo, base, head);
   if (!mb) throw new Error("no merge-base between base and head: check out with `fetch-depth: 0`");
   await build(repo, { progress: say });
+  // test results from this run, so criteria are proved for the code under review
+  if (process.env.INPUT_JUNIT) {
+    const { readJunit } = await import("./reqs.ts");
+    const { connect } = await import("./store.ts");
+    const { existsSync } = await import("node:fs");
+    const paths = process.env.INPUT_JUNIT.split(/[,\n]/).map((p) => p.trim()).filter(Boolean).map((p) => resolve(repo, p)).filter((p) => existsSync(p));
+    if (paths.length) {
+      const db = connect(repo);
+      say(`read ${readJunit(repo, paths, db).length} test results`);
+      db.close();
+    }
+  }
   const lanes = process.env.INPUT_LANES ? Number(process.env.INPUT_LANES) : undefined;
   const card = await buildCard(repo, { base: mb, head, baseRef: "base", headRef: "head" }, { lanes });
   const md = cardMarkdown(card);
   summary(md);
   output("lane", card.lane.lane);
   if (g.token) await laneCheck(g, head, card, md, say);
+  if (g.token && card.outcomes?.length) await outcomeChecks(g, head, card.outcomes, process.env.INPUT_PRODUCT_OK === "true", say);
   if (pr !== null && opts.comment !== false && g.token) {
     const id = await upsertComment(g, pr, md);
     say(`card comment ${id} updated on #${pr}`);

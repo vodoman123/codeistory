@@ -141,3 +141,60 @@ export function accept(repo: string, db: DB, id: string) {
   writeFileSync(join(repo, SENT_FILE), JSON.stringify(all, null, 1));
   return setStatus(repo, db, id, "confirmed");
 }
+
+// ---------------------------------------------------------------- outcome review on the PR (#70)
+
+export interface Outcome {
+  id: string;
+  title: string;
+  status: string;
+  proved: number;
+  of: number;
+  failing: string[]; // criteria that fail
+  changes: { id: string; kind: "changed" | "added" | "removed"; words: Word[] }[];
+  accepted: boolean | null; // its words changed here: has a person accepted it (status confirmed)? null: nothing to accept
+  codeOnly: boolean; // its code changed, its words didn't
+}
+
+/** What a change does to agreed outcomes: the requirements it touches, their words against the base, their proof. */
+export function outcomeReview(repo: string, db: DB, base: string, ids: string[]): Outcome[] {
+  if (!ids.length) return [];
+  const cov = coverage(repo, db);
+  const out: Outcome[] = [];
+  for (const r of cov.reqs.filter((x) => ids.includes(x.id))) {
+    const oldText = git(repo, ["show", `${base}:${r.path}`]);
+    const old = oldText ? parseReq(oldText, r.path) : null;
+    const changes: Outcome["changes"] = [];
+    for (const c of r.criteria) {
+      const was = old?.criteria.find((x) => x.id === c.id);
+      if (!was || was.text.trim() !== c.text.trim()) changes.push({ id: c.id, kind: was ? "changed" : "added", words: wordDiff(was?.text ?? "", c.text) });
+    }
+    for (const c of old?.criteria ?? []) if (!r.criteria.some((x) => x.id === c.id)) changes.push({ id: c.id, kind: "removed", words: [{ t: c.text, op: "-" }] });
+    out.push({
+      id: r.id,
+      title: r.title,
+      status: r.status,
+      proved: r.verified,
+      of: r.criteria.length,
+      failing: r.criteria.filter((c) => c.state === "failing").map((c) => c.id),
+      changes,
+      accepted: changes.length || !old ? r.status === "confirmed" : null,
+      codeOnly: !changes.length && !!old,
+    });
+  }
+  return out;
+}
+
+/** Markdown for a PR comment: removed words struck through, added words bold. */
+export function wordsMarkdown(words: Word[]): string {
+  const esc = (t: string) => t.replace(/([|*_~`\\])/g, "\\$1");
+  return words
+    .map((w, i) => {
+      if (w.op === "=" || !w.t.trim()) return w.op === "=" ? esc(w.t) : w.t;
+      const mark = w.op === "+" ? "**" : "~~";
+      // a removal straight before an addition reads as two words, not one
+      const gap = w.op === "-" && words[i + 1]?.op === "+" && !/\s$/.test(w.t) ? " " : "";
+      return `${w.t.match(/^\s*/)![0]}${mark}${esc(w.t.trim())}${mark}${w.t.match(/\s*$/)![0]}${gap}`;
+    })
+    .join("");
+}

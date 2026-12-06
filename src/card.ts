@@ -66,6 +66,8 @@ export interface Card {
   findings: (Finding & { name: string; path: string })[];
   /** Requirements (#62) this change touches, and flows it changes that no requirement covers. */
   requirements?: import("./reqs.ts").ReqImpact | null;
+  /** The agreed outcomes it touches, their words against the base, and whether a person accepted them (#70). */
+  outcomes?: import("./accept.ts").Outcome[];
 }
 
 export interface CardRange {
@@ -177,6 +179,7 @@ export async function buildCard(repo: string, range: CardRange, opts: { lanes?: 
         ...(range.head ? [] : gitlog.git(repo, ["ls-files", "--others", "--exclude-standard", "--", REQS_DIR], false).split("\n")),
       ].filter(Boolean);
       card.requirements = reqImpact(repo, db, card.items.map((i) => i.id), reqFiles);
+      if (card.requirements?.touched.length) card.outcomes = (await import("./accept.ts")).outcomeReview(repo, db, range.base, card.requirements.touched.map((t) => t.id));
     }
     if (range.head === null) {
       const { ticketChecks } = await import("./infer.ts");
@@ -477,6 +480,11 @@ export function renderCard(card: Card, all = false): string {
     const { renderImpact } = reqsMod;
     out.push("", "Requirements");
     out.push(...renderImpact(card.requirements));
+    // the words that changed, and whether a person accepted them (#70)
+    for (const o of card.outcomes ?? []) {
+      for (const c of o.changes) out.push(`       ${o.id} ${c.id}${c.kind === "added" ? " (new)" : ""}: ${c.words.map((w) => (w.op === "=" ? w.t : w.op === "+" ? `{+${w.t}+}` : `[-${w.t}-]`)).join("")}`);
+      if (o.accepted === false) out.push(`       ${o.id}: waiting on product OK (accept it in cis serve)`);
+    }
   }
   if (card.findings.length) {
     out.push("", "Review findings (inferred)");

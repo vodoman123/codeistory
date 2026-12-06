@@ -72,6 +72,23 @@ change map current (cached between runs). Copy [examples/codeistory.yml](example
 - uses: vodoman123/codeistory@main
 ```
 
+When the PR touches requirements, the comment leads with an **outcome review**: each requirement it touches,
+what changes in its criteria (removed words struck through, added words in bold), how many are proved, and
+whether a person has accepted the change. Give it this run's test results so proof is for the code under review:
+
+```yaml
+- run: pytest --junitxml=junit.xml          # or vitest --reporter=junit, …
+- uses: vodoman123/codeistory@main
+  with:
+    junit: junit.xml
+    product-ok: true                        # optional: wait for acceptance before merging
+```
+
+Two checks come with it: **codeistory · outcomes** fails only when a criterion people agreed to fails (a refactor
+that keeps every criterion green passes; one not yet proved is neutral), and, with `product-ok: true`,
+**codeistory · product OK** waits until every requirement whose words the PR changes is accepted (Accept in
+`cis serve`, committed to the branch). Make either required in branch protection to block merging on it.
+
 It also adds a check named after the lane (`codeistory · careful lane`, always neutral: a lane informs review
 and never blocks a merge by itself). The workflow needs `pull-requests: write` and `issues: write`, and
 `checks: write` for the lane check. No model runs in CI by default; AI review
