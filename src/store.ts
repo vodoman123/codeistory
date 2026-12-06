@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 export type DB = DatabaseSync;
 
-const SCHEMA_VERSION = "20"; // bump whenever parse output or the schema changes, to drop stale cache
+const SCHEMA_VERSION = "21"; // bump whenever parse output or the schema changes, to drop stale cache
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -103,7 +103,8 @@ CREATE TABLE IF NOT EXISTS entries (
   app TEXT, kind TEXT, label TEXT, path TEXT, line INTEGER,
   target_id TEXT,              -- the function the flow starts at, when named and indexed
   span_start INTEGER, span_end INTEGER,  -- an inline handler's lines (or a whole script)
-  module INTEGER
+  module INTEGER,
+  url TEXT                     -- the label with its routers' mount prefixes, when they add any (#59)
 );
 CREATE INDEX IF NOT EXISTS entries_app ON entries(app);
 
@@ -168,10 +169,11 @@ export function connect(repo: string, create = false): DB {
     throw new NoIndexError(`The index at ${path} was built by another version of codeistory. Run \`cis index\` to rebuild it.`);
   }
   if (row?.value !== SCHEMA_VERSION) {
-    db.exec(
-      "DELETE FROM file_cache; DELETE FROM files; DELETE FROM functions; DELETE FROM blob_facts; DELETE FROM apps; DELETE FROM entries; DELETE FROM line_cov; DELETE FROM branch_cov; DELETE FROM stale_docs; DELETE FROM indirect_tests; DELETE FROM search; DELETE FROM entry_tests; " +
-        "DELETE FROM commits; DELETE FROM lineages; DELETE FROM fn_events; DELETE FROM meta;",
-    );
+    // Drop and recreate what's derived from the code, so new columns appear. What models wrote (inferences) and
+    // the blame cache survive: neither depends on codeistory's version.
+    const derived = ["file_cache", "files", "functions", "blob_facts", "apps", "entries", "line_cov", "branch_cov", "stale_docs", "indirect_tests", "search", "entry_tests", "commits", "lineages", "fn_events", "meta"];
+    db.exec(derived.map((t) => `DROP TABLE IF EXISTS ${t};`).join(" "));
+    db.exec(SCHEMA);
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('schema', ?)").run(SCHEMA_VERSION);
   }
   return db;

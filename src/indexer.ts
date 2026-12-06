@@ -6,6 +6,7 @@
  * the cached per-file facts.
  */
 
+import { entryUrls } from "./mounts.ts";
 import { buildSearch } from "./search.ts";
 import { linkHttpTests } from "./httptests.ts";
 import { createHash } from "node:crypto";
@@ -298,10 +299,12 @@ export async function build(
 
   // ---- entry points (#31)
   db.exec("DELETE FROM entries");
-  const insEntry = db.prepare("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,?)");
+  const insEntry = db.prepare("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,?,?)");
   const allEntries = collectEntries(ws.apps, facts, links);
+  const urls = entryUrls(repo, facts, links, allEntries);
   for (const e of allEntries) {
-    insEntry.run(e.app, e.kind, e.label, e.path, e.line, e.targetId, e.span?.[0] ?? null, e.span?.[1] ?? null, e.module ? 1 : 0);
+    e.url = urls.get(e) ?? null;
+    insEntry.run(e.app, e.kind, e.label, e.path, e.line, e.targetId, e.span?.[0] ?? null, e.span?.[1] ?? null, e.module ? 1 : 0, e.url);
   }
   // tests that reach entry points from outside (HTTP, a browser, a tRPC client): #53
   db.exec("DELETE FROM entry_tests");

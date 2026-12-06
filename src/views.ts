@@ -84,6 +84,7 @@ export interface EntryRow {
   targetId: string | null;
   span: [number, number] | null;
   module: boolean;
+  url: string | null; // with mount prefixes (#59)
   tests: number | null;
   gaps: string[];
 }
@@ -96,7 +97,7 @@ export function entryRows(db: DB, app?: string): EntryRow[] {
     const f = r.target_id ? (fn.get(r.target_id) as any) : null;
     return {
       app: r.app, kind: r.kind, label: r.label, path: r.path, line: r.line, targetId: r.target_id,
-      span: r.span_start ? [r.span_start, r.span_end] : null, module: !!r.module,
+      span: r.span_start ? [r.span_start, r.span_end] : null, module: !!r.module, url: r.url ?? null,
       tests: f ? JSON.parse(f.tests).length : null, gaps: f ? JSON.parse(f.gaps) : [],
     };
   });

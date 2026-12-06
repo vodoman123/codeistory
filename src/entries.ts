@@ -21,6 +21,7 @@ export interface Entry {
   targetId: string | null; // the function the flow starts at, when it's a named, indexed function
   span: [number, number] | null; // the handler's lines when it's inline (or the whole module for scripts)
   module: boolean; // the entry runs a file's top level (a bin script)
+  url?: string | null; // "GET /api/v1/items/{id}": the label with the prefixes its router is mounted under (#59)
 }
 
 const HTTP_VERBS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];

@@ -138,7 +138,7 @@ function importBindings(root: Node, lang: Lang): Binding[] {
 
 /** An entry point seen in the syntax: a route registration, a serve() call, a __main__ block, a CLI command. */
 export interface EntryFact {
-  kind: "route" | "handler" | "cli" | "job" | "tool" | "procedure";
+  kind: "route" | "screen" | "handler" | "cli" | "job" | "tool" | "procedure";
   label: string; // "GET /users/:id", "serve", "cli main"
   line: number;
   target?: string; // a function name to resolve, when the handler is named
@@ -183,6 +183,21 @@ function findEntries(root: Node, lang: Lang): { entries: EntryFact[]; defaultExp
       if (t === "call_expression") {
         const fn = field(n, "function");
         const args = namedKids(field(n, "arguments") ?? n);
+        // TanStack Router file routes: createFileRoute("/_layout/items")({ component: Items }). Pathless layout
+        // segments (_layout) aren't in the URL; a route whose last segment is one is a layout, not a screen.
+        if (fn?.type === "call_expression" && /^create(Lazy)?FileRoute$/.test(text(field(fn, "function")))) {
+          const routeArg = namedKids(field(fn, "arguments") ?? fn)[0];
+          const route = routeArg && /string/.test(routeArg.type) ? unquote(routeArg.text) : null;
+          const segs = route?.split("/") ?? [];
+          const last = segs.at(-1) ?? "";
+          if (route !== null && !(last.startsWith("_") || last.startsWith("__"))) {
+            const url = "/" + segs.filter((x) => x && !x.startsWith("_") && x !== "index").map((x) => (x.startsWith("$") ? (x === "$" ? "*" : ":" + x.slice(1)) : x)).join("/");
+            const opts = args.find((a) => a.type === "object");
+            const comp = opts ? namedKids(opts).find((p) => p.type === "pair" && text(field(p, "key")) === "component") : undefined;
+            const value = comp ? field(comp, "value") : undefined;
+            entries.push({ kind: "screen", label: `screen ${url}`, line: n.startPosition.row + 1, ...(value?.type === "identifier" ? { target: value.text } : value ? { span: [value.startPosition.row + 1, value.endPosition.row + 1] as [number, number] } : {}) });
+          }
+        }
         // app.get('/x', handler) · router.post('/x', mw, handler) · app.on('GET', '/x', handler)
         if (fn?.type === "member_expression") {
           const method = text(field(fn, "property"));
