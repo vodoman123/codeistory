@@ -16,7 +16,21 @@ function write(repo: string, rel: string, text: string) {
   mkdirSync(dirname(join(repo, rel)), { recursive: true });
   writeFileSync(join(repo, rel), text);
 }
-const embedded = (html: string) => JSON.parse(/<script id="data" type="application\/json">([\s\S]*?)<\/script>/.exec(html)![1]);
+// The page's data, with shared sub-flows put back in place (as the page does on load).
+const embedded = (html: string) => {
+  const d = JSON.parse(/<script id="data" type="application\/json">([\s\S]*?)<\/script>/.exec(html)![1]);
+  const hyd = (x: any) => {
+    const walk = (steps: any[]) => {
+      for (const s of steps ?? []) {
+        for (const t of s.targets ?? []) if (t.flow?.$ref) (t.flow = d.refs[t.flow.$ref]), hyd(t.flow);
+        for (const b of [s.then, s.else, s.body, s.finally, s.catch?.body, ...(s.cases ?? []).map((c: any) => c.body)]) if (b) walk(b);
+      }
+    };
+    walk(x.steps);
+  };
+  for (const a of d.apps) for (const f of a.flows) hyd(f.root);
+  return d;
+};
 
 test("one page per repo: apps, files with health, and every entry's flow", async () => {
   const r = mkdtempSync(join(tmpdir(), "cis-view-"));

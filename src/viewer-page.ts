@@ -228,6 +228,22 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
 <script>
 (function () {
   var D = JSON.parse(document.getElementById("data").textContent);
+  // Sub-flows are stored once (D.refs) and referred to: put them back, sharing one object per distinct sub-flow.
+  (function () {
+    var done = {};
+    var hyd = function (x) {
+      (function walk(steps) {
+        (steps || []).forEach(function (s) {
+          (s.targets || []).forEach(function (t) {
+            if (t.flow && t.flow.$ref) { var h = t.flow.$ref; t.flow = D.refs[h]; if (!done[h]) { done[h] = 1; hyd(t.flow); } }
+          });
+          [s.then, s["else"], s.body, s["finally"], s["catch"] && s["catch"].body].forEach(function (b) { if (b) walk(b); });
+          (s.cases || []).forEach(function (c) { walk(c.body); });
+        });
+      })(x.steps);
+    };
+    D.apps.forEach(function (a) { a.flows.forEach(function (f) { hyd(f.root); }); });
+  })();
   var $ = function (id) { return document.getElementById(id); };
   var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   var state = { app: 0, root: "", color: "untested", sel: null, q: "", flow: 0, t: -1, fview: "auto", code: true, stack: [], stackFor: "" };
@@ -981,7 +997,10 @@ svg.chart .grpt { font-size: 11px; fill: var(--muted); }
 
   // "Every step": a step's own lines get the same readiness marks as a model-drawn box
   function stepMarks(s, ctx) {
-    if (s.chart || s.marks || !ctx.ready || !ctx.path || !s.line) return;
+    // shared sub-flows: a step's marks belong to the entry they were worked out for
+    if (s.chart || !ctx.ready || !ctx.path || !s.line) return;
+    if (s.marksFor === ctx.ready) return;
+    s.marksFor = ctx.ready;
     var ls = s.k === "do" && s.lines && s.lines.length ? s.lines : [s.line];
     s.marks = readyMarks(ctx.ready, { at: ctx.path + ":" + Math.min.apply(null, ls) + "-" + Math.max.apply(null, ls) });
   }

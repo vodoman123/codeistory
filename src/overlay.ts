@@ -33,6 +33,8 @@ interface Shared {
   lines: Map<string, Map<number, number> | null>;
   branches: Map<string, Map<number, BranchRow>>;
   changedLines: Map<string, Set<number>>;
+  diffed: boolean; // the repo-wide diff has been read into changedLines
+  untracked: Set<string>;
   fixLines: Map<string, Map<number, string>>;
   base: string | null | undefined;
 }
@@ -62,7 +64,7 @@ export class Overlay {
     const at = (db.prepare("SELECT value FROM meta WHERE key = 'indexed_at'").get() as { value: string } | undefined)?.value ?? "";
     let entry = sharedByRepo.get(repo);
     if (!entry || entry.at !== at) {
-      entry = { at, shared: { lines: new Map(), branches: new Map(), changedLines: new Map(), fixLines: new Map(), base: undefined } };
+      entry = { at, shared: { lines: new Map(), branches: new Map(), changedLines: new Map(), fixLines: new Map(), base: undefined, diffed: false, untracked: new Set() } };
       sharedByRepo.set(repo, entry);
     }
     this.shared = entry.shared;
@@ -102,23 +104,32 @@ export class Overlay {
   }
 
   private changed(path: string, line: number): boolean {
-    if (!this.changedLines.has(path)) {
-      const set = new Set<number>();
+    if (!this.shared.diffed) {
+      // One diff for the whole repo, and one list of untracked files: per-file git calls cost a process each,
+      // which on a large repo was most of `cis view`'s time.
+      this.shared.diffed = true;
       const base = this.baseCommit();
       if (base) {
-        const out = gitlog.git(this.repo, ["diff", "-U0", "--no-color", base, "--", path], false);
-        if (!out && !gitlog.git(this.repo, ["ls-files", "--", path], false).trim()) {
-          // untracked: every line is new
-          for (let i = 1; i <= 100000; i++) set.add(i);
-        }
-        for (const m of out.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+        let path = "";
+        for (const l of gitlog.git(this.repo, ["diff", "-U0", "--no-color", base], false).split("\n")) {
+          if (l.startsWith("+++ ")) {
+            path = l.slice(4).replace(/^b\//, "");
+            if (!this.changedLines.has(path)) this.changedLines.set(path, new Set());
+            continue;
+          }
+          const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(l);
+          if (!m || !path) continue;
           const start = Number(m[1]);
           const count = m[2] === undefined ? 1 : Number(m[2]);
-          for (let i = start; i < start + count; i++) set.add(i);
+          for (let i = start; i < start + count; i++) this.changedLines.get(path)!.add(i);
+        }
+        for (const p of gitlog.git(this.repo, ["ls-files", "--others", "--exclude-standard"], false).split("\n").filter(Boolean)) {
+          this.shared.untracked.add(p); // untracked: every line is new
         }
       }
-      this.changedLines.set(path, set);
     }
+    if (this.shared.untracked.has(path)) return true;
+    if (!this.changedLines.has(path)) return false;
     return this.changedLines.get(path)!.has(line);
   }
 

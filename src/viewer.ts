@@ -7,6 +7,7 @@
  * nothing fetched: the file works offline and shows exactly what `cis map` and `cis flow` show.
  */
 
+import { createHash } from "node:crypto";
 import { chartKey, parseChart } from "./chart.ts";
 import * as searchMod from "./search.ts";
 import { globalHandlers, readinessOfFlow, type GlobalHandler } from "./readiness.ts";
@@ -253,11 +254,36 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
         buildSearch(repo, db);
         db.prepare("INSERT OR REPLACE INTO meta VALUES ('search_stale', '0')").run();
       }
-      return (db.prepare("SELECT kind, ref, path, line, name, meaning, docs, strings, code FROM search").all() as any[]).map((r) => [
-        r.kind, r.ref, r.path, Number(r.line), r.name, r.meaning, String(r.docs).slice(0, 300), String(r.strings).slice(0, 300), String(r.code).slice(0, 700),
-      ]);
+      // The page matches words by prefix, so each field only needs its distinct words (the code column repeats
+      // every identifier next to its split form); meaning keeps its text, which the results show.
+      const distinct = (t: string, skip: Set<string>, cap: number) => [...new Set(String(t ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !skip.has(w)))].slice(0, cap).join(" ");
+      return (db.prepare("SELECT kind, ref, path, line, name, meaning, docs, strings, code FROM search").all() as any[]).map((r) => {
+        const nameWords = new Set(String(r.name).toLowerCase().split(/[^\p{L}\p{N}]+/u));
+        // a function's ref is its path and name, both in the row already
+        return [r.kind, r.kind === "fn" ? "" : r.ref, r.path, Number(r.line), r.name, String(r.meaning ?? "").slice(0, 300), distinct(r.docs, nameWords, 30), distinct(r.strings, nameWords, 30), distinct(r.code, nameWords, 40)];
+      });
     })(),
   };
+  // A function many entries call (a shared lib helper) would be embedded in every flow that reaches it: store each
+  // distinct sub-flow once and refer to it; the page puts them back on load.
+  const refs: Record<string, unknown> = {};
+  const share = (x: any): void => {
+    const walk = (steps: any[]) => {
+      for (const s of steps ?? []) {
+        for (const t of s.targets ?? []) {
+          if (!t.flow || t.flow.$ref) continue;
+          share(t.flow);
+          const h = createHash("sha1").update(JSON.stringify(t.flow)).digest("hex").slice(0, 12);
+          refs[h] = t.flow;
+          t.flow = { $ref: h };
+        }
+        for (const b of [s.then, s.else, s.body, s.finally, s.catch?.body, ...(s.cases ?? []).map((c: any) => c.body)]) if (b) walk(b);
+      }
+    };
+    walk(x.steps);
+  };
+  for (const a of data as any[]) for (const f of a.flows) share(f.root);
+  (payload as any).refs = refs;
   // </script> inside the JSON would end the script tag early; escape it.
   const json = JSON.stringify(payload).replace(/</g, "\\u003c");
   return { html: PAGE.replace("__DATA__", json).replace("__TITLE__", `${payload.repo} · codeistory`), apps: data.length, files: fileCount, flows: flowCount };
