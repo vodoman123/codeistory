@@ -13,6 +13,8 @@
  * commits hold it, and a re-run continues from the last replayed commit instead of starting over.
  */
 
+import { availableParallelism } from "node:os";
+import { Worker } from "node:worker_threads";
 import { createHash } from "node:crypto";
 import * as gitlog from "./gitlog.ts";
 import { LinkIndex } from "./links.ts";
@@ -63,6 +65,57 @@ export class FactsCache {
   }
 
   private key = (path: string, blob: string) => `${langFor(path)}:${blob}`;
+
+  /**
+   * Parse the versions not cached yet on several threads (#57) and store them, so load() finds them. Worth it only
+   * for many versions: a worker costs a parser setup.
+   */
+  async preload(items: Iterable<[string, string]>, say?: (msg: string) => void, threads = Number(process.env.CIS_PARSE_THREADS) || Math.min(8, Math.max(1, availableParallelism() - 1))) {
+    const missing = new Map<string, string>();
+    for (const [path, blob] of items) {
+      const key = this.key(path, blob);
+      if (this.mem.has(key) || missing.has(key) || this.has.get(key)) continue;
+      missing.set(key, path);
+    }
+    if (missing.size < 300 || threads < 2) return;
+    const t0 = Date.now();
+    say?.(`parsing ${missing.size} file versions on ${threads} threads`);
+    const url = new URL(import.meta.url.endsWith(".ts") ? "./parse-worker.ts" : "./parse-worker.js", import.meta.url);
+    const workers = Array.from({ length: threads }, () => new Worker(url));
+    const ask = (w: Worker, batch: [string, string, string | null][]) =>
+      new Promise<[string, string, boolean][]>((ok, fail) => {
+        const done = (m: [string, string, boolean][]) => (w.off("error", bad), ok(m));
+        const bad = (e: Error) => (w.off("message", done), fail(e));
+        w.once("message", done);
+        w.once("error", bad);
+        w.postMessage(batch);
+      });
+    try {
+      const entries = [...missing];
+      let n = 0;
+      // chunks of file contents, split across the threads; stored as each chunk comes back
+      for (let c = 0; c < entries.length; c += 2000) {
+        const chunk = entries.slice(c, c + 2000);
+        const contents = gitlog.readBlobs(this.repo, [...new Set(chunk.map(([k]) => k.slice(k.indexOf(":") + 1)))]);
+        const jobs: [string, string, string | null][] = chunk.map(([key, path]) => {
+          const data = contents.get(key.slice(key.indexOf(":") + 1));
+          return [key, path, data && data.length <= MAX_BLOB_BYTES ? data.toString("utf8") : null];
+        });
+        const per = Math.ceil(jobs.length / threads);
+        const results = await Promise.all(workers.map((w, i) => ask(w, jobs.slice(i * per, (i + 1) * per))));
+        for (const r of results) {
+          for (const [key, facts, parsed] of r) {
+            this.put.run(key, facts);
+            if (parsed) this.parsed++;
+          }
+        }
+        n += chunk.length;
+        say?.(`  ${n}/${missing.size} parsed (${Math.round((Date.now() - t0) / 1000)}s)`);
+      }
+    } finally {
+      await Promise.all(workers.map((w) => w.terminate()));
+    }
+  }
 
   /** Make sure facts for every (path, blob) are in memory: from memory, the database, or a fresh parse. */
   load(items: Iterable<[string, string]>, say?: (msg: string) => void) {
@@ -142,16 +195,16 @@ export interface ReplayOptions {
   aliases?: Map<string, string>;
 }
 
-export function replay(repo: string, db: DB, opts: ReplayOptions = {}): ReplayStats {
+export async function replay(repo: string, db: DB, opts: ReplayOptions = {}): Promise<ReplayStats> {
   try {
-    return replayInner(repo, db, opts);
+    return await replayInner(repo, db, opts);
   } catch (e) {
     if (db.isTransaction) db.exec("ROLLBACK"); // keep the last good history rather than half of a new one
     throw e;
   }
 }
 
-function replayInner(repo: string, db: DB, opts: ReplayOptions): ReplayStats {
+async function replayInner(repo: string, db: DB, opts: ReplayOptions): Promise<ReplayStats> {
   const inScope = opts.scope ?? (() => true);
   const source = (p: string | undefined): p is string => !!p && isSourcePath(p) && inScope(p);
   const t0 = Date.now();
@@ -250,6 +303,7 @@ function replayInner(repo: string, db: DB, opts: ReplayOptions): ReplayStats {
 
   const needed: [string, string][] = [];
   for (const c of log!) for (const ch of c.changes) if (ch.status !== "D" && wantedChange(ch.path, ch.mode) && inScope(ch.path)) needed.push([ch.path, ch.blob]);
+  await cache.preload(needed, say);
   cache.load(needed, say);
 
   for (const c of log!) {

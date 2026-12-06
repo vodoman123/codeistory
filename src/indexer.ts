@@ -349,7 +349,7 @@ export async function build(
   // that only replays commits added since the last run.
   const hasMap = !!db.prepare("SELECT 1 FROM meta WHERE key = 'replay_head'").get();
   if (opts.history || opts.since !== undefined || hasMap) {
-    stats.history = replay(repo, db, { since: opts.since, progress: say, scope: inScope, aliases: ws.aliases });
+    stats.history = await replay(repo, db, { since: opts.since, progress: say, scope: inScope, aliases: ws.aliases });
   }
   // ---- docs that may be stale (#17): after the replay, which knows which functions were removed
   const stale = await findStaleDocs(repo, db, facts, blames, links, allFiles.filter((p) => inScope(p)));
