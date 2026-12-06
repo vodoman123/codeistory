@@ -17,8 +17,12 @@ confirmed - people do that.
 
 ## Import (features from trackers)
 
-If `codeistory.reqs.json` exists, call `reqs_import` first: features from GitHub Issues, Jira, Linear, GitLab,
-Azure Boards or Shortcut become requirements, with their acceptance criteria. Then call `reqs_link_work`: for
+Call `reqs_trackers` to see which trackers the team uses (found from the remote, ticket keys in commits and the
+credentials set). If any can be read, call `reqs_import` with `dryRun: true`, tell the user what it would create
+here and write back to the tickets, and run it for real once they agree (always, the first time in a session it
+would write to a tracker). Features from GitHub Issues, Jira, Linear, GitLab, Azure Boards or Shortcut become
+requirements, with their acceptance criteria. If a tracker is found but can't be read, say what to set. Report
+conflicts (changed on both sides) and don't resolve them by guessing. Then call `reqs_link_work`: for
 each imported requirement, pick the flows that carry it out today (none, if it isn't built yet), cite the lines
 for each criterion and the tests that check it, and propose criteria only for tickets that have none, from the
 ticket's own words. Record with `reqs_link_record`. Draft (below) only for flows no ticket covers.

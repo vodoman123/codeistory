@@ -269,9 +269,12 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
     reqs: reqData,
     // trackers requirements come from, and the last sync (#63)
     sources: await (async () => {
-      const { loadSources, lastSync } = await import("./trackers.ts");
-      const cfg = loadSources(repo);
-      return cfg ? { sources: cfg.sources.map((x) => ({ type: x.type, what: x.jql ?? x.query ?? x.team ?? x.project ?? x.repo ?? (x.labels ?? []).join(", ") })), last: lastSync(repo) } : null;
+      // the trackers in codeistory.reqs.json, else the ones found for this repo (#65)
+      const { sourcesOf, lastSync } = await import("./trackers.ts");
+      const cfg = sourcesOf(repo);
+      const what = (x: (typeof cfg.sources)[number]) => x.repo ?? x.project ?? x.team ?? x.jql ?? x.query ?? (x.labels ?? []).join(", ");
+      const missing = cfg.found.filter((d) => !d.ready).map((d) => ({ type: d.source.type, why: d.why, need: d.need }));
+      return cfg.sources.length || missing.length ? { sources: cfg.sources.map((x) => ({ type: x.type, what: what(x), write: x.write !== false })), missing, last: lastSync(repo) } : null;
     })(),
     // Search, in the page: the same rows as `cis search`, trimmed so the page stays small.
     search: (() => {

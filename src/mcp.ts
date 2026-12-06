@@ -332,11 +332,28 @@ export async function serveMcp(repo: string): Promise<void> {
   );
   server.registerTool(
     "reqs_import",
-    { title: "Import requirements from trackers", description: "Read the trackers in codeistory.reqs.json (GitHub Issues, Jira, Linear, GitLab, Azure Boards, Shortcut; credentials from the environment) and write or update requirements. A ticket whose text changed updates its requirement; a confirmed one becomes changed. Flows are linked from commits that name the ticket.", inputSchema: {} },
-    guard(async () => {
+    { title: "Sync requirements with trackers", description: "Sync with the trackers the team uses (found from the git remote, ticket keys in commits and the credentials set; or codeistory.reqs.json): tickets become requirements, a ticket whose text changed updates its requirement (a confirmed one becomes changed), criteria changed here are written back to the ticket, and each linked ticket keeps one status comment, edited in place. Changed on both sides: reported, neither overwritten. Use dryRun first and tell the user what would be written.", inputSchema: { dryRun: z.boolean().optional() } },
+    guard(async (a: { dryRun?: boolean }) => {
       await initParsers();
       const { syncRequirements } = await import("./trackers.ts");
-      return json(await syncRequirements(repo, db()));
+      return json(await syncRequirements(repo, db(), { dryRun: a.dryRun }));
+    }),
+  );
+  server.registerTool(
+    "reqs_trackers",
+    { title: "Trackers found", description: "Which trackers this repo's team uses and whether codeistory can read and write them (and what to set if not).", inputSchema: {} },
+    guard(async () => {
+      const T = await import("./trackers.ts");
+      return json(T.detectSources(repo));
+    }),
+  );
+  server.registerTool(
+    "reqs_push",
+    { title: "Create a ticket for a requirement", description: "Create a ticket in the team's tracker for a requirement written here (not imported), with its outcome and acceptance criteria; the requirement is linked to it. Only when the user asks.", inputSchema: { id: z.string(), to: z.string().optional() } },
+    guard(async (a: { id: string; to?: string }) => {
+      const T = await import("./trackers.ts");
+      const r = await T.pushRequirement(repo, a.id, { to: a.to });
+      return text(`${r.id} is now ${r.source}: ${r.url}`);
     }),
   );
   server.registerTool(

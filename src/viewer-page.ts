@@ -39,6 +39,7 @@ a:hover { text-decoration: underline; }
 .mono { font-family: var(--mono); font-size: .86em; }
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
+.small.bad { color: var(--bad); margin-top: 6px; }
 .inferred { font-style: normal; }
 .inferred::after { content: "written by a model"; margin-left: 8px; font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 9px; padding: 0 6px; white-space: nowrap; vertical-align: 1px; }
 .empty { color: var(--muted); padding: 40px 24px; text-align: center; }
@@ -1552,11 +1553,12 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   function sourcesPanel(p) {
     var S = D.sources, c = el("div", "card srcs");
     var h = el("div", "rh"); h.appendChild(el("b", null, "Sources"));
-    if (!S) { h.appendChild(el("span", "small muted", "Requirements from GitHub, Jira, Linear, GitLab, Azure Boards or Shortcut: cis reqs import --init")); c.appendChild(h); p.appendChild(c); return; }
+    if (!S) { h.appendChild(el("span", "small muted", "No tracker found for this repo. Sign in to one (gh auth login, or JIRA_*, LINEAR_API_KEY, GITLAB_TOKEN, AZURE_DEVOPS_TOKEN, SHORTCUT_API_TOKEN) and it's found on its own.")); c.appendChild(h); p.appendChild(c); return; }
     S.sources.forEach(function (s) {
       var last = S.last && S.last.results.filter(function (x) { return x.source === s.type; })[0];
       h.appendChild(el("span", "pill " + (last ? (last.ok ? "good" : "bad") : ""), (TOOL_WORDS[s.type] || s.type) + (s.what ? ": " + s.what : "") + (last ? (last.ok ? " · " + last.note : " · " + last.note) : " · not synced")));
     });
+    (S.missing || []).forEach(function (m) { h.appendChild(el("span", "pill", (TOOL_WORDS[m.type] || m.type) + ": found (" + m.why + "), set " + m.need)); });
     if (S.last) h.appendChild(el("span", "small muted", "synced " + S.last.at.slice(0, 16).replace("T", " ")));
     if (SERVED) {
       var sync = el("button", "btn", "Sync now");
@@ -1564,6 +1566,11 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
       h.appendChild(sync);
     }
     c.appendChild(h);
+    // what the last sync wrote back, and what it couldn't because both sides changed
+    var pushed = [], conflicts = [], posted = 0;
+    if (S.last) S.last.results.forEach(function (x) { pushed = pushed.concat(x.pushed || []); conflicts = conflicts.concat(x.conflicts || []); posted += x.comments || 0; });
+    if (pushed.length || posted) c.appendChild(el("div", "small muted", "Written back: " + (pushed.length ? "criteria of " + pushed.join(", ") : "") + (pushed.length && posted ? "; " : "") + (posted ? posted + " status comment" + (posted === 1 ? "" : "s") + " updated" : "") + "."));
+    if (conflicts.length) c.appendChild(el("div", "small bad", "Changed here and in the tracker, so neither was overwritten: " + conflicts.join(", ") + ". Make one side match the other, then sync."));
     p.appendChild(c);
   }
   function drawReqs() {

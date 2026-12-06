@@ -40,8 +40,12 @@ Commands:
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
   reqs [app]                       requirements: flows covered by confirmed ones, criteria verified, drift
   reqs draft <app> [--record f]    flows no requirement names, for a model to draft from; --record checks and writes
-  reqs import [--init]             bring features from GitHub, Jira, Linear, GitLab, Azure Boards, Shortcut
-                                   (codeistory.reqs.json; credentials from the environment); re-run to sync
+  reqs import [--dry-run]          sync with the trackers you use (GitHub, Jira, Linear, GitLab, Azure Boards,
+                                   Shortcut), found from the remote, ticket keys in commits and your credentials:
+                                   tickets become requirements; criteria changed here are written back; one status
+                                   comment per ticket, edited in place (--init writes codeistory.reqs.json to choose)
+  reqs trackers                    which trackers were found, and what's needed to read and write them
+  reqs push <id> [--to jira]       create a ticket for a requirement written here
   reqs link [--record f]           imported requirements to link to flows and lines, for a model; --record checks
   reqs verify [--junit report.xml] test results for criteria; then what a model should judge (code, screens, API)
   reqs verdict --record f          check and store a model's verdicts
@@ -134,6 +138,8 @@ export async function main(argv: string[]): Promise<number> {
       flow: { type: "string", multiple: true },
       port: { type: "string" },
       note: { type: "string" },
+      to: { type: "string" },
+      "dry-run": { type: "boolean", default: false },
       only: { type: "string" },
       "allow-remote": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -379,6 +385,13 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "reqs": {
+      if (rest[0] === "trackers") {
+        // needs no index: the remote, git history and the environment
+        const T = await import("./trackers.ts");
+        const cfg = T.loadSources(repo);
+        print(cfg?.sources?.length ? `From ${T.SOURCES_FILE}: ${cfg.sources.map((x) => x.type).join(", ")}` : T.renderFound(T.detectSources(repo)));
+        return 0;
+      }
       const R = await import("./reqs.ts");
       const { readFileSync } = await import("node:fs");
       await initParsers();
@@ -406,11 +419,18 @@ export async function main(argv: string[]): Promise<number> {
           print(`Wrote ${p}: edit the sources (GitHub, Jira, Linear, GitLab, Azure Boards, Shortcut), then cis reqs import.`);
           return 0;
         }
-        const res = await T.syncRequirements(repo, db);
-        print(T.renderSync(res));
+        const res = await T.syncRequirements(repo, db, { dryRun: values["dry-run"] });
+        print(T.renderSync(res, values["dry-run"]));
         const work = R.linkWork(repo, db);
         if (work.items.length) print(`\n${work.items.length + work.remaining} imported requirement(s) still need flows or citations: /codeistory:reqs in Claude Code links them (or cis reqs link --json / --record).`);
         return res.every((r) => r.ok) ? 0 : 1;
+      }
+      if (sub === "push") {
+        if (!rest[1]) throw new UserError("cis reqs push <id> [--to github|gitlab|jira|linear|azure]");
+        const T = await import("./trackers.ts");
+        const r = await T.pushRequirement(repo, rest[1], { to: values.to });
+        print(`${r.id} is now ${r.source}: ${r.url}`);
+        return 0;
       }
       if (sub === "link") {
         if (values.record) {
@@ -463,7 +483,7 @@ export async function main(argv: string[]): Promise<number> {
       const apps = views.appRows(db);
       const R = await import("./reqs.ts");
       const flows = R.flowsOfRepo(db);
-      const reqs = R.loadReqs(repo);
+      let reqs = R.loadReqs(repo);
       const { existsSync } = await import("node:fs");
       const { join } = await import("node:path");
       const S = await import("./shots.ts");
@@ -476,6 +496,18 @@ export async function main(argv: string[]): Promise<number> {
           shots = `screenshots skipped: ${(e as Error).message.split("\n")[0]}`;
         }
       }
+      // the trackers the team uses: tickets become requirements before questions are asked about them
+      const T = await import("./trackers.ts");
+      const cfg = T.sourcesOf(repo);
+      if (cfg.sources.length) {
+        try {
+          print(T.renderSync(await T.syncRequirements(repo, db)));
+        } catch (e) {
+          print(`Trackers: ${(e as Error).message}`);
+        }
+      }
+      for (const d of cfg.found.filter((x) => !x.ready)) print(`Found ${d.source.type} (${d.why}); to read and write it, set ${d.need}.`);
+      reqs = R.loadReqs(repo);
       const Q = await import("./questions.ts");
       const qs = Q.questions(repo, db);
       const cov = reqs.length ? R.coverage(repo, db) : null;

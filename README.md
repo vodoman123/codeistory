@@ -97,7 +97,7 @@ cis view                                  # the codebase as a picture: overview,
 cis shots                                 # screenshots of pages and responses of GET routes, from the running app
 cis launch                                # a launch readiness review per deployable app, drafted from the code
 cis reqs                                  # requirements: flows covered, criteria verified, drift
-cis reqs import                           # features from GitHub, Jira, Linear, GitLab, Azure Boards, Shortcut
+cis reqs import                           # two-way sync with the trackers you use (found, no config)
 cis serve                                 # the page with editing: confirm, change or reject requirements on their flows
 cis tui                                   # the same, by keyboard in the terminal
 cis hunt                                  # where bugs are most likely, with the facts behind each target
@@ -157,9 +157,35 @@ The loop:
    changed, the requirement didn't; check it still holds" catches behaviour that moved without anyone agreeing.
    The launch review leads with requirements: failing criteria are high risks.
 
-**Bring your existing features.** `cis reqs import --init` writes `codeistory.reqs.json`; list the trackers
-your features live in, and `cis reqs import` (or **Sync now** in `cis serve`) turns each story, feature or epic
-into a requirement linked back to its ticket:
+**Bring your existing features, and keep them in step.** `cis reqs import` (also run by `cis import`, and
+**Sync now** in `cis serve`) finds the trackers your team uses with no setup: the git remote (GitHub, GitLab,
+Azure Repos), the ticket keys your commits and branches already mention (`PAY-12` is Jira or Linear, `AB#12`
+Azure Boards, `sc-12` Shortcut), and the credentials you already have (your `gh` login, the variables below).
+`cis reqs trackers` shows what it found, and what to set for any it can't read yet:
+
+```
+$ cis reqs trackers
+✓ github    the repo is on GitHub (acme/shop)
+· jira      commits mention PAY-… (Jira or Linear); to read and write it, set JIRA_URL, JIRA_EMAIL and
+            JIRA_API_TOKEN for Jira, or LINEAR_API_KEY for Linear
+```
+
+Sync goes both ways:
+
+- **Tickets → requirements.** Each story, feature or epic becomes a requirement linked to its ticket; a ticket
+  whose text changed updates it, and one people had confirmed becomes `changed`.
+- **Requirements → tickets.** Criteria changed here (an answered question, an edit in the page) are written to
+  the ticket. Only its acceptance criteria change: its acceptance field when it has one (Azure Boards, a Jira
+  custom field), else the "Acceptance criteria" section or checklist of the description, added when there's
+  none. The rest of the description, and Jira's formatting, are kept.
+- **Status.** Each linked ticket gets one comment saying what's proved, edited in place when that changes. The
+  first sync only notes where things stand, so connecting doesn't comment on every ticket.
+- **Conflicts.** Changed on both sides since the last sync: neither is overwritten, and the sync says which.
+- **New tickets** only when you ask: `cis reqs push R-014 [--to jira]`.
+
+`cis reqs import --dry-run` shows what would be written and changes nothing. `"write": false` on a source keeps
+it read-only, `"comment": false` turns off the status comment. To choose sources yourself instead of detection,
+`cis reqs import --init` writes `codeistory.reqs.json`:
 
 | Tracker | Config | Credentials (from the environment) |
 |---|---|---|
@@ -171,9 +197,7 @@ into a requirement linked back to its ticket:
 | Shortcut | `{"type": "shortcut", "query": "type:feature"}` | `SHORTCUT_API_TOKEN` |
 
 Acceptance criteria come from the ticket: its acceptance field (Azure Boards, a Jira custom field), the list under
-an "Acceptance criteria" heading, its checklist, or its Given/When/Then scenarios. The tracker owns the words;
-codeistory owns the links and the evidence. Re-syncing updates a requirement whose ticket changed, and one people
-had confirmed becomes `changed`. Flows are linked from history: the lines that commits naming the ticket (`PAY-7`,
+an "Acceptance criteria" heading, its checklist, or its Given/When/Then scenarios. Flows are linked from history: the lines that commits naming the ticket (`PAY-7`,
 `#61`) still own, inside each flow's own code. What history can't link, `/codeistory:reqs` links, with checked
 citations, proposing criteria only for tickets without any. The Requirements view is a board: no flow linked,
 to confirm, in progress, needs attention (a criterion fails, the code drifted, an alarm is firing), done.
