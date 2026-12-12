@@ -174,6 +174,12 @@ The loop:
    confirms it against the code as it is; **Send back** takes one sentence, which the agent reads as its next
    instruction (`/codeistory:build`), and the requirement reads "sent back" until the code changes.
 
+   **Build this.** On a requirement that isn't done, **Build this** runs your own Claude Code in the repo,
+   headless (`claude -p "/codeistory:build R-004"`, with your login; codeistory never sees a key). You choose
+   **Edits only** (it changes files; codeistory runs the tests on every save) or Claude Code's **Auto** mode
+   (it can also run commands). The page shows its steps as they happen and can stop it; each criterion turns
+   green only when codeistory re-runs its tests itself. `CIS_CLAUDE` points at another Claude Code.
+
    Code changing under a requirement doesn't break it: its evidence goes stale, so it reads "re-checking" until
    the tests run again, and only a criterion that then fails is **Broken**. A refactor that keeps every criterion
    green is silent, on the page and on the PR card.

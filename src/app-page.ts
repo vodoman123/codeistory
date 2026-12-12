@@ -151,6 +151,21 @@ main{flex:1;min-height:0;display:flex}
 .lightbox.on{display:flex}
 .lightbox img{max-width:100%;max-height:100%;border-radius:8px}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:13px;display:none;z-index:10}
+/* build this */
+.bpanel{border:1px solid var(--accent-line);border-radius:12px;background:var(--bg);margin:18px 0;overflow:hidden}
+.bpanel-h{display:flex;align-items:center;gap:10px;padding:11px 14px;background:var(--accent-soft);font-size:13.5px;flex-wrap:wrap}
+.bpanel-h .acts{margin-left:auto;display:flex;gap:8px}
+.bpanel-b{padding:12px 14px;font-size:13px}
+.modes{display:flex;flex-direction:column;gap:8px;margin:8px 0 12px}
+.modes label{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:9px;padding:9px 12px;cursor:pointer}
+.modes small{display:block;color:var(--text-3)}
+.steps{font:12px/1.7 var(--mono);color:var(--text-2);max-height:220px;overflow:auto}
+.steps .t{color:var(--text-3);margin-right:8px}
+.steps .say{color:var(--text);font-family:var(--sans);font-size:13px}
+.live{display:inline-flex;align-items:center;gap:6px;color:var(--green);font-weight:550;font-size:12.5px}
+.live:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--green);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.3}}
+@media (prefers-reduced-motion: reduce){.live:before{animation:none}}
 /* accept a build */
 .wdiff{font-size:15.5px;line-height:1.6;margin:4px 0 12px}
 .wdiff del{color:var(--red);background:var(--red-soft);padding:0 2px;border-radius:3px}
@@ -379,7 +394,11 @@ main{flex:1;min-height:0;display:flex}
     add(wrap, main, side); m.appendChild(wrap);
     var cr = el("div", "crumbs"), back = el("a", null, "Requirements"); back.href = "#reqs"; add(cr, back, el("span", null, "› " + r.id)); main.appendChild(cr);
     var t = el("div", "title"); add(t, el("h1", null, r.title), state(r.state, r.why)); main.appendChild(t);
+    var buildable = r.state !== "done" && r.status !== "inferred" && r.status !== "rejected" && r.of > 0;
+    var mine = BUILD && BUILD.build && BUILD.build.req === r.id;
+    if (buildable && !mine) { var bt = el("button", "btn primary sm", "Build this"); bt.style.marginLeft = "auto"; bt.onclick = function () { bt.remove(); t.parentNode.insertBefore(buildPanel(r), t.nextSibling); }; t.appendChild(bt); }
     if (r.outcome) main.appendChild(el("p", "outcome", r.outcome));
+    if (mine) main.appendChild(buildPanel(r));
     var meta = el("div", "meta"); meta.appendChild(el("span", null, r.why));
     if (r.ticket) { var tk = el("a", null, r.ticket.source); if (r.ticket.url) { tk.href = r.ticket.url; tk.target = "_blank"; tk.rel = "noopener"; } meta.appendChild(tk); }
     meta.appendChild(el("code", null, r.file));
@@ -538,6 +557,7 @@ main{flex:1;min-height:0;display:flex}
       var nr = reqById(t.next.id);
       w.appendChild(el("div", "sec", "Build next"));
       add(w, el("p", null, nr ? nr.id + " " + nr.title + ": " + nr.why : t.next.id), copyable("/codeistory:build " + t.next.id));
+      var bn = el("a", "btn primary", "Build it here"); bn.href = "#r/" + t.next.id; bn.style.marginTop = "10px"; w.appendChild(bn);
       w.lastChild.style.marginBottom = "22px";
     } else w.appendChild(add(el("div", "banner"), el("span", null, "Every requirement is proved. Next: the launch review (cis launch).")));
     t.journeys.forEach(function (j, ji) {
@@ -604,6 +624,44 @@ main{flex:1;min-height:0;display:flex}
     });
   }
 
+
+  // ---------------------------------------------------------------- build this (#71)
+  var BUILD = null;
+  function loadBuild(then) { fetch("/api/build").then(function (r) { return r.json(); }).then(function (b) { BUILD = b; if (then) then(); }, function () {}); }
+  function ago(iso) { var s = Math.round((Date.now() - new Date(iso).getTime()) / 1000); return s < 60 ? s + "s" : Math.round(s / 60) + " min"; }
+  function buildPanel(r) {
+    var p = el("div", "bpanel"), h = el("div", "bpanel-h"), body = el("div", "bpanel-b");
+    add(p, h, body);
+    var b = BUILD && BUILD.build && BUILD.build.req === r.id ? BUILD.build : null;
+    if (b) {
+      h.appendChild(b.status === "running" ? el("span", "live", "Building with Claude Code") : el("b", null, b.status === "done" ? "Claude Code finished" : b.status === "stopped" ? "Stopped" : "The build failed"));
+      h.appendChild(el("span", "muted", (b.status === "running" ? "started " + ago(b.started) + " ago" : "ran for " + Math.max(1, Math.round((new Date(b.ended).getTime() - new Date(b.started).getTime()) / 60000)) + " min") + " · " + (b.mode === "auto" ? "auto mode" : "edits only")));
+      var acts = el("span", "acts");
+      if (b.status === "running") { var stop = el("button", "btn sm", "Stop"); stop.onclick = function () { api("/api/build/stop", {}).then(function () { loadBuild(route); }); }; acts.appendChild(stop); }
+      else { var again = el("button", "btn sm", "Build again"); again.onclick = function () { b = null; BUILD.build = null; page(r.id); }; acts.appendChild(again); }
+      h.appendChild(acts);
+      var st = el("div", "steps");
+      b.steps.slice(-12).forEach(function (x) { var l = el("div", x.kind === "say" ? "say" : ""); add(l, el("span", "t", new Date(x.at).toLocaleTimeString()), document.createTextNode(x.text)); st.appendChild(l); });
+      if (!b.steps.length) st.appendChild(el("div", "muted", "Starting…"));
+      body.appendChild(st);
+      if (b.result && b.status !== "running") body.appendChild(el("p", null, b.result.split("\n")[0])).style.cssText = "margin:10px 0 0;color:var(--text-2)";
+      body.appendChild(el("p", "muted", "Each criterion turns green only when codeistory re-runs its tests itself, not when the agent says it's done.")).style.cssText = "margin:8px 0 0;font-size:12px";
+      return p;
+    }
+    add(h, el("b", null, "Build this with Claude Code"), el("span", "muted", "on this machine, with your own Claude Code"));
+    if (!BUILD || !BUILD.claude) { body.appendChild(el("p", null, "Claude Code isn't installed here. Install it, or run /codeistory:build " + r.id + " in your coding agent.")); return p; }
+    var modes = el("div", "modes"), pick = "acceptEdits";
+    [["acceptEdits", "Edits only (recommended)", "It changes files; codeistory runs the tests behind the criteria on every save."], ["auto", "Auto", "Claude Code's auto mode: it can also run commands, with its own safety checks."]].forEach(function (m) {
+      var l = el("label"), i = el("input"); i.type = "radio"; i.name = "mode"; i.value = m[0]; i.checked = m[0] === pick; i.onchange = function () { pick = m[0]; cmd.textContent = "claude -p \"/codeistory:build " + r.id + "\" --permission-mode " + pick; };
+      var t = el("span"); add(t, el("b", null, m[1]), el("small", null, m[2])); add(l, i, t); modes.appendChild(l);
+    });
+    var cmd = el("code", "muted", "claude -p \"/codeistory:build " + r.id + "\" --permission-mode " + pick);
+    var go = el("button", "btn primary", "Start building");
+    go.onclick = function () { go.disabled = true; api("/api/build", { req: r.id, mode: pick }).then(function () { loadBuild(route); }, function (e) { go.disabled = false; toast("Not started: " + e.message); }); };
+    add(body, el("div", null, "Runs in this repo:"), cmd, modes, go);
+    return p;
+  }
+
   // ---------------------------------------------------------------- routing and keys
   function route() {
     var h = location.hash.replace(/^#/, "");
@@ -646,7 +704,12 @@ main{flex:1;min-height:0;display:flex}
       if (!editing) load(route);
     });
   }
-  load(route);
+  if (window.EventSource) es.addEventListener("build", function (e) {
+    var b = JSON.parse(e.data); BUILD = BUILD || {}; BUILD.build = b;
+    if (location.hash === "#r/" + b.req && !editing) route();
+    if (b.status !== "running") toast(b.status === "done" ? "Claude Code finished " + b.req : b.status === "stopped" ? "Build stopped" : "The build of " + b.req + " failed");
+  });
+  loadBuild(function () { load(route); });
 })();
 </script>
 </body>

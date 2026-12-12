@@ -82,6 +82,12 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         req.on("close", () => listeners.delete(res));
         return;
       }
+      if (req.method === "GET" && url.pathname === "/api/build") {
+        // what "Build this" would run, and the build running or last run (#71)
+        const B = await import("./builder.ts");
+        const bin = B.claudeBin();
+        return send(res, 200, "application/json", JSON.stringify({ claude: bin, modes: B.MODES, build: B.loadBuild(repo) }));
+      }
       const av = /^\/api\/accept\/(R-\d+)$/.exec(url.pathname);
       if (req.method === "GET" && av) {
         const { acceptView } = await import("./accept.ts");
@@ -129,6 +135,17 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         const b = await body(req);
         const db = connect(repo);
         try {
+          if (url.pathname === "/api/build") {
+            const B = await import("./builder.ts");
+            const push = (bd: unknown) => {
+              for (const l of listeners) l.write(`event: build\ndata: ${JSON.stringify(bd)}\n\n`);
+            };
+            return send(res, 200, "application/json", JSON.stringify(B.startBuild(repo, String(b.req ?? ""), (b.mode ?? "acceptEdits") as never, push)));
+          }
+          if (url.pathname === "/api/build/stop") {
+            const B = await import("./builder.ts");
+            return send(res, 200, "application/json", JSON.stringify(B.stopBuild(repo)));
+          }
           const ab = /^\/api\/reqs\/(R-\d+)\/(accept|sendback)$/.exec(url.pathname);
           if (ab) {
             const A = await import("./accept.ts");
