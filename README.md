@@ -165,7 +165,12 @@ The loop:
    four states: **Needs you**, **In progress**, **Done**, **Broken**. **Confirm** ("that's what it should do")
    records the code it was agreed against; clicking a criterion changes it, and the requirement becomes
    `changed`: the code must follow. **Not intended** marks behaviour as a bug. Every edit is written to the file.
-   The code map (charts, files) is at `/map`.
+   The code map (charts, files) is at `/map`. Beside the criteria: the flow from page to the endpoints it calls
+   (the one under a failing criterion in red), the signal it names and the alarms watching it, the ticket, and its
+   history (agreed, changed, answered, sent back, built: from the commits to its file and what codeistory keeps).
+   **Build this** waits while a question about the requirement is open, and the page lets you answer it there;
+   answered questions stay listed under **Decided**. On a phone the inbox is one list: an item opens in place with
+   one piece of proof and thumb-sized buttons.
 
    **Accept a build.** When a requirement someone changed is built and every criterion is proved, it waits in the
    inbox. Its review shows only what changed: each criterion's words as a diff against the default branch, the
@@ -272,6 +277,9 @@ edit that changed the delete message was flagged on the card as drift, and its c
 4. **Build next.** The **Build** tab shows the journeys as a track, each requirement not built, in progress or
    done, with its screen once it's captured. `cis next` (and `/codeistory:build` with no id) names the first
    requirement, in journey order, that isn't proved; the agent builds it until every criterion is.
+5. **Ready to ship.** At the end of the track, launch readiness for someone with no ops team: ready when every
+   requirement is proved, every unexpected failure on their flows is logged or reported, and an alarm watches
+   each of them. Each check says what's missing (`cis readiness`, `cis alerts` for the detail).
 
 ### Re-check on save
 
@@ -313,7 +321,21 @@ Requirements: 12, covering 29 of 37 flows.
 codeistory at http://127.0.0.1:4280/#import
 ```
 
-The page opens on the questions, one at a time, each with the code it's about and a few choices:
+The page (`#import`, and what `cis serve` opens on in a repo with code but no requirements) has three steps:
+
+1. **Map.** What codeistory found: apps and flows, the test suites (and whether their runner is installed), pages
+   and responses captured, dev servers running, the trackers you use, Claude Code, alert rules. Anything missing
+   says how to connect it; none of it blocks. With no requirements yet, it hands drafting to `/codeistory:reqs`
+   and fills in as drafts arrive. Then the headline: how many criteria your existing tests already prove, and
+   each draft with its proof count. **Run the tests behind the criteria** and **Capture pages** refresh them.
+2. **Clarify.** The questions in a rail, one open at a time with its evidence and choices. Drafts nobody asked
+   about whose every criterion is proved are confirmed together (**Confirm N proved drafts**); the rest stay in
+   your inbox.
+3. **Result.** The app as outcomes, each with its proof and state, and the work your answers made: fixes and
+   tests to add. **Build all with Claude Code** hands them over one requirement at a time, each started when the
+   one before is done (a failure or a stop ends the run).
+
+The questions, one at a time, each with the code it's about and a few choices:
 
 - **Missing check:** an endpoint without the sign-in or permission check its neighbours have, or open to anyone with nothing describing it. Open on purpose, needs a check, or remove it?
 - **Two at once:** a check-then-act race (two sign-ups with the same email both pass the "taken?" check). Fine, or fix?

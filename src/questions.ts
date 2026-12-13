@@ -291,6 +291,11 @@ export function questions(repo: string, db: DB, opts: { app?: string; all?: bool
   return [...out.sort((a, b) => (a.open ? -1 : order[a.kind]) - (b.open ? -1 : order[b.kind])), ...later];
 }
 
+/** Open questions about one requirement: the agent builds what was decided, so "Build this" waits on them (#74). */
+export function openFor(repo: string, db: DB, id: string): Question[] {
+  return questions(repo, db).filter((q) => q.req === id || q.criterion?.startsWith(id + "/"));
+}
+
 /** Record an answer and apply it: a kept behaviour becomes a criterion; a fix a criterion the code must meet. */
 export function answer(repo: string, db: DB, id: string, choiceId: string, note?: string): Decision {
   const q = questions(repo, db, { all: true }).find((x) => x.id === id);

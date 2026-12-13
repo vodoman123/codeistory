@@ -445,7 +445,7 @@ export interface CriterionView extends Criterion {
 }
 export interface ReqView extends Omit<Req, "criteria"> {
   criteria: CriterionView[];
-  flowsFound: { app: string; name: string; path: string; line: number; label: string }[];
+  flowsFound: { app: string; name: string; path: string; line: number; label: string; kind: string }[];
   flowsMissing: string[];
   drift: boolean; // confirmed, and the flows' code changed since
   hashNow: string;
@@ -552,7 +552,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
       ...r,
       alarms,
       criteria,
-      flowsFound: found.map((f) => ({ app: f.app, name: f.name, path: f.path, line: f.line, label: f.label })),
+      flowsFound: found.map((f) => ({ app: f.app, name: f.name, path: f.path, line: f.line, label: f.label, kind: f.kind })),
       flowsMissing: missing,
       drift: !!r.confirmed && r.confirmed.hash !== hashNow && infos.length > 0,
       hashNow,

@@ -54,11 +54,17 @@ export interface AppReq {
   of: number;
   rechecking: boolean; // its code changed since it was agreed, and the evidence is being redone
   ticket: { source: string; url: string | null; status: string | null; epic: string | null } | null;
-  flows: { name: string; path: string; line: number; screen: string | null }[];
+  /** Pages first, then the endpoints they call; bad: a failing criterion's lines are in it. */
+  flows: { name: string; kind: string; path: string; line: number; screen: string | null; bad: boolean }[];
   flowsMissing: string[];
   criteria: AppCriterion[];
   alarms: { tool: string; name: string; state: string | null; watches: string }[];
+  metric: string | null;
   file: string;
+  /** Open questions about it: "Build this" waits on them (#74). */
+  asks: { id: string; title: string }[];
+  /** Questions already answered about it, so nobody asks again. */
+  answers: { question: string; choice: string; criterion: string | null; at: string }[];
 }
 export interface InboxItem {
   group: "broken" | "needs";
@@ -77,10 +83,13 @@ export interface AppData {
   counts: Record<State, number>;
   flows: { total: number; covered: number };
   /** A project started from requirements (#67): its journeys in build order, and what to build next. */
-  track: { name: string; journeys: { name: string; reqs: string[] }[]; next: { id: string; journey: string } | null; proved: number; criteria: number } | null;
+  track: { name: string; journeys: { name: string; reqs: string[] }[]; next: { id: string; journey: string } | null; proved: number; criteria: number; ready: import("./ready.ts").LaunchReady | null } | null;
   /** cis new, before its requirements are confirmed: the description, the draft and its questions. */
   draft: { name: string; description: string; journeys: { name: string; reqs: { key: string; title: string; outcome: string; criteria: { text: string; added?: boolean }[] }[] }[] | null; questions: { id: string; text: string; req: string; choices: { label: string; criterion?: string }[]; answer?: number }[] } | null;
 }
+
+/** Entry kinds a person looks at; the rest (routes, procedures, handlers) are what they call. */
+export const PAGE_KINDS = new Set(["page", "screen", "component", "layout"]);
 
 const lower = (s: string) => s.replace(/\.$/, "").replace(/^./, (x) => x.toLowerCase());
 
@@ -170,11 +179,16 @@ function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; h
     of: criteria.length,
     rechecking: r.drift && !failing.length,
     ticket: r.source ? { source: r.source, url: r.url ?? null, status: r.trackerStatus ?? null, epic: r.epic ?? null } : null,
-    flows: r.flowsFound.map((f) => ({ name: f.name, path: f.path, line: f.line, screen: screenOf(f) })),
+    flows: r.flowsFound
+      .map((f) => ({ name: f.name, kind: f.kind, path: f.path, line: f.line, screen: screenOf(f), bad: r.criteria.some((c) => c.state === "failing" && (c.at.some((a) => a.split(":")[0] === f.path) || (!c.at.length && r.flowsFound.length === 1))) }))
+      .sort((a, b) => Number(!PAGE_KINDS.has(a.kind)) - Number(!PAGE_KINDS.has(b.kind))),
     flowsMissing: r.flowsMissing,
     criteria,
     alarms: r.alarms,
+    metric: r.metric ?? null,
     file: r.path,
+    asks: [],
+    answers: [],
   };
 }
 
@@ -212,7 +226,15 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
   }
   try {
     const { questions } = await import("./questions.ts");
-    for (const q of questions(repo, db, opts)) inbox.push({ group: "needs", kind: "question", title: q.title, sub: q.detail, req: q.req, criterion: q.criterion ?? null, question: q.id, ask: { code: q.code, at: q.at, choices: q.choices.map((c) => ({ id: c.id, label: c.label, effect: c.effect, criterion: c.criterion })) } });
+    const { loadDecisions } = await import("./questions.ts");
+    const qs = questions(repo, db, opts);
+    for (const r of reqs) r.asks = qs.filter((q) => q.req === r.id || q.criterion?.startsWith(r.id + "/")).map((q) => ({ id: q.id, title: q.title }));
+    for (const d of Object.values(loadDecisions(repo))) {
+      const id = d.criterion?.split("/")[0];
+      for (const r of reqs.filter((x) => (id ? x.id === id : x.flows.some((f) => d.flows.includes(f.name)))))
+        r.answers.push({ question: d.question, choice: d.choice, criterion: d.criterion ?? null, at: d.at });
+    }
+    for (const q of qs) inbox.push({ group: "needs", kind: "question", title: q.title, sub: q.detail, req: q.req, criterion: q.criterion ?? null, question: q.id, ask: { code: q.code, at: q.at, choices: q.choices.map((c) => ({ id: c.id, label: c.label, effect: c.effect, criterion: c.criterion })) } });
   } catch {}
   try {
     const { lastSync } = await import("./trackers.ts");
@@ -224,7 +246,13 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
   const j = N.loadJourneys(repo);
   const states = new Map(reqs.map((r) => [r.id, r.state as string]));
   const inTrack = reqs.filter((r) => j?.journeys.some((x) => x.reqs.includes(r.id)));
-  const track = j ? { name: j.name, journeys: j.journeys, next: N.nextToBuild(j, states), proved: inTrack.reduce((n, r) => n + r.proved, 0), criteria: inTrack.reduce((n, r) => n + r.of, 0) } : null;
+  let ready = null;
+  if (j) {
+    try {
+      ready = (await import("./ready.ts")).launchReady(repo, db, inTrack);
+    } catch {}
+  }
+  const track = j ? { name: j.name, journeys: j.journeys, next: N.nextToBuild(j, states), proved: inTrack.reduce((n, r) => n + r.proved, 0), criteria: inTrack.reduce((n, r) => n + r.of, 0), ready } : null;
   const np = N.loadNew(repo);
   const draft = np && !np.confirmed ? { name: np.name, description: np.description, journeys: np.draft ? N.applied(np) : null, questions: np.draft?.questions ?? [] } : null;
   return { repo: repo.split("/").pop() ?? repo, reqs, inbox, counts, flows: { total: cov.totals.flows, covered: cov.totals.covered }, track, draft };

@@ -30,16 +30,50 @@ export interface Build {
   status: "running" | "done" | "failed" | "stopped";
   steps: { at: string; kind: "say" | "tool" | "result"; text: string }[];
   result: string | null;
+  /** Build all (#72): the requirements still to build after this one, each started when the one before is done. */
+  queue?: string[];
 }
 
 let child: ChildProcess | null = null;
 let current: Build | null = null; // the running build, as its process sees it
+let queue: { rest: string[]; mode: Mode; onChange: (b: Build) => void; env: NodeJS.ProcessEnv } | null = null;
+
+/** Build several requirements in order, one at a time; a build that fails or is stopped ends the run. */
+export function startQueue(repo: string, ids: string[], mode: Mode, onChange: (b: Build) => void, env: NodeJS.ProcessEnv = process.env): Build {
+  const list = [...new Set(ids)];
+  if (!list.length) throw new UserError("nothing to build");
+  if (child) throw new UserError("a build is already running: stop it first");
+  queue = { rest: list.slice(1), mode, onChange, env };
+  try {
+    return startBuild(repo, list[0], mode, onChange, env);
+  } catch (e) {
+    queue = null;
+    throw e;
+  }
+}
+function next(repo: string, b: Build) {
+  const q = queue;
+  if (!q) return;
+  if (b.status !== "done" || !q.rest.length) {
+    queue = null;
+    return;
+  }
+  const id = q.rest.shift()!;
+  try {
+    startBuild(repo, id, q.mode, q.onChange, q.env);
+  } catch (e) {
+    queue = null;
+    b.result = `${b.result ?? ""}\nNot started ${id}: ${(e as Error).message}`.trim();
+    save(repo, b);
+    q.onChange(b);
+  }
+}
 
 /** The Claude Code to run: CIS_CLAUDE, else `claude` on PATH, else its default local install. */
 export function claudeBin(env: NodeJS.ProcessEnv = process.env): string | null {
   if (env.CIS_CLAUDE) return env.CIS_CLAUDE;
   for (const dir of (env.PATH ?? "").split(":")) if (dir && existsSync(join(dir, "claude"))) return join(dir, "claude");
-  const local = join(homedir(), ".claude", "local", "claude");
+  const local = join(env.HOME ?? homedir(), ".claude", "local", "claude");
   return existsSync(local) ? local : null;
 }
 
@@ -101,7 +135,7 @@ export function startBuild(repo: string, id: string, mode: Mode, onChange: (b: B
   const bin = claudeBin(env);
   if (!bin) throw new UserError("Claude Code isn't installed here (https://claude.com/claude-code), or set CIS_CLAUDE to it");
   const command = commandFor(id, mode, bin);
-  const b: Build = { req: id, mode, command, started: new Date().toISOString(), ended: null, status: "running", steps: [], result: null };
+  const b: Build = { req: id, mode, command, started: new Date().toISOString(), ended: null, status: "running", steps: [], result: null, queue: queue ? [...queue.rest] : undefined };
   save(repo, b);
   current = b;
   const p = spawn(command[0], command.slice(1), { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
@@ -133,6 +167,7 @@ export function startBuild(repo: string, id: string, mode: Mode, onChange: (b: B
     b.ended = new Date().toISOString();
     save(repo, b);
     onChange(b);
+    next(repo, b);
   });
   p.on("error", (e) => {
     child = null;
@@ -141,6 +176,7 @@ export function startBuild(repo: string, id: string, mode: Mode, onChange: (b: B
     b.ended = new Date().toISOString();
     save(repo, b);
     onChange(b);
+    queue = null;
   });
   onChange(b);
   return b;
@@ -148,6 +184,7 @@ export function startBuild(repo: string, id: string, mode: Mode, onChange: (b: B
 
 export function stopBuild(repo: string): Build | null {
   const b = current;
+  queue = null;
   if (!child || !b) return loadBuild(repo);
   b.status = "stopped";
   save(repo, b);

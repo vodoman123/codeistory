@@ -556,7 +556,7 @@ export async function main(argv: string[]): Promise<number> {
       print(qs.length ? `${qs.length} question${qs.length === 1 ? "" : "s"} only you can answer: ${[...new Set(qs.map((q) => q.kind))].join(", ")}.` : "No open questions.");
       db.close();
       const { serve } = await import("./serve.ts");
-      await serve(repo, Number(values.port ?? 4280), values.app, values["no-open"] ? {} : { open: "inbox" });
+      await serve(repo, Number(values.port ?? 4280), values.app, values["no-open"] ? {} : { open: "import" });
       return 0;
     }
     case "questions":

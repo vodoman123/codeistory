@@ -98,6 +98,23 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           db.close();
         }
       }
+      const hv = /^\/api\/history\/(R-\d+)$/.exec(url.pathname);
+      if (req.method === "GET" && hv) {
+        // who agreed to what, and when (#73)
+        const { historyOf } = await import("./history.ts");
+        return send(res, 200, "application/json", JSON.stringify(historyOf(repo, hv[1])));
+      }
+      if (req.method === "GET" && url.pathname === "/api/import") {
+        // an existing project in three steps: what was found, the questions, the work they made (#72)
+        const I = await import("./importer.ts");
+        const Q = await import("./questions.ts");
+        const db = connect(repo);
+        try {
+          return send(res, 200, "application/json", JSON.stringify({ ...(await I.importView(repo, db, { app })), todos: Q.todos(repo, db), answered: Object.keys(Q.loadDecisions(repo)).length }));
+        } finally {
+          db.close();
+        }
+      }
       if (req.method === "GET" && url.pathname === "/api/app") {
         const { appData } = await import("./app.ts");
         const db = connect(repo);
@@ -137,10 +154,40 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         try {
           if (url.pathname === "/api/build") {
             const B = await import("./builder.ts");
+            // the agent builds what was decided: open questions about it are answered first (#74)
+            if (!b.force) {
+              const Q = await import("./questions.ts");
+              const id = String(b.req ?? "");
+              const open = Q.openFor(repo, db, id);
+              if (open.length) throw new UserError(`${open.length} open question${open.length === 1 ? "" : "s"} about ${id}: answer ${open.length === 1 ? "it" : "them"} first`);
+            }
             const push = (bd: unknown) => {
               for (const l of listeners) l.write(`event: build\ndata: ${JSON.stringify(bd)}\n\n`);
             };
             return send(res, 200, "application/json", JSON.stringify(B.startBuild(repo, String(b.req ?? ""), (b.mode ?? "acceptEdits") as never, push)));
+          }
+          if (url.pathname === "/api/build/queue") {
+            // build all: one requirement at a time, each once the one before is done; none with open questions
+            const B = await import("./builder.ts");
+            const Q = await import("./questions.ts");
+            const ids: string[] = Array.isArray(b.reqs) ? b.reqs.map(String) : [];
+            const blocked = ids.filter((id) => Q.openFor(repo, db, id).length);
+            if (blocked.length) throw new UserError(`answer the open questions about ${blocked.join(", ")} first`);
+            const push = (bd: unknown) => {
+              for (const l of listeners) l.write(`event: build\ndata: ${JSON.stringify(bd)}\n\n`);
+            };
+            return send(res, 200, "application/json", JSON.stringify(B.startQueue(repo, ids, (b.mode ?? "acceptEdits") as never, push)));
+          }
+          if (url.pathname.startsWith("/api/import/")) {
+            const I = await import("./importer.ts");
+            const what = url.pathname.slice("/api/import/".length);
+            if (what === "confirm") return send(res, 200, "application/json", JSON.stringify({ confirmed: await I.confirmProved(repo, db) }));
+            if (what === "tests") return send(res, 200, "application/json", JSON.stringify(await I.runProvingTests(repo, db)));
+            if (what === "shots") {
+              const S = await import("./shots.ts");
+              const r = await S.takeShots(repo, db, {});
+              return send(res, 200, "application/json", JSON.stringify({ captured: r.shots.length, ok: r.shots.filter((s) => s.ok).length }));
+            }
           }
           if (url.pathname === "/api/build/stop") {
             const B = await import("./builder.ts");

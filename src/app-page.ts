@@ -126,6 +126,18 @@ main{flex:1;min-height:0;display:flex}
 .kv b{color:var(--text);font-weight:550}
 .edit{width:100%;border:1px solid var(--accent);border-radius:8px;padding:8px 10px;font:inherit;font-size:14px;background:var(--bg);color:var(--text);resize:vertical}
 .row-acts{display:flex;gap:6px;margin-top:8px}
+.node.bad{border-color:var(--red-line)}.node .d{width:7px;height:7px;border-radius:50%;background:var(--green);margin-left:auto;flex:none}.node.bad .d{background:var(--red)}.node .d.none{background:var(--line)}
+.node .m{font:650 10px var(--mono);color:var(--text-3);min-width:40px}.node > div{flex:1;min-width:0}.node code{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
+.wire{margin-left:18px;border-left:1.5px solid var(--line);padding:4px 0 0 12px}
+.tl{list-style:none;margin:0;padding:0}
+.tl li{position:relative;padding:0 0 12px 18px;font-size:12.5px;color:var(--text-2);line-height:1.45}
+.tl li:before{content:"";position:absolute;left:2px;top:6px;width:7px;height:7px;border-radius:50%;background:var(--line)}
+.tl li:after{content:"";position:absolute;left:5px;top:15px;bottom:0;width:1px;background:var(--line)}
+.tl li:last-child:after{display:none}
+.tl li.agreed:before,.tl li.built:before{background:var(--green)}.tl li.changed:before,.tl li.answered:before{background:var(--accent)}.tl li.rejected:before,.tl li.sent:before{background:var(--red)}
+.tl small{display:block;color:var(--text-3);font-size:11.5px}
+.ans{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;padding:10px 0;border-top:1px solid var(--line-2);font-size:13px}
+.ans small{display:block;color:var(--text-3);font-size:12px}
 /* requirements list */
 .list{max-width:1100px;margin:0 auto;padding:28px 32px 60px;width:100%}
 .list h1{font-size:22px;margin:0 0 4px}
@@ -211,9 +223,47 @@ main{flex:1;min-height:0;display:flex}
 .tcard .ghost{border:1.5px dashed var(--line);border-radius:6px;height:70px;display:flex;align-items:center;justify-content:center;font-size:11.5px;color:var(--text-3);text-align:center;padding:0 8px}
 .meter{display:flex;align-items:center;gap:14px;border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:var(--bg-2);margin-top:22px}
 .meter .bar{flex:1;height:10px;border-radius:5px}
+.ready{display:grid;grid-template-columns:170px minmax(0,1fr);gap:28px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:20px 24px;margin-top:26px;background:var(--bg-2)}
+.ring{width:140px;height:140px;position:relative;margin:0 auto}
+.ring svg{width:140px;height:140px;transform:rotate(-90deg)}
+.ring .lbl{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.ring .lbl b{font-size:28px;font-weight:650;letter-spacing:-.02em}.ring .lbl span{font-size:12px;color:var(--text-3)}
+.rcheck{display:grid;grid-template-columns:20px minmax(0,1fr);gap:10px;padding:8px 0;font-size:13px;color:var(--text-2);border-top:1px solid var(--line-2)}
+.rcheck:first-of-type{border-top:0}.rcheck b{color:var(--text);font-weight:550;display:block}
+.rcheck .ok{color:var(--green)}.rcheck .no{color:var(--text-3)}
+@media (max-width:700px){.ready{grid-template-columns:1fr}}
+/* import (#72) */
+.found{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;margin:18px 0 26px}
+.fitem{display:grid;grid-template-columns:22px minmax(0,1fr);gap:10px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.fitem .ft{font-size:13.5px;font-weight:600}.fitem .fs{font-size:12.5px;color:var(--text-3);margin-top:2px;line-height:1.45}
+.fitem .fh{font-size:12px;color:var(--accent);margin-top:4px}
+.fitem .y{color:var(--green)}.fitem .n{color:var(--text-3)}
+.headline{display:flex;align-items:baseline;gap:12px;margin:6px 0 14px;flex-wrap:wrap}.headline b{font-size:30px;letter-spacing:-.02em}
+.drow{display:grid;grid-template-columns:64px minmax(0,1fr) 140px 104px;gap:12px;align-items:center;padding:9px 0;border-top:1px solid var(--line-2);font-size:13px}
+.drow .n{font-size:12px;color:var(--text-3);text-align:right}
+.iq{display:grid;grid-template-columns:300px minmax(0,1fr);flex:1;min-height:0}
+.iq-rail{padding:20px 14px;border-right:1px solid var(--line);background:var(--bg-2);overflow:auto}
+.ri{display:grid;grid-template-columns:18px minmax(0,1fr);gap:8px;padding:8px 10px;border-radius:8px;font-size:12.5px;line-height:1.4;color:var(--text-2);cursor:pointer;width:100%;text-align:left;background:none;border:0}
+.ri:hover{background:var(--bg-3)}.ri.on{background:var(--accent-soft);color:var(--text);font-weight:550}
+.ri .k{font-size:10.5px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--text-3);display:block}
+.iq-main{padding:26px 36px 40px;overflow:auto;background:var(--bg)}
+.todo{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:10px;padding:10px 0;border-top:1px solid var(--line-2);font-size:13px;line-height:1.45}
+.todo small{display:block;color:var(--text-3);font-size:12px}.todo .tag2{align-self:start;white-space:nowrap}
+.res{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:28px;align-items:start}
+@media (max-width:900px){.iq{grid-template-columns:1fr}.iq-rail{border-right:0;border-bottom:1px solid var(--line);max-height:200px}.res{grid-template-columns:1fr}.drow{grid-template-columns:56px minmax(0,1fr) 60px}.drow .bar{display:none}}
 @media (max-width:900px){.np-grid{grid-template-columns:1fr}}
 @media (max-width:900px){
-  .ib{grid-template-columns:1fr}.ib-detail{display:none}.ib.open .ib-list{display:none}.ib.open .ib-detail{display:block}
+  .ib{grid-template-columns:1fr}.ib-detail{display:none}
+  .ib-inline{margin:0 12px 10px;border:1px solid var(--line);border-radius:14px;padding:14px;background:var(--bg-2)}
+  .ib-inline h2{display:none}.ib-inline .crumbs{display:none}
+  .ib-inline .row-acts,.ib-inline .opts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .ib-inline .btn,.ib-inline .opt{height:auto;min-height:44px;justify-content:center;font-size:14px}
+  .ib-inline .crit{grid-template-columns:1fr;padding:10px 0}.ib-inline .crit .cs{display:none}.ib-inline .crit .proof{grid-column:1}
+  .ib-inline .proof > *:nth-child(n+2){display:none}
+  .ib-item{padding:14px 18px}
+  .ib-inline > .muted{display:none}.ib-inline .opts{grid-template-columns:1fr}.ib-inline .opt{justify-content:flex-start;text-align:left}.ib-inline .kbd{display:none}
+  .ib-inline .q pre{max-height:120px}
+  .repo,.nav a[href="/map"]{display:none}.top{gap:10px;padding:0 12px}.nav{overflow-x:auto;scrollbar-width:none}
   .rq{grid-template-columns:1fr}.rq-side{border-left:0;border-top:1px solid var(--line)}
   .crit{grid-template-columns:26px minmax(0,1fr)}.crit .proof{grid-column:2}
   .find{display:none}.rrow{grid-template-columns:56px minmax(0,1fr) 90px}.rrow .bar{display:none}
@@ -229,6 +279,7 @@ main{flex:1;min-height:0;display:flex}
     <a id="nav-reqs" href="#reqs">Requirements</a>
     <a id="nav-build" href="#build" hidden>Build</a>
     <a id="nav-new" href="#new" hidden>New project</a>
+    <a id="nav-import" href="#import" hidden>Import</a>
     <a href="/map">Code map</a>
   </nav>
   <span class="spacer"></span>
@@ -239,7 +290,7 @@ main{flex:1;min-height:0;display:flex}
 <div class="toast" id="toast"></div>
 <script>
 (function () {
-  var D = null, sel = 0, filter = "all", findText = "", editing = null;
+  var openInline = false, D = null, sel = 0, filter = "all", findText = "", editing = null;
   var WORDS = { needs: "Needs you", progress: "In progress", done: "Done", broken: "Broken" };
   var MARK = { done: "✓", broken: "✗", progress: "", needs: "" };
   function $(id) { return document.getElementById(id); }
@@ -291,10 +342,11 @@ main{flex:1;min-height:0;display:flex}
     var wrap = el("div", "ib"), list = el("div", "ib-list"), det = el("div", "ib-detail");
     add(wrap, list, det); m.appendChild(wrap);
     var head = el("div", "ib-head"); add(head, el("h1", null, "Inbox"), el("span", "muted", D.inbox.length ? D.inbox.length + " to decide" : "")); list.appendChild(head);
-    var groups = [["broken", "Broken"], ["needs", "Needs you"]];
-    var flat = [];
+    // broken first; then decisions; then questions only the owner can answer
+    var groups = [["broken", "Broken", function (i) { return i.group === "broken"; }], ["needs", "Needs you", function (i) { return i.group === "needs" && i.kind !== "question"; }], ["questions", "Questions", function (i) { return i.kind === "question"; }]];
+    var flat = [], narrow = window.matchMedia && matchMedia("(max-width:900px)").matches;
     groups.forEach(function (g) {
-      var items = D.inbox.filter(function (i) { return i.group === g[0]; });
+      var items = D.inbox.filter(g[2]);
       if (!items.length) return;
       list.appendChild(el("div", "ib-group", g[1]));
       items.forEach(function (it) {
@@ -303,15 +355,17 @@ main{flex:1;min-height:0;display:flex}
         var ic = el("span", "ic " + it.group, it.kind === "question" ? "?" : it.kind === "alarm" ? "!" : it.group === "broken" ? "✗" : "✓");
         var tx = el("div"); add(tx, el("div", "ib-t", it.title), el("div", "ib-s", it.sub));
         add(b, ic, tx);
-        b.onclick = function () { sel = idx; wrap.classList.add("open"); inbox(); };
+        b.onclick = function () { if (narrow && sel === idx && openInline) { openInline = false; } else { sel = idx; openInline = true; } inbox(); };
         list.appendChild(b);
+        // on a phone the item opens in place, with one piece of proof and thumb-sized buttons
+        if (narrow && idx === sel && openInline) { var inl = el("div", "ib-inline"); list.appendChild(inl); detail(inl, it, null); }
       });
     });
     var c = D.counts;
     list.appendChild(el("div", "ib-done", c.done + " Done · " + c.progress + " in progress · " + D.flows.covered + " of " + D.flows.total + " flows covered by a requirement"));
     if (!flat.length) { det.appendChild(add(el("div", "empty"), el("h2", null, "Nothing needs you."), el("div", null, "New items appear when something breaks or only you can decide."))); return; }
     if (sel >= flat.length) sel = 0;
-    detail(det, flat[sel], flat);
+    if (!narrow) detail(det, flat[sel], flat);
   }
   function detail(det, it, flat) {
     var r = it.req ? reqById(it.req) : null;
@@ -396,7 +450,11 @@ main{flex:1;min-height:0;display:flex}
     var t = el("div", "title"); add(t, el("h1", null, r.title), state(r.state, r.why)); main.appendChild(t);
     var buildable = r.state !== "done" && r.status !== "inferred" && r.status !== "rejected" && r.of > 0;
     var mine = BUILD && BUILD.build && BUILD.build.req === r.id;
-    if (buildable && !mine) { var bt = el("button", "btn primary sm", "Build this"); bt.style.marginLeft = "auto"; bt.onclick = function () { bt.remove(); t.parentNode.insertBefore(buildPanel(r), t.nextSibling); }; t.appendChild(bt); }
+    if (buildable && !mine) {
+      var bt = el("button", "btn primary sm", "Build this"); bt.style.marginLeft = "auto";
+      if (r.asks.length) { bt.disabled = true; bt.style.opacity = ".5"; bt.title = "Answer the open questions first"; }
+      bt.onclick = function () { bt.remove(); t.parentNode.insertBefore(buildPanel(r), t.nextSibling); }; t.appendChild(bt);
+    }
     if (r.outcome) main.appendChild(el("p", "outcome", r.outcome));
     if (mine) main.appendChild(buildPanel(r));
     var meta = el("div", "meta"); meta.appendChild(el("span", null, r.why));
@@ -413,6 +471,16 @@ main{flex:1;min-height:0;display:flex}
       no.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "rejected" }), r.id + " marked not intended"); };
       add(acts, yes, no); b.appendChild(acts); main.appendChild(b);
     }
+    if (r.asks.length) {
+      // the agent builds what was decided (#74): answer here, without leaving the page
+      var qb = el("div", "banner"); qb.appendChild(el("span", null, (buildable ? "Build this waits on " : "") + r.asks.length + " open question" + (r.asks.length === 1 ? "" : "s") + (buildable ? ": the agent builds what was decided, not what it guesses." : " about it.")));
+      main.appendChild(qb);
+      r.asks.forEach(function (a) {
+        var it = D.inbox.filter(function (i) { return i.question === a.id; })[0]; if (!it) return;
+        var box = el("div"); box.appendChild(el("div", null, a.title)).style.cssText = "font-weight:550;margin-top:14px";
+        question(box, it); main.appendChild(box);
+      });
+    }
     if (r.rechecking) { var rb = el("div", "banner"); rb.appendChild(el("span", null, "Its code changed since it was agreed. Run the tests (cis reqs verify --junit …) to re-prove the criteria; only a criterion that then fails is Broken.")); main.appendChild(rb); }
     var head = el("div", "sec", "Acceptance criteria · " + r.proved + " of " + r.of + " proved"); head.style.marginTop = "26px"; main.appendChild(head);
     r.criteria.forEach(function (c) { main.appendChild(critRow(r, c, true)); });
@@ -423,16 +491,28 @@ main{flex:1;min-height:0;display:flex}
       addBtn.replaceWith(add(el("div"), ta, add(el("div", "row-acts"), s))); ta.focus();
     };
     main.appendChild(addBtn);
+    if (r.answers.length) {
+      var ah = el("div", "sec", "Decided · " + r.answers.length); ah.style.marginTop = "30px"; main.appendChild(ah);
+      r.answers.forEach(function (a) { var row = el("div", "ans"); add(row, el("span", "muted", "✓"), add(el("div"), el("div", null, a.question), el("small", null, a.choice + (a.criterion ? " · " + a.criterion : "") + " · " + a.at))); main.appendChild(row); });
+    }
     // where it lives, and how it's doing in production
     var w = el("div", "side-card"); w.appendChild(el("div", "sec", "Where it lives"));
     if (!r.flows.length) w.appendChild(el("div", "muted", r.flowsMissing.length ? "Not built yet: " + r.flowsMissing.join(", ") : "No flow linked yet"));
+    var PAGES = { page: 1, screen: 1, component: 1, layout: 1 }, wire = null, anyPage = r.flows.some(function (f) { return PAGES[f.kind]; });
     r.flows.forEach(function (f) {
-      var n = el("div", "node");
+      var n = el("div", "node" + (f.bad ? " bad" : ""));
       if (f.screen) { var img = el("img"); img.src = "/shots/" + encodeURIComponent(f.screen); img.alt = ""; img.onclick = function () { zoom(img.src); }; n.appendChild(img); }
-      var tx = el("div"); add(tx, el("div", null, f.name), el("code", "muted", f.path + ":" + f.line)); n.appendChild(tx); w.appendChild(n);
+      var method = /^([A-Z]+) /.exec(f.name);
+      if (!PAGES[f.kind]) n.appendChild(el("span", "m", method ? method[1] : f.kind));
+      var tx = el("div"); tx.style.minWidth = "0"; add(tx, el("div", null, method ? f.name.slice(method[0].length) : f.name), el("code", "muted", f.path + ":" + f.line)); n.appendChild(tx);
+      n.appendChild(el("span", "d" + (r.state === "done" || f.bad ? "" : " none"))); n.title = f.bad ? "A failing criterion's lines are here" : r.state === "done" ? "Every criterion proved" : "Not proved yet";
+      // pages on top; what they call wired beneath them
+      if (PAGES[f.kind] || !anyPage) { w.appendChild(n); wire = null; }
+      else { if (!wire) { wire = el("div", "wire"); w.appendChild(wire); } wire.appendChild(n); }
     });
     side.appendChild(w);
     var pr = el("div", "side-card"); pr.appendChild(el("div", "sec", "In production"));
+    if (r.metric) add(pr, add(el("div", "kv"), el("span", null, "Signal it happens"), el("code", null, r.metric)));
     if (!r.alarms.length) pr.appendChild(el("div", "muted", "No alarm watches what its flows emit."));
     r.alarms.forEach(function (a) { var k = el("div", "kv"); add(k, el("span", null, a.name + " (" + a.tool + ")"), el("b", null, a.state ? a.state.toUpperCase() : "—")); if (a.state === "firing") k.lastChild.style.color = "var(--red)"; pr.appendChild(k); });
     side.appendChild(pr);
@@ -440,9 +520,15 @@ main{flex:1;min-height:0;display:flex}
       var tc = el("div", "side-card"); tc.appendChild(el("div", "sec", "Ticket"));
       add(tc, add(el("div", "kv"), el("span", null, r.ticket.source), el("b", null, r.ticket.status || "")));
       if (r.ticket.epic) tc.appendChild(el("div", "muted", r.ticket.epic));
-      tc.appendChild(el("div", "muted", "Criteria changed here are written back to it on the next sync.")).style.fontSize = "12px";
+      if (r.ticket.url) { var op = el("a", "btn sm", "Open " + r.ticket.source.split(" ").slice(1).join(" ")); op.href = r.ticket.url; op.target = "_blank"; op.rel = "noopener"; op.style.margin = "6px 0"; tc.appendChild(op); }
+      tc.appendChild(el("div", "muted", "Its criteria and state are written back on each sync, as one comment kept up to date.")).style.fontSize = "12px";
       side.appendChild(tc);
     }
+    var hc = el("div", "side-card"); hc.appendChild(el("div", "sec", "History")); var tl = el("ul", "tl"); hc.appendChild(tl); side.appendChild(hc);
+    fetch("/api/history/" + encodeURIComponent(r.id)).then(function (x) { return x.json(); }).then(function (evs) {
+      if (!evs.length) { tl.appendChild(el("li", null, "Not committed yet.")); return; }
+      evs.slice(0, 12).forEach(function (e) { var li = el("li", e.kind.split(" ")[0]); add(li, document.createTextNode(e.text), el("small", null, [e.who, e.at.length === 10 ? e.at : new Date(e.at).toLocaleDateString(), e.ref].filter(Boolean).join(" · "))); tl.appendChild(li); });
+    });
   }
 
   // ---------------------------------------------------------------- all requirements
@@ -574,9 +660,143 @@ main{flex:1;min-height:0;display:flex}
       });
       jb.appendChild(tr); w.appendChild(jb);
     });
-    var mt = el("div", "meter"), bar = el("div", "bar"), g = el("i"); g.style.width = (t.criteria ? 100 * t.proved / t.criteria : 0) + "%"; bar.appendChild(g);
-    add(mt, el("b", null, (t.criteria ? Math.round(100 * t.proved / t.criteria) : 0) + "% proved"), bar, el("span", "muted", "Ship when every requirement is proved; then cis launch for what fails silently and what nothing alerts on."));
-    w.appendChild(mt);
+    // launch readiness (#75): proved, reported, watched
+    var pct = t.criteria ? Math.round(100 * t.proved / t.criteria) : 0, rd = el("div", "ready"), ring = el("div", "ring");
+    var NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 140 140");
+    [["var(--bg-3)", 100], [t.ready && t.ready.ready ? "var(--green)" : "var(--accent)", pct]].forEach(function (c) {
+      var ci = document.createElementNS(NS, "circle"); ci.setAttribute("cx", "70"); ci.setAttribute("cy", "70"); ci.setAttribute("r", "60"); ci.setAttribute("fill", "none"); ci.setAttribute("stroke-width", "12"); ci.setAttribute("stroke-linecap", "round");
+      ci.style.stroke = c[0]; var len = 2 * Math.PI * 60; ci.setAttribute("stroke-dasharray", (len * c[1] / 100) + " " + len); svg.appendChild(ci);
+    });
+    add(ring, svg, add(el("div", "lbl"), el("b", null, pct + "%"), el("span", null, "proved")));
+    var rl = el("div"); rl.appendChild(el("div", "sec", t.ready && t.ready.ready ? "Ready to ship" : "Ready to ship when"));
+    (t.ready ? t.ready.checks : []).forEach(function (c) { add(rl, add(el("div", "rcheck"), el("span", c.ok ? "ok" : "no", c.ok ? "✓" : "○"), add(el("div"), el("b", null, c.label), el("span", null, c.detail)))); });
+    if (!t.ready) rl.appendChild(el("p", "muted", "Every requirement proved, every failure reported, and alarms watching (cis launch)."));
+    add(rd, ring, rl); w.appendChild(rd);
+  }
+
+
+  // ---------------------------------------------------------------- import an existing project (#72)
+  var impStep = null, IMP = null, qsel = 0;
+  function steps3(names, at, go) {
+    var s = el("div", "stepper");
+    names.forEach(function (w, i) {
+      if (i) s.appendChild(el("span", "ln"));
+      var st = el("a", i < at ? "dn" : i === at ? "on" : ""); st.href = "#import"; st.onclick = function (e) { e.preventDefault(); go(i); };
+      add(st, el("span", "n", i < at ? "✓" : String(i + 1)), document.createTextNode(w)); s.appendChild(st);
+    });
+    return s;
+  }
+  function importPage() {
+    var m0 = $("main"); m0.innerHTML = ""; clearTimeout(poll);
+    var m = el("div"); m.style.cssText = "display:flex;flex-direction:column;flex:1;min-width:0;min-height:0"; m0.appendChild(m);
+    var sc = el("div", "scroll"), w = el("div", "np"); sc.appendChild(w); m.appendChild(sc);
+    w.appendChild(el("div", "muted", "Reading what's here…"));
+    fetch("/api/import").then(function (r) { return r.json(); }).then(function (v) {
+      IMP = v;
+      var qs = D.inbox.filter(function (i) { return i.kind === "question"; });
+      if (impStep == null) impStep = !v.reqs ? 0 : qs.length ? 1 : 2;
+      var go = function (i) { impStep = i; importPage(); };
+      if (impStep === 1 && !qs.length) impStep = 2;
+      if (impStep === 1) return importClarify(m0, qs, v, go);
+      w.innerHTML = ""; w.appendChild(steps3(["Map", "Clarify", "Result"], impStep, go));
+      if (impStep === 0) importMap(m, w, v, qs, go); else importResult(m, w, v, qs, go);
+    });
+  }
+  function importMap(m, w, v, qs, go) {
+    add(w, el("h1", null, D.repo + ": what codeistory found"), el("p", "muted", "Nothing is written to the repo until you confirm a draft. Anything missing has a way to connect it; none of it blocks."));
+    w.querySelector("h1").style.cssText = "font-size:24px;margin:0 0 4px";
+    var g = el("div", "found");
+    v.found.forEach(function (f) {
+      var it = el("div", "fitem"), tx = el("div");
+      add(tx, el("div", "ft", f.title), el("div", "fs", f.detail), f.hint ? el("div", "fh", f.hint) : null);
+      add(it, el("span", f.ok ? "y" : "n", f.ok ? "✓" : "○"), tx); g.appendChild(it);
+    });
+    w.appendChild(g);
+    var acts = el("div", "row-acts"); acts.style.marginBottom = "24px";
+    var rt = el("button", "btn", "Run the tests behind the criteria");
+    rt.onclick = function () { rt.disabled = true; rt.textContent = "Running…"; api("/api/import/tests", {}).then(function (r) { toast(r.ran ? "Ran " + r.ran + " tests" : (r.note || "Nothing to run")); load(route); }, function (e) { rt.disabled = false; toast(e.message); }); };
+    var cs = el("button", "btn", "Capture pages");
+    cs.onclick = function () { cs.disabled = true; cs.textContent = "Capturing…"; api("/api/import/shots", {}).then(function (r) { toast("Captured " + r.captured + " (" + r.ok + " answered)"); load(route); }, function (e) { cs.disabled = false; cs.textContent = "Capture pages"; toast(e.message); }); };
+    if (v.reqs) acts.appendChild(rt);
+    if (v.found.some(function (f) { return f.key === "servers" && f.ok; })) acts.appendChild(cs);
+    if (acts.childNodes.length) w.appendChild(acts);
+    if (!v.reqs) {
+      w.appendChild(el("div", "sec", "Next: draft requirements from the code"));
+      w.appendChild(el("p", "muted", "Your own Claude Code reads the flows and writes one draft per outcome, each criterion citing the lines that do it. This page fills in as they arrive."));
+      w.appendChild(copyable("/codeistory:reqs"));
+      poll = setTimeout(function () { if (location.hash === "#import") load(route); }, 5000);
+      return;
+    }
+    var hl = el("div", "headline"); add(hl, el("b", null, v.criteria.proved + " of " + v.criteria.of), el("span", "muted", "criteria already proved by your tests, across " + v.reqs + " requirements" + (v.drafts.length ? " (" + v.drafts.length + " still drafts)" : "")));
+    w.appendChild(hl);
+    v.drafts.slice(0, 40).forEach(function (d) {
+      var row = el("a", "drow"); row.href = "#r/" + d.id;
+      var bar = el("div", "bar"), gi = el("i"); gi.style.width = (d.of ? 100 * d.proved / d.of : 0) + "%"; bar.appendChild(gi);
+      add(row, el("code", "muted", d.id), add(el("div"), document.createTextNode(d.title), d.asked ? el("span", "tag2", "question") : null), bar, el("span", "n", d.proved + "/" + d.of));
+      if (d.asked) row.querySelector(".tag2").style.marginLeft = "8px";
+      w.appendChild(row);
+    });
+    var foot = el("div", "foot"), nx = el("button", "btn primary", qs.length ? "Next: " + qs.length + " question" + (qs.length === 1 ? "" : "s") + " only you can answer" : "Next: the result");
+    nx.onclick = function () { go(qs.length ? 1 : 2); };
+    add(foot, nx, el("span", "muted", v.confirmable.length ? (v.confirmable.length === 1 ? "1 draft is" : v.confirmable.length + " drafts are") + " fully proved and nobody asked about " + (v.confirmable.length === 1 ? "it" : "them") + ": confirmed together after the questions." : ""));
+    m.appendChild(foot);
+  }
+  function importClarify(m0, qs, v, go) {
+    m0.innerHTML = "";
+    var col = el("div"); col.style.cssText = "display:flex;flex-direction:column;flex:1;min-width:0;min-height:0"; m0.appendChild(col);
+    var top = el("div"); top.style.cssText = "padding:18px 32px 0;background:var(--bg);border-bottom:1px solid var(--line)"; top.appendChild(steps3(["Map", "Clarify", "Result"], 1, go)); col.appendChild(top);
+    var wrap = el("div", "iq"), rail = el("div", "iq-rail"), main = el("div", "iq-main"); add(wrap, rail, main); col.appendChild(wrap);
+    if (qsel >= qs.length) qsel = 0;
+    rail.appendChild(el("div", "sec", qs.length + " open · " + v.answered + " answered"));
+    var KIND = { guard: "Missing guard", race: "Race", silent: "Fails silently", leak: "Leaks", untested: "Nothing proves it", unspecified: "Unspecified" };
+    qs.forEach(function (q, i) {
+      var b = el("button", "ri" + (i === qsel ? " on" : "")), kind = (q.question || "").split("-")[0];
+      add(b, el("span", "muted", i === qsel ? "●" : "○"), add(el("span"), el("span", "k", KIND[kind] || kind), document.createTextNode(q.title)));
+      b.onclick = function () { qsel = i; importClarify(m0, qs, v, go); }; rail.appendChild(b);
+    });
+    var q = qs[qsel];
+    var cr = el("div", "crumbs"); if (q.req) { var a = el("a", null, q.req); a.href = "#r/" + q.req; cr.appendChild(a); } main.appendChild(cr);
+    main.appendChild(el("h2", null, q.title)).style.cssText = "font-size:21px;line-height:1.3;margin:8px 0 6px;letter-spacing:-.015em";
+    main.appendChild(el("div", "muted", q.sub));
+    question(main, q);
+    var foot = el("div", "foot"), conf = el("button", "btn primary", "Confirm " + v.confirmable.length + " proved draft" + (v.confirmable.length === 1 ? "" : "s"));
+    conf.disabled = !v.confirmable.length;
+    conf.onclick = function () { conf.disabled = true; api("/api/import/confirm", {}).then(function (r) { toast("Confirmed " + r.confirmed.length + ": their proof is already green"); load(route); }, function (e) { conf.disabled = false; toast(e.message); }); };
+    var nx = el("button", "btn", "Next: the result"); nx.onclick = function () { go(2); };
+    add(foot, conf, nx, el("span", "muted", "Drafts nobody asked about whose every criterion is proved. The rest stay in your inbox."));
+    col.appendChild(foot);
+  }
+  function importResult(m, w, v, qs, go) {
+    add(w, el("h1", null, D.repo + " as outcomes"), el("p", "muted", v.reqs + " requirements · " + v.criteria.proved + " of " + v.criteria.of + " criteria proved · from here on every change is re-checked against them"));
+    w.querySelector("h1").style.cssText = "font-size:24px;margin:0 0 4px";
+    var grid = el("div", "res"), left = el("div"), right = el("div"); add(grid, left, right); w.appendChild(grid);
+    var order = { broken: 0, needs: 1, progress: 2, done: 3 };
+    D.reqs.slice().sort(function (a, b) { return order[a.state] - order[b.state] || a.id.localeCompare(b.id, undefined, { numeric: true }); }).forEach(function (r) {
+      var row = el("a", "drow"); row.href = "#r/" + r.id;
+      var bar = el("div", "bar"), gi = el("i"); gi.style.width = (r.of ? 100 * r.proved / r.of : 0) + "%"; bar.appendChild(gi);
+      add(row, el("code", "muted", r.id), el("div", null, r.title), bar, state(r.state, r.why)); left.appendChild(row);
+    });
+    var open = v.todos.filter(function (x) { return !x.done; });
+    right.appendChild(el("div", "sec", "From your answers · " + open.length + " to do"));
+    if (!v.todos.length) right.appendChild(el("p", "muted", qs.length ? "Answer the questions; fixes and missing tests land here." : "Nothing: your answers kept the code as it is."));
+    v.todos.forEach(function (x) {
+      var row = el("div", "todo"), tag = el("span", "tag2", x.kind === "fix" ? "Fix" : x.kind === "test" ? "Test to add" : "Remove");
+      add(row, el("span", x.done ? "muted" : "", x.done ? "✓" : "○"), add(el("div"), el("div", null, x.text), el("small", null, (x.req ? x.req + " · " : "") + x.why)), tag);
+      if (x.done) row.style.opacity = ".55";
+      right.appendChild(row);
+    });
+    var ids = []; open.forEach(function (x) { var id = x.req && x.req.split("/")[0]; if (id && ids.indexOf(id) < 0) ids.push(id); });
+    var b = BUILD && BUILD.build;
+    if (b && b.status === "running") {
+      var live = el("div", "banner"); add(live, el("span", "live", "Building " + b.req), el("span", "muted", b.queue && b.queue.length ? "then " + b.queue.join(", ") : "the last one"));
+      var lk = el("a", "btn sm", "Watch it"); lk.href = "#r/" + b.req; add(live, add(el("span", "acts"), lk)); right.appendChild(live);
+    } else if (ids.length) {
+      var all = el("button", "btn primary", ids.length === 1 ? "Build " + ids[0] + " with Claude Code" : "Build all " + ids.length + " with Claude Code"); all.style.marginTop = "14px";
+      all.onclick = function () { all.disabled = true; api("/api/build/queue", { reqs: ids, mode: "acceptEdits" }).then(function () { toast("Building " + ids[0] + (ids.length > 1 ? ", then " + (ids.length - 1) + " more" : "")); loadBuild(route); }, function (e) { all.disabled = false; toast("Not started: " + e.message); }); };
+      add(right, all, el("p", "muted", "One requirement at a time, edits only; each starts when the one before is done. Each criterion turns green only when codeistory re-runs its tests."));
+      right.lastChild.style.fontSize = "12px";
+    }
+    if (qs.length) { var back = el("button", "btn ghost sm", qs.length + " question" + (qs.length === 1 ? "" : "s") + " still open"); back.onclick = function () { go(1); }; right.appendChild(back); }
   }
 
 
@@ -669,10 +889,15 @@ main{flex:1;min-height:0;display:flex}
     $("nav-reqs").className = h === "reqs" || h.indexOf("r/") === 0 || h.indexOf("accept/") === 0 ? "on" : "";
     $("nav-build").hidden = !D.track; $("nav-build").className = h === "build" ? "on" : "";
     // an empty project (no requirements, no draft) starts by describing it
-    var fresh = !D.reqs.length && !D.track;
+    var fresh = !D.reqs.length && !D.track && !D.flows.total;
     if (h === "" && (D.draft || fresh)) h = "new";
+    // code but no requirements yet: import it (#72)
+    if (h === "" && !D.reqs.length && !D.track) h = "import";
     $("nav-new").hidden = !D.draft && !fresh; $("nav-new").className = h === "new" ? "on" : "";
+    $("nav-import").hidden = !!D.track || fresh || !!D.draft; $("nav-import").className = h === "import" ? "on" : "";
+    if (h !== "import") impStep = null;
     if (h === "new") newProject();
+    else if (h === "import") importPage();
     else if (h === "build") buildTrack();
     else if (h.indexOf("accept/") === 0) acceptPage(decodeURIComponent(h.slice(7)));
     else if (h.indexOf("r/") === 0) page(decodeURIComponent(h.slice(2)));
@@ -706,7 +931,7 @@ main{flex:1;min-height:0;display:flex}
   }
   if (window.EventSource) es.addEventListener("build", function (e) {
     var b = JSON.parse(e.data); BUILD = BUILD || {}; BUILD.build = b;
-    if (location.hash === "#r/" + b.req && !editing) route();
+    if ((location.hash === "#r/" + b.req || location.hash === "#import") && !editing) route();
     if (b.status !== "running") toast(b.status === "done" ? "Claude Code finished " + b.req : b.status === "stopped" ? "Build stopped" : "The build of " + b.req + " failed");
   });
   loadBuild(function () { load(route); });
