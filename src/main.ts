@@ -38,6 +38,9 @@ Commands:
   status                           what the index holds
   tui                              the same, by keyboard in the terminal: map, files, functions, flows, card
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
+  link <function|entry|words> [--open]
+                                   a link to the page's section on it: its flow, the step highlighted, and the
+                                   screenshot beside it (the running cis serve, else the local file)
   reqs [app]                       requirements: flows covered by confirmed ones, criteria verified, drift
   reqs draft <app> [--record f]    flows no requirement names, for a model to draft from; --record checks and writes
   reqs import [--dry-run]          sync with the trackers you use (GitHub, Jira, Linear, GitLab, Azure Boards,
@@ -130,6 +133,7 @@ export async function main(argv: string[]): Promise<number> {
       since: { type: "string" },
       history: { type: "boolean", default: false },
       "no-open": { type: "boolean", default: false },
+      open: { type: "boolean", default: false },
       "no-comment": { type: "boolean", default: false },
       "no-watch": { type: "boolean", default: false },
       window: { type: "string" },
@@ -752,6 +756,19 @@ export async function main(argv: string[]): Promise<number> {
         const { spawn } = await import("node:child_process");
         const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
         spawn(opener, [path], { stdio: "ignore", detached: true }).unref();
+      }
+      return 0;
+    }
+    case "link": {
+      const { deepLink, renderLink } = await import("./deeplink.ts");
+      const target = rest.join(" ");
+      const l = await deepLink(repo, connect(repo), target);
+      if (values.json) printJson(l);
+      else print(renderLink(l));
+      if (values.open) {
+        const { spawn } = await import("node:child_process");
+        const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+        spawn(opener, [l.url], { stdio: "ignore", detached: true }).unref();
       }
       return 0;
     }
