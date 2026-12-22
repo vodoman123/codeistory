@@ -71,6 +71,8 @@ Commands:
                                    and the code map at /map
   launch [app] [--out dir]         a launch readiness review per app, drafted from the code: verdict, risks with
                                    evidence, journeys with screenshots, how it's run, open questions (md + html)
+  shots --from <folder>            attach screenshots your UI tests saved (XCUITest, Android, Playwright…) to the
+                                   screens they show; names are matched, never guessed (repeatable)
   shots [--init] [--only screens|api] [--app A]
                                    screenshots of every screen (Playwright) and responses of API routes (GET only
                                    unless configured), from a running app; addresses and login in codeistory.shots.json
@@ -134,6 +136,7 @@ export async function main(argv: string[]): Promise<number> {
       history: { type: "boolean", default: false },
       "no-open": { type: "boolean", default: false },
       open: { type: "boolean", default: false },
+      from: { type: "string", multiple: true },
       "no-comment": { type: "boolean", default: false },
       "no-watch": { type: "boolean", default: false },
       window: { type: "string" },
@@ -259,7 +262,13 @@ export async function main(argv: string[]): Promise<number> {
       const db = connect(repo);
       const depth = values.depth !== undefined ? Number(values.depth) : undefined;
       // An entry point by its label ("GET /users", "screen /cart"): end to end.
-      const entries = views.entryRows(db, values.app).filter((e) => e.label.toLowerCase() === query.toLowerCase());
+      const entries = views.matchEntries(views.entryRows(db, values.app), query);
+      if (entries.length > 1 && new Set(entries.map((e) => e.label)).size > 1 && !values.all) {
+        // one name, several screens (a SwiftUI and a Compose "Room"): say which, don't pick
+        print(`'${query}' is ${entries.length} screens; pick one:`);
+        for (const e of entries) print(`  cis flow "${e.label}"   ${e.path}:${e.line}`);
+        return 2;
+      }
       if (entries.length) {
         if (new Set(entries.map((e) => e.app)).size > 1 && !values.app) {
           print(`'${query}' is an entry point in ${new Set(entries.map((e) => e.app)).size} apps; pick one with --app:`);
@@ -636,7 +645,15 @@ export async function main(argv: string[]): Promise<number> {
         print(`Wrote ${p}. Set each app's local address (guessed), and "login" if screens need a session. Then run \`cis shots\` with the app running.`);
         return 0;
       }
-      if (!loadConfig(repo)) throw new UserError(`No ${CONFIG_FILE}: run \`cis shots --init\` first.`);
+      if (values.from?.length) {
+        // screenshots the UI tests already saved: attached to the screens they show
+        const { importShots, renderImport } = await import("./testshots.ts");
+        const r = importShots(repo, db, values.from.map((f) => resolve(f)));
+        if (values.json) printJson(r);
+        else print(renderImport(r));
+        return 0;
+      }
+      if (!loadConfig(repo)) throw new UserError(`No ${CONFIG_FILE}: run \`cis shots --init\` first, or \`cis shots --from <folder>\` to use screenshots your UI tests saved.`);
       const only = values.only === "screens" || values.only === "api" ? values.only : undefined;
       const r = await takeShots(repo, db, { only, app: values.app, allowRemote: values["allow-remote"], progress: values.json ? undefined : (m) => process.stderr.write(`${m}\n`) });
       if (values.json) printJson(r.shots);

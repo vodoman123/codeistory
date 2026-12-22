@@ -46,6 +46,13 @@ export function remixUrl(rel: string): string | null {
   return "/" + parts.join("/");
 }
 
+/** The platform a screen's file is for, as people say it. */
+export function platformOf(path: string): string {
+  if (/\.kts?$/.test(path)) return /(^|\/)android(\/|$)|androidMain/i.test(path) ? "Android" : "Kotlin";
+  if (/\.swift$/.test(path)) return /tvos/i.test(path) ? "tvOS" : /macos/i.test(path) ? "macOS" : "iOS";
+  return /\.[jt]sx$/.test(path) ? "web" : path.split("/")[0];
+}
+
 /** A view type as a screen's name: HomeView → Home, PlayersSheet → Players sheet, TVScreenView → TV screen. */
 export function screenName(type: string): string {
   const base = type.replace(/(View|Screen)$/, "") || type;
@@ -91,8 +98,10 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
   // destination) and listed where they're defined, once, however many places present them
   const screens = new Map<string, Entry>();
 
+  // a script that drives a browser (Playwright, Puppeteer) is a test helper: its servers and routes are fakes
+  const drivesBrowser = (ff: FileFacts) => ff.imports.some((i) => /(^|\/)(@playwright\/test|playwright|playwright-core|puppeteer|puppeteer-core)(\/|$)/.test(i));
   for (const [path, ff] of facts) {
-    if (ff.isTest) continue;
+    if (ff.isTest || drivesBrowser(ff)) continue;
     const app = appName(path);
     // 1. What the code registers.
     for (const e of ff.entries ?? []) {
@@ -196,6 +205,9 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
   // 5. A library with no entries: its exported API, most-called first.
   for (const a of apps) {
     if (out.some((e) => e.app === a.name)) continue;
+    // code shared inside the repo (supabase/functions/_shared, a package the apps depend on) is reached through
+    // the apps' own flows; it isn't an API anyone calls from outside
+    if (/(^|\/)_[^/]*$/.test(a.dir) || apps.some((o) => o !== a && o.dependsOn.includes(a.name))) continue;
     const api: Entry[] = [];
     for (const [path, ff] of facts) {
       if (ff.isTest || appOf(apps, path) !== a) continue;
@@ -206,6 +218,17 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
       });
     }
     out.push(...api.slice(0, 200));
+  }
+
+  // one screen name in two places (a SwiftUI and a Compose "Room"): say which platform, so a person can pick
+  const byLabel = new Map<string, Entry[]>();
+  for (const e of out) if (e.kind === "screen" && e.label.startsWith("screen ")) byLabel.set(`${e.app}\t${e.label}`, [...(byLabel.get(`${e.app}\t${e.label}`) ?? []), e]);
+  for (const same of byLabel.values()) {
+    if (new Set(same.map((e) => e.path)).size < 2) continue;
+    for (const e of same) e.label = `${e.label} (${platformOf(e.path)})`;
+    const still = new Map<string, Entry[]>();
+    for (const e of same) still.set(e.label, [...(still.get(e.label) ?? []), e]);
+    for (const dup of still.values()) if (dup.length > 1) for (const e of dup) e.label = `${e.label.slice(0, -1)}, ${e.path.split("/").pop()})`;
   }
 
   const order = { route: 0, screen: 1, procedure: 2, handler: 3, job: 4, cli: 5, tool: 6, api: 7 };

@@ -89,6 +89,20 @@ export interface EntryRow {
   gaps: string[];
 }
 
+/**
+ * Entries a label names: exactly, or a screen by its bare name ("Players" for "screen Players"), or every
+ * platform's screen of that name ("screen Room" → "screen Room (iOS)" and "screen Room (Android)").
+ */
+export function matchEntries(rows: EntryRow[], query: string): EntryRow[] {
+  const q = query.trim().toLowerCase();
+  const exact = rows.filter((e) => e.label.toLowerCase() === q);
+  if (exact.length) return exact;
+  const withScreen = q.startsWith("screen ") ? q : `screen ${q}`;
+  const screen = rows.filter((e) => e.label.toLowerCase() === withScreen);
+  if (screen.length) return screen;
+  return rows.filter((e) => e.label.toLowerCase().startsWith(`${withScreen} (`));
+}
+
 export function entryRows(db: DB, app?: string): EntryRow[] {
   const name = app ? findApp(db, app).app.name : null;
   const rows = (name ? db.prepare("SELECT * FROM entries WHERE app = ?").all(name) : db.prepare("SELECT * FROM entries").all()) as any[];

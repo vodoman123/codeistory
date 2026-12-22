@@ -20,6 +20,7 @@ import { search } from "./search.ts";
 import { loadShots, type Shot } from "./shots.ts";
 import { UserError, type DB } from "./store.ts";
 import { isTestPath } from "./parse.ts";
+import { matchEntries } from "./views.ts";
 
 export interface DeepLink {
   url: string;
@@ -28,6 +29,8 @@ export interface DeepLink {
   kind: "step" | "flow" | "function";
   /** What the opened section shows beside the flow: a screenshot, an API response, or nothing captured yet. */
   shows: "screenshot" | "response" | null;
+  /** How many screenshots the section shows (UI-test screenshots can be several). */
+  screenshots?: number;
   /** For a function reached through calls: the chain from the entry's function to it. */
   via?: string[];
   /** Ids the target could also mean, when it was ambiguous and the first was taken. */
@@ -76,7 +79,8 @@ export async function pageUrl(repo: string, db: DB, hash: string, opts: { build?
   if (opts.build !== false) {
     const indexed = statSync(join(repo, ".codeistory", "index.db"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
     const viewed = statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-    if (!existsSync(file) || viewed < indexed) {
+    const shot = statSync(join(repo, ".codeistory", "shots", "manifest.json"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    if (!existsSync(file) || viewed < indexed || viewed < shot) {
       const { buildView, writeView } = await import("./viewer.ts");
       writeView(repo, (await buildView(repo, db, {})).html);
     }
@@ -92,6 +96,10 @@ export async function pageUrl(repo: string, db: DB, hash: string, opts: { build?
 }
 
 const shotKey = (app: string, label: string, path: string) => `${app}\t${label}\t${path}`;
+
+function shotCount(s: Shot | undefined): number {
+  return s ? Math.max(s.gallery?.length ?? 0, s.image ? 1 : 0) : 0;
+}
 
 function shows(s: Shot | undefined): DeepLink["shows"] {
   if (!s) return null;
@@ -117,7 +125,8 @@ export function resolveLink(repo: string, db: DB, target: string): Omit<DeepLink
   const flowLink = (ref: string): Omit<DeepLink, "url"> & { hash: string } => {
     const [key, box] = ref.split("#");
     const name = box ? boxName(ref) : undefined;
-    return { hash: `go=${encodeURIComponent(ref)}`, kind: box ? "step" : "flow", opens: `flow "${label(key)}"${name ? `, step "${name}"` : ""}`, shows: shows(shotOfKey(key)) };
+    const shot = shotOfKey(key);
+    return { hash: `go=${encodeURIComponent(ref)}`, kind: box ? "step" : "flow", opens: `flow "${label(key)}"${name ? `, step "${name}"` : ""}`, shows: shows(shot), ...(shotCount(shot) ? { screenshots: shotCount(shot) } : {}) };
   };
 
   // an entry's chart key or a box ref, as `search` and the page name them
@@ -126,9 +135,13 @@ export function resolveLink(repo: string, db: DB, target: string): Omit<DeepLink
     return flowLink(t);
   }
   // an entry point by its label: "POST /checkout", "activity MainActivity"
-  const lc = t.toLowerCase();
-  const byLabel = entries.filter((e) => e.label.toLowerCase() === lc || (e.kind === "screen" && e.label.toLowerCase() === `screen ${lc}`));
-  if (byLabel.length) return flowLink(keyOf(byLabel.sort((a, b) => Number(!!shotBy.get(shotKey(b.app, b.label, b.path))) - Number(!!shotBy.get(shotKey(a.app, a.label, a.path))))[0]));
+  const byLabel = matchEntries(entries as any, t) as unknown as Entry[];
+  if (byLabel.length) {
+    // several screens of one name (each platform's "Room"): the one with a screenshot first, the others offered
+    const sorted = byLabel.sort((a, b) => Number(!!shotBy.get(shotKey(b.app, b.label, b.path))) - Number(!!shotBy.get(shotKey(a.app, a.label, a.path))));
+    const l = flowLink(keyOf(sorted[0]));
+    return sorted.length > 1 ? { ...l, alsoMatches: sorted.slice(1).map((e) => e.label) } : l;
+  }
 
   // a function by id or name; else the best search hit
   let fid: string | undefined;
@@ -231,6 +244,7 @@ function functionLink(
       kind: "flow",
       opens: `flow "${key.replace(/^entry:[^:]*:/, "")}", which reaches ${short(fid)}${best.via.length > 1 ? ` through ${best.via.slice(0, -1).map(short).join(" → ")}` : ""}`,
       shows: shows(shotOf(best.e)),
+      ...(shotCount(shotOf(best.e)) ? { screenshots: shotCount(shotOf(best.e)) } : {}),
       via: best.via,
     };
   }
@@ -245,7 +259,7 @@ export async function deepLink(repo: string, db: DB, target: string, opts: { bui
 
 export function renderLink(l: DeepLink): string {
   const out = [l.url, `  opens   ${l.opens}`];
-  out.push(`  shows   ${l.shows === "screenshot" ? "its screenshot" : l.shows === "response" ? "its live response" : "no screenshot yet (cis shots captures pages and API routes)"}`);
+  out.push(`  shows   ${l.shows === "screenshot" ? ((l.screenshots ?? 1) > 1 ? `${l.screenshots} screenshots` : "its screenshot") : l.shows === "response" ? "its live response" : "no screenshot yet (cis shots captures pages and API routes; cis shots --from <folder> uses your UI tests' screenshots)"}`);
   if (l.alsoMatches?.length) out.push(`  also    ${l.alsoMatches.length} other match${l.alsoMatches.length === 1 ? "" : "es"}: ${l.alsoMatches.slice(0, 3).join(", ")}${l.alsoMatches.length > 3 ? ", …" : ""}`);
   return out.join("\n");
 }

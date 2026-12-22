@@ -200,6 +200,21 @@ function shownText(n: Node | null | undefined): string | null {
   return null;
 }
 
+// the app's own button components: PhoneButton("I'm in") { join() }, PillButton("Start") { … }
+const BUTTONISH = /(Button|Chip|Pill|Link|Toggle)$/;
+
+/** The words on a control from its arguments: its first string, or a text/label/title/onClickLabel argument. */
+function argText(parts: Node[], argLabel: (a: Node) => string): string | null {
+  for (const want of [["onClickLabel", "label", "text", "title"], [""]]) {
+    for (const a of parts) {
+      if (a.type !== "value_argument" || !want.includes(argLabel(a))) continue;
+      const t = shownText(a);
+      if (t) return t;
+    }
+  }
+  return null;
+}
+
 /** Closures a view runs when the user acts (or the screen appears), each with what triggers it in words. */
 function viewActions(fnNode: Node, lang: string): { node: Node; line: number; cond: string }[] {
   const out: { node: Node; line: number; cond: string }[] = [];
@@ -219,6 +234,17 @@ function viewActions(fnNode: Node, lang: string): { node: Node; line: number; co
     if (inner) callee = kids(inner)[0];
     const name = callee?.type === "navigation_expression" ? lastName(callee)?.text ?? "" : callee?.text ?? "";
     const parts = [...(inner ? lambdasOf(inner) : []), ...lambdasOf(call)];
+    const trailing = parts.find((a) => a.type === "lambda_literal");
+    if (!SWIFT_ACTIONS[name] && !KOTLIN_ACTION_CALLS[name] && BUTTONISH.test(name) && /^[A-Z]/.test(name) && !VIEW_PRIMITIVES.has(name)) {
+      // a custom button component: its trailing closure (or onClick/action argument) is the tap
+      const named = parts.find((a) => a.type === "value_argument" && /^(onClick|action|onTap)$/.test(argLabel(a)));
+      const act = trailing ?? (named ? argValue(named) ?? undefined : undefined);
+      if (act) {
+        const label = argText(parts, argLabel);
+        out.push({ node: act, line: lineOf(call), cond: label ? `user taps “${label}”` : "user taps" });
+      }
+      continue;
+    }
     if (lang === "swift") {
       const what = SWIFT_ACTIONS[name];
       if (!what) continue;
@@ -239,7 +265,8 @@ function viewActions(fnNode: Node, lang: string): { node: Node; line: number; co
       }
       const what = KOTLIN_ACTION_CALLS[name];
       const lam = parts.find((x) => x.type === "lambda_literal");
-      if (what && lam) out.push({ node: lam, line: lineOf(call), cond: what });
+      const label = what === "user taps" ? argText(parts.filter((x) => x.type === "value_argument"), argLabel) : null;
+      if (what && lam) out.push({ node: lam, line: lineOf(call), cond: label ? `${what} “${label}”` : what });
     }
   }
   // the same closure seen from a call and the call around it counts once (the outer one knows the label)

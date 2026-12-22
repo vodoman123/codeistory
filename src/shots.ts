@@ -41,6 +41,8 @@ export interface ShotsConfig {
   params?: Record<string, string>;
   requests?: Record<string, { json?: unknown; form?: Record<string, string>; headers?: Record<string, string> }>;
   skip?: string[];
+  /** UI-test screenshots to screens, for names that don't say which screen: { "android-*-room*": "Room" } (glob → screen) */
+  map?: Record<string, string>;
 }
 
 export interface Shot {
@@ -60,6 +62,8 @@ export interface Shot {
   contentType?: string;
   body?: string; // the response, redacted and trimmed
   note?: string; // why it wasn't taken, or what's odd
+  source?: "browser" | "tests"; // taken by cis shots, or imported from UI-test screenshots (cis shots --from)
+  gallery?: { image: string; name: string; at: string }[]; // UI-test screenshots of this screen, newest first
   commit?: string; // the commit the app was running from (#69); "-dirty" when the working tree had changes
   signedIn?: boolean; // taken with a session (the screen sends visitors to sign in)
 }

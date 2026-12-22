@@ -161,6 +161,8 @@ h2.section { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; 
 .rail .card { overflow: hidden; }
 .rail h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0; padding: 12px 16px 8px; font-weight: 650; display: flex; justify-content: space-between; align-items: center; }
 .rail .in { padding: 0 16px 14px; font-size: 14px; }
+.shot .strip { display: flex; gap: 6px; padding: 8px 16px 0; overflow-x: auto; }
+.shot .strip img { width: 56px; height: 56px; object-fit: cover; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; flex: none; }
 .shot img { width: 100%; display: block; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); cursor: zoom-in; }
 .shot .cap { padding: 10px 16px 12px; font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 .shot pre, pre.code { margin: 0; max-height: 320px; overflow: auto; font: 12px/1.45 var(--mono); background: var(--soft); padding: 12px 14px; white-space: pre-wrap; word-break: break-word; }
@@ -427,6 +429,8 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   // screen's path. The code name stays underneath.
   function titleOf(f) {
     var e = f.entry, k = e.kind, lab = e.label;
+    // a SwiftUI or Compose screen is already named for people: "Players sheet (iOS)"
+    if (k === "screen" && /^screen [^/]/.test(lab)) return lab.replace(/^screen /, "");
     if (k === "screen") { var p = lab.replace(/^screen\s+/, ""); return p === "/" ? "Home page" : cap(words(p.split("/").filter(function (x) { return x && x.charAt(0) !== ":" && x.charAt(0) !== "["; }).join(" ")) || p) + " page"; }
     if (k === "procedure" || k === "tool" || k === "cli" || k === "job") return cap(words(lab.replace(/^(mutation|query|subscription|tool|cli|job|cron)\s+/, "").split(/[\s.]/).pop()));
     if (k === "route" && f.root && f.root.fid && f.root.name && !/^(anonymous|handler|default|<anonymous>)$/.test(f.root.name)) return cap(words(f.root.name.split(".").pop()));
@@ -854,7 +858,23 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
       c.appendChild(el("div", "in muted", f.entry.kind === "route" && verb && verb !== "GET" ? verb + " changes data, so cis shots only calls it when codeistory.shots.json lists it under \"requests\" with a body." : f.entry.kind === "screen" || f.entry.kind === "route" ? "Not captured yet. With the app running, cis shots saves a screenshot of each page and the response of each API route." : "Screenshots are taken of pages and API routes."));
       return c;
     }
-    h.appendChild(el("span", "pill " + (s.ok ? "good" : s.status === null ? "" : "bad"), s.status === null ? "not taken" : String(s.status) + (s.ms != null ? " · " + s.ms + "ms" : "")));
+    var tests = s.source === "tests", gal = s.gallery || [];
+    h.appendChild(el("span", "pill " + (tests || s.ok ? "good" : s.status === null ? "" : "bad"), tests ? "from UI tests" : s.status === null ? "not taken" : String(s.status) + (s.ms != null ? " · " + s.ms + "ms" : "")));
+    if (tests && gal.length) {
+      // the screenshots the UI tests saved of this screen: the newest large, the others as a strip to switch
+      var big = el("img"), capt = el("div", "cap");
+      var show = function (g) { big.src = g.image; big.alt = g.name; capt.innerHTML = ""; capt.appendChild(el("span", "mono", g.name)); capt.appendChild(el("span", null, "Saved " + String(g.at || "").slice(0, 16).replace("T", " "))); };
+      big.onclick = function () { $("lightbox").querySelector("img").src = big.src; $("lightbox").classList.add("on"); };
+      c.appendChild(big); show(gal[0]);
+      if (gal.length > 1) {
+        var strip = el("div", "strip");
+        gal.forEach(function (g) { var t = el("img"); t.src = g.image; t.alt = g.name; t.title = g.name; t.loading = "lazy"; t.onclick = function () { show(g); }; strip.appendChild(t); });
+        c.appendChild(strip);
+      }
+      c.appendChild(capt);
+      c.appendChild(el("div", "cap muted", gal.length + " screenshot" + (gal.length === 1 ? "" : "s") + " from " + s.url));
+      return c;
+    }
     if (s.image) {
       var img = el("img"); img.src = s.image; img.alt = "Screenshot of " + titleOf(f);
       img.onclick = function () { $("lightbox").querySelector("img").src = s.image; $("lightbox").classList.add("on"); };
@@ -925,7 +945,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     }
     var s = f.shot;
     var verb2 = (codeName(f).match(/^([A-Z]+) /) || [])[1];
-    st.appendChild(statCard("Live check", !s && f.entry.kind === "route" && verb2 && verb2 !== "GET" ? "Not called" : !s ? "Not captured" : s.status === null ? "Not taken" : s.ok ? (s.kind === "screen" ? "Page loads" : "Answers " + s.status) : "Failed (" + (s.status || "no response") + ")", !s && f.entry.kind === "route" && verb2 && verb2 !== "GET" ? "changes data: only called when configured" : !s ? "cis shots, with the app running" : s.note || (s.console && s.console.length ? s.console.length + " console errors" : s.ms != null ? s.ms + "ms" : ""), !s ? null : s.ok && !(s.console && s.console.length) ? "good" : s.ok ? "warn" : "bad"));
+    st.appendChild(statCard("Live check", !s && f.entry.kind === "route" && verb2 && verb2 !== "GET" ? "Not called" : !s ? "Not captured" : s.source === "tests" ? (s.gallery || []).length + " screenshot" + ((s.gallery || []).length === 1 ? "" : "s") : s.status === null ? "Not taken" : s.ok ? (s.kind === "screen" ? "Page loads" : "Answers " + s.status) : "Failed (" + (s.status || "no response") + ")", !s && f.entry.kind === "route" && verb2 && verb2 !== "GET" ? "changes data: only called when configured" : !s ? "cis shots, with the app running" : s.note || (s.console && s.console.length ? s.console.length + " console errors" : s.ms != null ? s.ms + "ms" : ""), !s ? null : s.ok && !(s.console && s.console.length) ? "good" : s.ok ? "warn" : "bad"));
     return st;
   }
   function drawJourney() {

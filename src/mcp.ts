@@ -138,7 +138,9 @@ export async function serveMcp(repo: string): Promise<void> {
     },
     guard(async (a: { start: string; app?: string; depth?: number }) => {
       const d = db();
-      const entry = views.entryRows(d, a.app).find((e) => e.label.toLowerCase() === a.start.toLowerCase());
+      const found = views.matchEntries(views.entryRows(d, a.app), a.start);
+      if (found.length > 1 && new Set(found.map((e) => e.label)).size > 1) return json({ ambiguous: found.map((e) => ({ label: e.label, at: `${e.path}:${e.line}` })) });
+      const entry = found[0];
       let startAt: FlowStart | null = entry ? (entry as FlowStart) : null;
       if (!startAt) {
         const m = views.findFunctions(d, a.start);
