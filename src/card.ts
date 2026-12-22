@@ -19,7 +19,10 @@ import { findings as findingsOf, type Finding } from "./infer.ts";
 import { describeStale, staleDocRows } from "./docs.ts";
 import { DEFAULT_LANES, laneOf, laneOfV1, laneReasons, lookRisk, type LaneResult } from "./lanes.ts";
 import * as owners from "./owners.ts";
-import { initParsers, isSourcePath, isTestPath } from "./parse.ts";
+import { initParsers, isSourcePath, isTestPath, type FileFacts } from "./parse.ts";
+import { collectEntries } from "./entries.ts";
+import { linkUiTests } from "./uitests.ts";
+import { loadShots } from "./shots.ts";
 import { FactsCache, wantedChange } from "./replay.ts";
 import { applyStep, gapsOf, snapOf, sourceIds, type FileChange, type Snap, type StepEvent } from "./step.ts";
 import { UserError, connect, type DB } from "./store.ts";
@@ -201,6 +204,20 @@ export async function buildCard(repo: string, range: CardRange, opts: { lanes?: 
 }
 
 /** One card: from the state at `range.base` to `range.head`. Leaves `state` at the head. */
+/** UI tests per function id (a screen's own function, or every function of a page its scripts open). */
+function uiTestsOf(links: LinkIndex, apps: ReturnType<typeof loadWorkspace>["apps"], repo: string): Map<string, string[]> {
+  const facts = new Map<string, FileFacts>();
+  for (const p of links.paths()) {
+    const f = links.facts(p);
+    if (f) facts.set(p, f);
+  }
+  const out = new Map<string, string[]>();
+  for (const t of linkUiTests(facts, collectEntries(apps, facts, links), loadShots(repo))) {
+    for (const id of t.entry.targetId ? [t.entry.targetId] : links.idsOf(t.entry.path)) out.set(id, [...new Set([...(out.get(id) ?? []), t.test])]);
+  }
+  return out;
+}
+
 export function cardStep(state: CardState, range: CardRange, opts: { lanes?: number } = {}): Card {
   const { repo, db, cache, links, snaps } = state;
   // Where the base sits in the change map, so past fixes stop there. Before the first commit there is no past.
@@ -236,12 +253,18 @@ export function cardStep(state: CardState, range: CardRange, opts: { lanes?: num
     changes.push({ path: c.path, from, facts });
   }
 
+  // UI tests run screens from outside, so no call links them: the same linker cis show uses, on the code before
+  // and after the change, so a screen with UI tests is never "no tests" and a removed UI test is a lost test
+  const ws = loadWorkspace(repo, gitlog.listFiles(repo), isSourcePath);
+  const uiBefore = uiTestsOf(links, ws.apps, repo);
   const { events, files } = applyStep(links, snaps, changes, () => ++state.lid);
+  const uiAfter = uiTestsOf(links, ws.apps, repo);
+  const withUi = (snap: Snap | null, ui: Map<string, string[]>) => (snap ? { ...snap, tests: [...new Set([...snap.tests, ...(ui.get(snap.fid) ?? [])])].sort() } : null);
   const items: CardItem[] = [];
   const closed: Card["closed"] = [];
   for (const e of events) {
-    const before = e.kind === "added" ? null : e.before;
-    const after = e.kind === "removed" ? null : e.after;
+    const before = withUi(e.kind === "added" ? null : e.before, uiBefore);
+    const after = withUi(e.kind === "removed" ? null : e.after, uiAfter);
     const now = (after ?? before)!;
     const name = now.fid.split("::")[1].replace(/@\d+$/, "");
     const gapsBefore = before ? gapsOf(before) : [];

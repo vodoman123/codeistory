@@ -161,3 +161,24 @@ final class PhoneTests: XCTestCase {
   assert.deepEqual(fn(r, "TV/TVApp.swift::RoomSheet.body").tests, ["TwoUITests/TVTests.swift"]);
   assert.deepEqual(fn(r, "TV/TVApp.swift::LobbySheet.body").tests, ["TwoUITests/PhoneTests.swift"]);
 });
+
+test("the card uses the same UI-test links: a changed screen keeps its UI test, a deleted one is lost", async () => {
+  const { buildCard, resolveRange } = await import("../src/card.ts");
+  const r = await repoWithUiTests();
+  const git = (...a: string[]) => execFileSync("git", ["-C", r, "-c", "user.email=t@e", "-c", "user.name=t", ...a]);
+  // change the Shop screen
+  const src = readFileSync(join(r, "Notes/HomeView.swift"), "utf8").replace('Button("Buy") { Store.shared.buy() }', 'Button("Buy now") { Store.shared.buy() }');
+  writeFileSync(join(r, "Notes/HomeView.swift"), src);
+  git("commit", "-qam", "shop wording");
+  let c = await buildCard(r, resolveRange(r, "HEAD~1..HEAD"));
+  const shop = c.items.find((i) => i.name === "ShopView.body")!;
+  assert.deepEqual(shop.tests, ["NotesUITests/ShopUITests.swift"]);
+  assert.ok(!shop.gaps.includes("no-tests"));
+  assert.ok(!c.fixBeforeReview.some((f) => f.name === "ShopView.body"));
+  // delete the UI tests and touch the screen: a lost test
+  execFileSync("git", ["-C", r, "rm", "-q", "NotesUITests/ShopUITests.swift"]);
+  writeFileSync(join(r, "Notes/HomeView.swift"), src.replace("Buy now", "Buy it"));
+  git("commit", "-qam", "drop ui tests");
+  c = await buildCard(r, resolveRange(r, "HEAD~1..HEAD"));
+  assert.deepEqual(c.items.find((i) => i.name === "ShopView.body")!.lostTests, ["NotesUITests/ShopUITests.swift"]);
+});

@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url);
  * Bumped whenever what parseFile returns changes (a new language, entry kind or field), so an upgrade re-parses
  * instead of serving facts cached by the old version.
  */
-export const FACTS_VERSION = "10";
+export const FACTS_VERSION = "11";
 
 export type Lang = "python" | "typescript" | "tsx" | "swift" | "kotlin";
 
