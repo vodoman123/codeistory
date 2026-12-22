@@ -331,7 +331,20 @@ export class LinkIndex {
     return undefined;
   }
 
+  /**
+   * A Swift call through a shared Kotlin framework's type (kmp:Framework.Type.method): the Kotlin function
+   * Type.method, when exactly one matches (overloads of it in one file count as one). Otherwise unlinked.
+   */
+  resolveBridged(spec: string): Entry[] {
+    const m = /^kmp:([^.]+)\.(\w+)\.(\w+)$/.exec(spec);
+    if (!m) return [];
+    const [, , type, method] = m;
+    const cands = (this.byShort.get(method) ?? []).filter((c) => /\.kts?$/.test(c.path) && !c.fn.nested && new RegExp(`(^|\\.)${type}\\.${method}(@\\d+)?$`).test(c.fn.name));
+    return cands.length && cands.every((c) => c.path === cands[0].path && c.fn.name.replace(/@\d+$/, "") === cands[0].fn.name.replace(/@\d+$/, "")) ? cands : [];
+  }
+
   resolve(callerPath: string, name: string): Entry[] {
+    if (name.startsWith("kmp:")) return this.resolveBridged(name);
     // a Python call never runs a TypeScript function (a model class User() isn't the frontend's <User>); nor
     // does Swift run Kotlin, or the reverse
     const family = (p: string) => (p.endsWith(".py") ? "py" : p.endsWith(".swift") ? "swift" : /\.kts?$/.test(p) ? "kt" : "js");

@@ -181,7 +181,16 @@ function resolveCall(ctx: Ctx, path: string, call: string, locals: Set<string> =
   const parts = call.split(".");
   const root = parts[0];
   const prop = parts.at(-1)!;
-  if (root === "…" || root === "this" || root === "self" || root === "super") return null;
+  if (root === "…" || root === "this" || root === "super") return null;
+  // a Swift value of a shared Kotlin framework's type: into the shared module (the parser recorded which)
+  if (path.endsWith(".swift")) {
+    const recv = root === "self" && parts.length === 3 ? parts[1] : parts.length === 2 ? root : "";
+    const fn = recv ? ff?.functions.find((f) => f.calls.some((c) => c.startsWith("kmp:") && c.endsWith(`.${prop}`))) : undefined;
+    const spec = fn?.calls.find((c) => c.startsWith("kmp:") && c.endsWith(`.${prop}`));
+    const hits = spec ? ctx.links.resolveBridged(spec) : [];
+    if (hits.length) return { ...fnTarget(ctx, call, hits[0].id, hits[0].path), pkg: "shared Kotlin" };
+  }
+  if (root === "self") return null;
   if (parts.length === 2 && types[root]) return resolveTyped(ctx, path, call, types[root]); // a typed parameter (#7)
   if (locals.has(root)) return null; // a parameter or local: a callback passed in, or a value built here
   if (parts.length > 1 && BUILTINS.has(root) && !bindings.some((b) => b.name === root)) return null; // console.log, JSON.parse

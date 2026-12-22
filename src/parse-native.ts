@@ -143,7 +143,27 @@ function docLines(n: Node, lang: NativeLang): [number, number] | undefined {
 
 // ---------------------------------------------------------------- the walk
 
+// Apple's own modules: a type from one of these is never a shared Kotlin framework's
+const APPLE_MODULES = new Set(["Foundation", "SwiftUI", "UIKit", "AppKit", "Combine", "Observation", "XCTest", "AVFoundation", "AVKit", "StoreKit", "CoreData", "CoreGraphics", "CoreImage", "CoreLocation", "MapKit", "WebKit", "Network", "os", "OSLog", "GameKit", "GroupActivities", "MultipeerConnectivity", "UserNotifications", "AuthenticationServices", "SafariServices", "Photos", "PhotosUI", "PassKit", "CryptoKit", "Security", "Charts", "WidgetKit", "ActivityKit", "AppIntents", "Swift", "Dispatch", "Darwin", "QuartzCore", "MediaPlayer", "CoreImage", "Accessibility", "TVUIKit", "TVServices", "CoreHaptics", "Metal", "SpriteKit", "SceneKit", "RealityKit", "ARKit", "Vision", "NaturalLanguage", "Speech", "CoreML", "CoreMotion", "HealthKit", "EventKit", "Contacts", "CloudKit", "BackgroundTasks", "LocalAuthentication", "UniformTypeIdentifiers", "CoreTransferable"]);
+
+/**
+ * Values in a Swift file whose declared type comes from an imported framework that isn't Apple's (a Kotlin
+ * Multiplatform module's framework): `let engine = Engine.PlayerStore(…)`, `var saved:
+ * Engine.PlayerStore`. A name declared with two different types in the file is left out.
+ */
+function bridgedTypes(root: Node, source: string): Map<string, string> {
+  const mods = new Set(namedKids(root).filter((c) => c.type === "import_declaration").map((c) => text(namedKids(c)[0] ?? null).split(".")[0]).filter((m) => m && !APPLE_MODULES.has(m)));
+  const out = new Map<string, string | null>();
+  if (!mods.size) return new Map();
+  const add = (name: string, type: string) => out.set(name, out.has(name) && out.get(name) !== type ? null : type);
+  const re = new RegExp(`\\b(?:let|var)\\s+(\\w+)\\s*(?::\\s*(${[...mods].join("|")})\\.(\\w+)\\??|=\\s*(${[...mods].join("|")})\\.([A-Z]\\w*)\\s*\\()`, "g");
+  for (const m of source.matchAll(re)) add(m[1], m[2] ? `${m[2]}.${m[3]}` : `${m[4]}.${m[5]}`);
+  return new Map([...out].filter((e): e is [string, string] => e[1] !== null));
+}
+
 export function nativeWalk(root: Node, lang: NativeLang, functions: Fn[], fileCalls: string[], imports: string[], aliases: Map<string, string>) {
+  // calls through a value of a shared framework's type: kmp:Framework.Type.method, resolved to Kotlin by links.ts
+  const bridged = lang === "swift" ? bridgedTypes(root, root.text) : new Map<string, string>();
   const TYPES = lang === "swift" ? SWIFT_TYPES : KOTLIN_TYPES;
   // node, name prefix, enclosing function, enclosing type's short name, enclosing type is a SwiftUI View,
   // something enclosing is private
@@ -163,6 +183,13 @@ export function nativeWalk(root: Node, lang: NativeLang, functions: Fn[], fileCa
     }
     const call = nativeCallName(node);
     if (call) (current ? current.calls : fileCalls).push(call);
+    if (call && bridged.size && node.type === "call_expression") {
+      const callee = namedKids(node)[0];
+      const target = callee?.type === "navigation_expression" ? field(callee, "target") : null;
+      const recv = target?.type === "simple_identifier" ? target.text : target?.type === "navigation_expression" && field(target, "target")?.type === "self_expression" ? text(field(field(target, "suffix"), "suffix")) : "";
+      const type = recv ? bridged.get(recv) : undefined;
+      if (type) (current ? current.calls : fileCalls).push(`kmp:${type}.${call}`);
+    }
     // SwiftUI reads its parts as properties, without parentheses: `VStack { header; joinCard }`. A bare name that
     // is a computed property of the same type is a call to it (resolved after the walk, when members are known).
     if (current && lang === "swift" && node.type === "simple_identifier" && bareRead(node)) {
