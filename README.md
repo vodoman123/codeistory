@@ -65,6 +65,20 @@ with any model or script (an API-key path that calls the API directly is #36).
 The same MCP server (`cis mcp`) works with any MCP client, and gives coding agents the map before they edit:
 `show`, `history`, `card`, `entries`, `flow`, `map`, `apps`, `status`.
 
+Ask Claude how something works and the answer comes with a **link to the page's section on it**: the flow, the
+step highlighted, and the screenshot or live response beside it. The MCP `link` tool (and `cis link <what>`)
+takes a function, an entry point or a few words. A function opens the flow that reaches it: a chart box citing
+its lines if a model drew one, else the entry whose calls reach it in the fewest steps (preferring entries with a
+screenshot), drilled down to the function's own flow. The link points at a running `cis serve`, else at the
+local page, rebuilt when the index is newer.
+
+```text
+$ cis link "team required"
+file:///…/.codeistory/links/1cb85c185366.html
+  opens   flow "GET /users", which reaches loadUsers() through listUsers()
+  shows   its screenshot
+```
+
 ## On every pull request
 
 The GitHub Action posts the card on each PR and edits the same comment on every push. In the careful lane it
@@ -446,7 +460,8 @@ The search box (and `cis search <words>`, and the MCP `search` tool) finds code 
 means, ranked: function names split into words (`getUserByEmail` is "get user by email"), the words in its code,
 its string literals (error messages, log lines, SQL), its doc comment, and what models wrote about it (its
 summary and the chart boxes that cite it). Words match by prefix and stem ("passwords" finds "password"). A hit
-on a chart box opens that chart at the right level with the box highlighted; a function opens its file.
+on a chart box opens that chart at the right level with the box highlighted; a function opens its file. The
+address always names what's open (`#go=<flow or step>`, `#fn=<function>`), so any view can be copied and shared.
 
 ### How a function runs
 

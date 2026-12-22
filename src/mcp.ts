@@ -27,7 +27,15 @@ const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 const err = (e: unknown) => ({ content: [{ type: "text" as const, text: `error: ${e instanceof Error ? e.message : String(e)}` }], isError: true });
 
 export async function serveMcp(repo: string): Promise<void> {
-  const server = new McpServer({ name: "codeistory", version: VERSION });
+  const server = new McpServer(
+    { name: "codeistory", version: VERSION },
+    {
+      instructions:
+        "When the person asks how something in this codebase works (a feature, a screen, an endpoint, a function), " +
+        "answer from `flow`/`show`, and call `link` for it: put the URL it returns in the answer, saying what it opens. " +
+        "The link opens the page's section on it: the flow, the step highlighted, and its screenshot or live response when one was captured.",
+    },
+  );
   const db = () => connect(repo);
   const guard = <A,>(f: (a: A) => Promise<any> | any) => async (a: A) => {
     try {
@@ -139,6 +147,22 @@ export async function serveMcp(repo: string): Promise<void> {
       }
       const f = await e2eFlow(repo, d, startAt, a.depth ?? (entry ? 3 : 0));
       return text(f ? renderE2E(f) : "no flow found");
+    }),
+  );
+
+  server.registerTool(
+    "link",
+    {
+      title: "Link to the page's section on something",
+      description:
+        "A URL that opens the page at the section showing a function, entry point or feature: its flow with the step highlighted, and the screenshot or live response beside it. " +
+        "Give it what the person asked about: a function (name or id), an entry label from `entries`, or a few words (the best search hit is used). " +
+        "A function opens the flow that reaches it. Uses the running `cis serve` if there is one, else the local page. Include the URL when explaining how something works.",
+      inputSchema: { target: z.string().describe("a function, an entry label, a search ref, or words to search for") },
+    },
+    guard(async (a: { target: string }) => {
+      const { deepLink } = await import("./deeplink.ts");
+      return json(await deepLink(repo, db(), a.target));
     }),
   );
 

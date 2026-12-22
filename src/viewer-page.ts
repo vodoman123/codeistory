@@ -488,7 +488,41 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     ["overview", "questions", "reqs", "flows", "files"].forEach(function (x) { $("tab-" + x).setAttribute("aria-selected", x === t); $("view-" + x).classList.toggle("on", x === t); });
     if (t === "overview") drawOverview(); else if (t === "questions") drawQuestions(); else if (t === "reqs") drawReqs(); else if (t === "flows") { drawEntries(); drawFlow(); } else drawFiles();
   }
-  function openFlow(i) { state.flow = i; state.fview = "auto"; state.sstack = []; state.stack = []; state.hl = null; state.pick = null; setTab("flows"); $("flowscroll").scrollTop = 0; }
+  function openFlow(i) { state.flow = i; state.fview = "auto"; state.sstack = []; state.stack = []; state.hl = null; state.pick = null; setTab("flows"); $("flowscroll").scrollTop = 0; var f = app().flows[i]; if (f && f.key) linkHash("go=" + encodeURIComponent(f.key)); }
+  // The address names what's open (#go=<flow or step>, #fn=<function>), so any view can be copied and shared,
+  // and cis link and the MCP link tool can point straight at it.
+  function linkHash(h) { try { history.replaceState(null, "", "#" + h); } catch (e) {} }
+  function subFlowOf(root, fid) {
+    var hit = null;
+    (function walk(x) {
+      if (!x || hit) return;
+      if (x.fid === fid) { hit = x; return; }
+      (function steps(ss) { (ss || []).forEach(function (s) { (s.targets || []).forEach(function (t) { if (t.flow) walk(t.flow); }); [s.then, s["else"], s.body, s["finally"], s["catch"] && s["catch"].body].forEach(function (b) { if (b) steps(b); }); (s.cases || []).forEach(function (c) { steps(c.body); }); }); })(x.steps);
+    })(root);
+    return hit;
+  }
+  /** Open what the address names; false when it names nothing. */
+  function fromHash() {
+    var q = {};
+    location.hash.replace(/^#/, "").split("&").forEach(function (kv) { var i = kv.indexOf("="); if (i > 0) { try { q[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); } catch (e) {} } });
+    if (q.go) {
+      go({ k: q.go.indexOf("#") >= 0 ? "box" : "entry", ref: q.go });
+      var f = state.tab === "flows" && app().flows[state.flow];
+      if (q.fn && f && f.root && f.root.fid !== q.fn) {
+        // a function this entry reaches: its own flow, inside the entry's page (the screenshot stays beside it)
+        var sub = subFlowOf(f.root, q.fn);
+        if (sub) { state.fview = "chart"; state.stack = [{ name: sub.name + "()", flow: sub }]; state.stackFor = state.app + ":" + state.flow; drawFlow(); }
+      }
+      linkHash(location.hash.replace(/^#/, ""));
+      return state.tab === "flows";
+    }
+    if (q.fn) {
+      var path = q.fn.split("::")[0];
+      go({ k: "fn", path: path, name: q.fn.split("::")[1] });
+      return state.tab === "files";
+    }
+    return false;
+  }
   function flowIndexOf(step) {
     var a = app(), hit = -1;
     a.flows.forEach(function (fl, i) { if (hit < 0 && fl.entry.label === step.entry && (!step.path || fl.entry.path === step.path)) hit = i; });
@@ -1859,6 +1893,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
           state.sstack = stack;
         }
         setTab("flows");
+        linkHash("go=" + encodeURIComponent(npath ? key + "#" + npath : key));
         setTimeout(function () { var x = document.querySelector("svg.chart .n.hl"); if (x) x.scrollIntoView({ block: "center" }); }, 30);
         return;
       }
@@ -1869,6 +1904,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
       state.app = aj; $("app").value = aj; state.sel = r.path;
       var dir = rel(r.path).split("/"); dir.pop(); state.folder = dir.join("/");
       setTab("files"); showFile(file);
+      if (r.name) linkHash("fn=" + encodeURIComponent(r.path + "::" + r.name));
       return;
     }
   }
@@ -1897,9 +1933,11 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   // served: the clarify step is a tab, and opens first while it has questions (cis import)
   if (SERVED) {
     $("tab-questions").hidden = false;
-    loadQuestions(function () { setTab(/questions/.test(location.hash) || (QS.list.length && /import/.test(location.hash)) ? "questions" : state.tab || "overview"); });
+    loadQuestions(function () { if (linked) return; setTab(/questions/.test(location.hash) || (QS.list.length && /import/.test(location.hash)) ? "questions" : state.tab || "overview"); });
   }
-  setTab("overview");
+  var linked = fromHash();
+  if (!linked) setTab("overview");
+  window.addEventListener("hashchange", function () { linked = fromHash() || linked; });
 })();
 </script>
 </body>
