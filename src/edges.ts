@@ -215,7 +215,7 @@ function walk(ctx: Ctx, steps: Step[], st: State | null): State | null {
   return st;
 }
 
-const FN_TYPES = new Set(["arrow_function", "function_expression", "function", "function_declaration", "generator_function", "generator_function_declaration", "method_definition", "function_definition", "lambda"]);
+const FN_TYPES = new Set(["arrow_function", "function_expression", "function", "function_declaration", "generator_function", "generator_function_declaration", "method_definition", "function_definition", "lambda", "init_declaration", "secondary_constructor", "anonymous_initializer", "lambda_literal"]);
 
 /** Lines inside functions nested in this one (after their first line): they run later, or elsewhere. */
 function nestedLines(path: string, source: string, start: number, end: number): Set<number> {

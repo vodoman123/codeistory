@@ -90,6 +90,45 @@ function localsOf(fnNode: Node): string[] {
   return [...out];
 }
 
+/** Swift and Kotlin parameters, locals and closure parameters, with parameters' declared types. */
+function nativeLocals(fnNode: Node, lang: string): { locals: string[]; types: Record<string, string> } {
+  const out = new Set<string>(lang === "kotlin" ? ["it"] : ["$0", "$1", "$2", "newValue", "oldValue"]);
+  const types: Record<string, string> = {};
+  if (lang === "swift") {
+    for (const p of fnNode.descendantsOfType(["parameter", "lambda_parameter"])) {
+      if (!p) continue;
+      // parameter's `name` field holds the internal name, then the type
+      const names: Node[] = [];
+      for (let i = 0; i < p.childCount; i++) if (p.fieldNameForChild(i) === "name" && p.child(i)) names.push(p.child(i)!);
+      const id = names.find((x) => x.type === "simple_identifier");
+      if (!id) continue;
+      out.add(id.text);
+      const ty = names.find((x) => x.id !== id.id);
+      const head = ty && p.type === "parameter" && p.parent?.id === fnNode.id ? typeHead(ty.text) : null;
+      if (head) types[id.text] = head;
+    }
+    for (const b of fnNode.descendantsOfType("pattern")) {
+      const id = b ? field(b, "bound_identifier") : null;
+      if (id) out.add(id.text);
+    }
+  } else {
+    for (const p of fnNode.descendantsOfType(["parameter", "variable_declaration"])) {
+      if (!p) continue;
+      const id = kids(p).find((c) => c.type === "identifier");
+      if (!id) continue;
+      out.add(id.text);
+      const ty = kids(p).find((c) => c.type === "user_type" || c.type === "nullable_type");
+      const head = ty && p.type === "parameter" ? typeHead(ty.text) : null;
+      if (head) types[id.text] = head;
+    }
+    for (const c of fnNode.descendantsOfType("catch_block")) {
+      const id = c ? kids(c).find((x) => x.type === "identifier") : null;
+      if (id) out.add(id.text);
+    }
+  }
+  return { locals: [...out], types };
+}
+
 const one = (s: string, max = 48) => {
   const t = s.replace(/\s+/g, " ").trim();
   return t.length > max ? t.slice(0, max - 1) + "…" : t;
@@ -98,6 +137,31 @@ const kids = (n: Node | null | undefined) => (n ? n.namedChildren.filter((c): c 
 const field = (n: Node | null | undefined, f: string) => n?.childForFieldName(f) ?? null;
 const lineOf = (n: Node) => n.startPosition.row + 1;
 const strip = (s: string) => s.replace(/^\((.*)\)$/s, "$1"); // (cond) → cond
+const isNative = (lang: string) => lang === "swift" || lang === "kotlin";
+
+/** A function node's body, in every grammar: `body`, Kotlin's function_body child, a Swift computed property. */
+function bodyOf(n: Node): Node | null {
+  const b = field(n, "body") ?? field(n, "computed_value");
+  if (b) return b;
+  if (n.type === "property_declaration") {
+    const getter = kids(n).find((c) => c.type === "getter");
+    return (getter ? kids(getter).find((c) => c.type === "function_body") : null) ?? field(n, "value") ?? kids(n).find((c) => c.type === "lambda_literal") ?? null;
+  }
+  return kids(n).find((c) => c.type === "function_body" || c.type === "block") ?? null;
+}
+
+/** A Kotlin `fun f() = expr` body: the expression, or null when the body is a block. */
+function exprBody(body: Node): Node | null {
+  if (body.type !== "function_body") return null;
+  const k = kids(body).filter((c) => !/comment/.test(c.type));
+  return k.length === 1 && k[0].type !== "block" && k[0].type !== "statements" ? k[0] : null;
+}
+
+/** The statements a Swift or Kotlin branch, loop or clause runs: its `statements`/`block`, or a lone statement. */
+function nativeBranch(n: Node | null | undefined): Node[] {
+  if (!n) return [];
+  return statementsOf(n);
+}
 
 /** Calls made in an expression, in source order, including inside inline callbacks; not into named functions. */
 function callsIn(n: Node | null, lang: string): string[] {
@@ -105,13 +169,15 @@ function callsIn(n: Node | null, lang: string): string[] {
   const out: string[] = [];
   const walk = (x: Node) => {
     const t = x.type;
-    if (t === "function_declaration" || t === "function_definition" || t === "class_declaration" || t === "class_definition" || t === "method_definition") return;
+    if (t === "function_declaration" || t === "function_definition" || t === "class_declaration" || t === "class_definition" || t === "method_definition" || t === "init_declaration" || t === "object_declaration") return;
     if (t === "call_expression" || t === "call" || t === "new_expression") {
-      const fn = field(x, "function") ?? field(x, "constructor");
-      if (fn) {
-        let name = fn.type === "member_expression" || fn.type === "attribute" ? fn.text.replace(/\s+/g, "") : fn.text;
+      // Swift and Kotlin have no `function` field: the callee is the first child (then arguments, closures)
+      const fn = field(x, "function") ?? field(x, "constructor") ?? (isNative(lang) ? kids(x)[0] ?? null : null);
+      // Kotlin's `f(x) { … }` is a call around the call f(x): the inner one is the call to show
+      if (fn && !(isNative(lang) && fn.type === "call_expression")) {
+        let name = fn.type === "member_expression" || fn.type === "attribute" || fn.type === "navigation_expression" ? fn.text.replace(/\s+/g, "") : fn.text;
         // a.b(x).c() → ….c: the chain's arguments are noise at this level
-        if (name.includes("(")) name = `….${(field(fn, "property") ?? field(fn, "attribute"))?.text ?? name}`;
+        if (name.includes("(") || name.includes("{")) name = `….${(field(fn, "property") ?? field(fn, "attribute") ?? (fn.type === "navigation_expression" ? lastName(fn) : null))?.text ?? name}`;
         if (name.length <= 60) out.push(name);
       }
     }
@@ -125,7 +191,14 @@ function callsIn(n: Node | null, lang: string): string[] {
   return [...new Set(out)];
 }
 
-const BLOCKS = new Set(["statement_block", "block", "switch_body", "else_clause", "finally_clause"]);
+/** The last name in a Swift or Kotlin member chain: a.b(x).c → c. */
+function lastName(nav: Node): Node | null {
+  const suffix = field(nav, "suffix");
+  return suffix ? field(suffix, "suffix") ?? kids(suffix).at(-1) ?? null : kids(nav).at(-1) ?? null;
+}
+
+// statements: Swift's list of statements; function_body / computed_property / lambda_literal: the body wrappers
+const BLOCKS = new Set(["statement_block", "block", "switch_body", "else_clause", "finally_clause", "statements", "function_body", "computed_property", "computed_getter", "lambda_literal"]);
 
 function statementsOf(n: Node | null): Node[] {
   if (!n) return [];
@@ -148,6 +221,14 @@ function build(nodes: Node[], lang: string): Step[] {
   };
   for (const n of nodes) {
     const t = n.type;
+    if (isNative(lang)) {
+      const s = nativeStep(n, lang);
+      if (s === "skip") continue;
+      if (s) {
+        for (const x of Array.isArray(s) ? s : [s]) push(x);
+        continue;
+      }
+    }
     if (t === "if_statement") {
       push(ifStep(n, lang));
     } else if (t === "switch_statement") {
@@ -221,6 +302,120 @@ function build(nodes: Node[], lang: string): Step[] {
   return steps;
 }
 
+/**
+ * One Swift or Kotlin statement as steps, or null to fall through to the shared handling (plain statements,
+ * blocks), or "skip" for what says nothing about how the function runs.
+ */
+function nativeStep(n: Node, lang: string): Step | Step[] | null | "skip" {
+  const t = n.type;
+  const line = lineOf(n);
+  if (t === "comment" || t === "line_comment" || t === "block_comment" || t === "multiline_comment") return "skip";
+  // ---- branches
+  if (t === "if_statement" || t === "if_expression") return nativeIf(n, lang);
+  if (t === "guard_statement") {
+    // guard c else { … }: the else body runs when c fails, and must leave
+    const conds = kids(n).filter((c) => c.type !== "statements");
+    const cond = n.text.slice(5, (kids(n).find((c) => c.type === "statements")?.startIndex ?? n.endIndex) - n.startIndex).replace(/\{\s*$/, "").replace(/\belse\s*$/, "").trim();
+    return { k: "if", line, cond: one(`!(${cond})`), calls: conds.flatMap((c) => callsIn(c, lang)), then: build(nativeBranch(kids(n).find((c) => c.type === "statements")), lang) };
+  }
+  if (t === "switch_statement") {
+    const subject = field(n, "expr");
+    const cases = kids(n).filter((c) => c.type === "switch_entry").map((c) => {
+      const pats = kids(c).filter((x) => x.type === "switch_pattern").map((x) => x.text);
+      const body = build(nativeBranch(kids(c).find((x) => x.type === "statements")), lang);
+      return { label: one(pats.join(", ") || "default", 32), body };
+    });
+    return { k: "switch", line, subject: one(subject?.text ?? ""), calls: callsIn(subject, lang), cases };
+  }
+  if (t === "when_expression") {
+    const subject = kids(n).find((c) => c.type === "when_subject") ?? null;
+    const cases = kids(n).filter((c) => c.type === "when_entry").map((c) => {
+      const conds = kids(c).filter((_, i) => c.namedChildren[i] && fieldIs(c, i, "condition"));
+      const body = kids(c).filter((x) => !conds.some((y) => y.id === x.id) && !/comment/.test(x.type));
+      return { label: one(conds.map((x) => x.text).join(", ") || "else", 32), body: build(body.flatMap((b) => nativeBranch(b)), lang) };
+    });
+    return { k: "switch", line, subject: one(strip(subject?.text ?? "")), calls: callsIn(subject, lang), cases };
+  }
+  // ---- loops
+  if (t === "for_statement" || t === "while_statement" || t === "repeat_while_statement" || t === "do_while_statement") {
+    const body = kids(n).find((c) => c.type === "statements" || c.type === "block") ?? (lang === "kotlin" && t !== "do_while_statement" ? kids(n).at(-1) ?? null : null);
+    const head = (body && body.startIndex > n.startIndex ? n.text.slice(0, body.startIndex - n.startIndex) : n.text.slice(0, 40)).replace(/[{]\s*$/, "");
+    const headCalls = kids(n).filter((x) => x.id !== body?.id).flatMap((x) => callsIn(x, lang));
+    return { k: "loop", line, head: one(head), calls: [...new Set(headCalls)], body: body ? build(nativeBranch(body), lang) : [] };
+  }
+  // ---- errors
+  if ((t === "do_statement" && lang === "swift") || t === "try_expression" && lang === "kotlin") {
+    const body = build(nativeBranch(kids(n).find((c) => c.type === "statements" || c.type === "block")), lang);
+    let catchPart: { param: string; body: Step[] } | undefined;
+    let fin: Step[] | undefined;
+    for (const c of kids(n)) {
+      if (c.type === "catch_block") {
+        const inner = kids(c).find((x) => x.type === "statements" || x.type === "block") ?? null;
+        const param = inner ? c.text.slice(0, inner.startIndex - c.startIndex).replace(/^catch\s*/, "").replace(/\{\s*$/, "").trim().replace(/^\((.*)\)$/s, "$1") : "";
+        const b = build(nativeBranch(inner), lang);
+        if (!catchPart) catchPart = { param: one(param, 24), body: b };
+        else catchPart.body.push(...b); // several catch clauses fold into one catch path, as for Python
+      }
+      if (c.type === "finally_block") fin = build(nativeBranch(kids(c).find((x) => x.type === "block") ?? null), lang);
+    }
+    return { k: "try", line, body, catch: catchPart, finally: fin };
+  }
+  // ---- exits
+  if (t === "control_transfer_statement") {
+    const word = /^(return|throw|break|continue)\b/.exec(n.text)?.[1];
+    const v = field(n, "result") ?? kids(n).find((c) => c.type !== "throw_keyword") ?? null;
+    if (word === "break" || word === "continue") return { k: "jump", line, word };
+    if (word === "throw") return { k: "throw", line, value: one(v?.text ?? "", 120), calls: callsIn(v, lang) };
+    return { k: "return", line, value: one(v?.text ?? "", 120), calls: callsIn(v, lang) };
+  }
+  if (t === "return_expression" || t === "throw_expression") {
+    const v = kids(n)[0] ?? null;
+    return { k: t === "throw_expression" ? "throw" : "return", line, value: one(v?.text ?? "", 120), calls: callsIn(v, lang) };
+  }
+  if (t === "jump_expression" || (t === "identifier" && (n.text === "break" || n.text === "continue"))) {
+    return { k: "jump", line, word: n.text.startsWith("continue") ? "continue" : "break" };
+  }
+  // ---- local functions and closures: a view's button actions, a local helper
+  if (t === "function_declaration") {
+    const name = field(n, "name")?.text;
+    return name ? { k: "defines", line, names: [name], calls: [name] } : "skip";
+  }
+  if (t === "property_declaration") {
+    const lambda = field(n, "value")?.type === "lambda_literal" || kids(n).some((c) => c.type === "lambda_literal");
+    const name = field(field(n, "name"), "bound_identifier")?.text ?? kids(kids(n).find((c) => c.type === "variable_declaration")).find((c) => c.type === "identifier")?.text;
+    if (lambda && name) return { k: "defines", line, names: [name], calls: [name] };
+  }
+  if (t === "class_declaration" || t === "object_declaration" || t === "protocol_declaration") return "skip";
+  return null;
+}
+
+/** Whether the i-th named child of n sits in field `name` (Kotlin's when_entry has several conditions). */
+function fieldIs(n: Node, i: number, name: string): boolean {
+  const child = n.namedChildren[i];
+  for (let j = 0; j < n.childCount; j++) if (n.child(j)?.id === child?.id) return n.fieldNameForChild(j) === name;
+  return false;
+}
+
+/** Swift `if c { } else if … { } else { }` and Kotlin `if (c) … else …`, as an if step with its else chain. */
+function nativeIf(n: Node, lang: string): Step {
+  const condNodes = kids(n).filter((_, i) => fieldIs(n, i, "condition"));
+  const rest = kids(n).filter((c) => !condNodes.some((y) => y.id === c.id) && !/comment/.test(c.type));
+  let cond: string;
+  if (lang === "swift") {
+    const firstBody = rest.find((c) => c.type === "statements");
+    // `if let x = f(), x > 0` has several conditions: show them as written
+    cond = n.text.slice(2, (firstBody?.startIndex ?? n.endIndex) - n.startIndex).replace(/\{\s*$/, "").trim();
+  } else cond = strip(condNodes.map((c) => c.text).join(", "));
+  // Swift: [statements, else-keyword?, (if_statement | statements)?]. Kotlin: [consequence, alternative?].
+  const branches = lang === "swift" ? rest.filter((c) => c.type !== "else") : rest;
+  const [thenNode, elseNode] = branches;
+  // `if (x) { … }` with an empty body has no consequence node; Kotlin's `if (c) else …` is rare enough to ignore
+  const then = thenNode ? build(nativeBranch(thenNode), lang) : [];
+  let elseSteps: Step[] | undefined;
+  if (elseNode) elseSteps = elseNode.type === "if_statement" || elseNode.type === "if_expression" ? [nativeIf(elseNode, lang)] : build(nativeBranch(elseNode), lang);
+  return { k: "if", line: lineOf(n), cond: one(cond), calls: condNodes.flatMap((c) => callsIn(c, lang)), then, else: elseSteps };
+}
+
 /** Names of functions a statement defines locally (`const onPress = () => …`, a nested `def`), or null. */
 function definesFunctions(n: Node): string[] | null {
   const t = n.type;
@@ -282,8 +477,8 @@ export function flowOf(path: string, source: string, name: string, start: number
     let fnNode: Node | null = null;
     const visit = (n: Node) => {
       if (fnNode) return;
-      const isFn = ["function_declaration", "generator_function_declaration", "method_definition", "function_definition", "arrow_function", "function_expression", "function"].includes(n.type);
-      if (isFn && n.startPosition.row + 1 >= start && n.endPosition.row + 1 <= end && field(n, "body")) {
+      const isFn = ["function_declaration", "generator_function_declaration", "method_definition", "function_definition", "arrow_function", "function_expression", "function", "init_declaration", "deinit_declaration", "secondary_constructor", "anonymous_initializer"].includes(n.type) || (isNative(lang) && n.type === "property_declaration");
+      if (isFn && n.startPosition.row + 1 >= start && n.endPosition.row + 1 <= end && bodyOf(n)) {
         fnNode = n;
         return;
       }
@@ -291,11 +486,16 @@ export function flowOf(path: string, source: string, name: string, start: number
     };
     visit(tree.rootNode);
     if (!fnNode) return null;
-    const body = field(fnNode, "body")!;
-    const steps = BLOCKS.has(body.type)
+    const body = bodyOf(fnNode)!;
+    const expr = exprBody(body);
+    const steps = expr
+      ? [{ k: "return", line: lineOf(expr), value: one(expr.text, 40), calls: callsIn(expr, lang) } as Step]
+      : BLOCKS.has(body.type)
       ? build(statementsOf(body), lang)
       : [{ k: "return", line: lineOf(body), value: one(body.text, 40), calls: callsIn(body, lang) } as Step];
-    return { name, path, start, end, steps, locals: localsOf(fnNode), types: typesOf(fnNode) };
+    return isNative(lang)
+      ? { name, path, start, end, steps, ...nativeLocals(fnNode, lang) }
+      : { name, path, start, end, steps, locals: localsOf(fnNode), types: typesOf(fnNode) };
   } finally {
     tree.delete();
   }

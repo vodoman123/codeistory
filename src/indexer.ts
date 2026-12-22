@@ -19,7 +19,7 @@ import { findStaleDocs, saveStaleDocs } from "./docs.ts";
 import { collectEntries } from "./entries.ts";
 import { LinkIndex } from "./links.ts";
 import * as owners from "./owners.ts";
-import { initParsers, isSourcePath, parseFile, type FileFacts } from "./parse.ts";
+import { initParsers, isSourcePath, parseFile, skippedCode, type FileFacts } from "./parse.ts";
 import { replay, type ReplayStats } from "./replay.ts";
 import { UserError, connect, setMeta } from "./store.ts";
 
@@ -35,6 +35,7 @@ export interface IndexStats {
   coverageReports: string[];
   seconds: number;
   history: ReplayStats | null; // null when no change map was built or updated
+  skipped: [string, number][]; // files of code in languages it can't read, by extension: [[".go", 120]]
   shared?: { imported: number; known: number; stale: number; rejected: number }; // codeistory-ai.jsonl
 }
 
@@ -85,7 +86,7 @@ export async function build(
   const repo = gitlog.repoRoot(repoArg);
   await initParsers();
   const db = connect(repo, true);
-  const stats: IndexStats = { files: 0, parsed: 0, blamed: 0, functions: 0, testFiles: 0, coverageReports: [], seconds: 0, history: null };
+  const stats: IndexStats = { files: 0, parsed: 0, blamed: 0, functions: 0, testFiles: 0, coverageReports: [], seconds: 0, history: null, skipped: [] };
 
   const allFiles = gitlog.listFiles(repo);
   const ws = loadWorkspace(repo, allFiles, isSourcePath);
@@ -97,6 +98,7 @@ export async function build(
   }
   const paths = allFiles.filter((p) => isSourcePath(p) && inScope(p));
   say(`${paths.length} source files`);
+  stats.skipped = skippedCode(allFiles.filter(inScope));
   const { commits, byPath } = gitlog.fileHistory(repo);
   say(`${commits.size} commits in history`);
   const cached = new Map((db.prepare("SELECT * FROM file_cache").all() as unknown as CacheRow[]).map((r) => [r.path, r]));

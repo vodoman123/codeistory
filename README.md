@@ -20,6 +20,13 @@ readiness. See [Requirements](#requirements) for the loop, and [Roadmap](#roadma
 Needs Node 22.18 or later. No native dependencies: tree-sitter runs as WebAssembly and SQLite is
 built into Node.
 
+Reads **Python, TypeScript, JavaScript, Swift and Kotlin**. `cis index` says how many files of other code it
+skipped (Go, Rust, Java, …), so a repo it can only partly read doesn't look smaller than it is. Swift and
+Kotlin cover iOS, tvOS, macOS and Android apps and Kotlin Multiplatform: a SwiftUI view's `body` and a type's
+initializers answer to the type's name (`HomeView()`, `Room(host:)`), Xcode and Gradle test folders
+(`AppTests/`, `AppUITests/`, `src/test/`, `src/jvmTest/`) count as tests, and a Swift call never links to a
+Kotlin function or the reverse.
+
 ```sh
 npm install
 npm run build      # compiles src/ to dist/
@@ -463,7 +470,8 @@ serveStatic()                           src/middleware/serve-static/index.ts:38
 ```
 
 if/else-if chains, switch and match cases, loops, try/catch/finally, early returns and throws, and the calls
-on each path, for TypeScript, JavaScript and Python. A function that returns a function (middleware, hooks)
+on each path, for TypeScript, JavaScript, Python, Swift (`guard`, `switch`, `do`/`catch`) and Kotlin (`when`,
+expression bodies). A function that returns a function (middleware, hooks)
 shows the returned function's flow. Conditions are shown as written; plain-language labels come from the
 AI layer (#37). End-to-end flows across functions, from an entry point, are next (#31, #32).
 
@@ -551,9 +559,9 @@ model's what-if pass.
 | Kind | Found from |
 |---|---|
 | routes | `app.get('/x', handler)` and friends (Express, Hono, Fastify, Koa, `app.on(method, path)`), Next.js `route.ts` exports, `pages/api`, FastAPI and Flask decorators |
-| screens | Next.js `page.tsx`, the `pages/` directory, Expo Router files (layouts excluded) |
-| handlers | `serve()` / `Deno.serve()` / `Bun.serve()`, an exported AWS Lambda `handler`, Workers' `export default { fetch }` |
-| CLIs | package.json `bin`, Python console scripts, `if __name__ == "__main__"`, Click/Typer commands |
+| screens | Next.js `page.tsx`, the `pages/` directory, Expo Router files (layouts excluded), a Swift `@main` app, Android activities |
+| handlers | `serve()` / `Deno.serve()` / `Bun.serve()`, an exported AWS Lambda `handler`, Workers' `export default { fetch }`, Android services and receivers |
+| CLIs | package.json `bin`, Python console scripts, `if __name__ == "__main__"`, Click/Typer commands, Kotlin `fun main` |
 | jobs | `cron.schedule(...)`, Celery-style task decorators |
 | API | for a library with none of the above: its exported functions |
 

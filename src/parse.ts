@@ -8,11 +8,15 @@
 
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { Language, Parser, type Node } from "web-tree-sitter";
+import { nativeEntries, nativeWalk } from "./parse-native.ts";
 
 const require = createRequire(import.meta.url);
 
-export type Lang = "python" | "typescript" | "tsx";
+export type Lang = "python" | "typescript" | "tsx" | "swift" | "kotlin";
+
+const isNative = (lang: Lang): lang is "swift" | "kotlin" => lang === "swift" || lang === "kotlin";
 
 const EXT_TO_LANG: [string, Lang][] = [
   [".py", "python"],
@@ -24,6 +28,9 @@ const EXT_TO_LANG: [string, Lang][] = [
   [".jsx", "tsx"],
   [".mjs", "tsx"],
   [".cjs", "tsx"],
+  [".swift", "swift"],
+  [".kt", "kotlin"],
+  [".kts", "kotlin"],
 ];
 
 const TEST_PATH = new RegExp(
@@ -31,6 +38,9 @@ const TEST_PATH = new RegExp(
     String.raw`|(^|/)(test-?helpers?|test-?utils|setup-?tests|jest\.setup|conftest)\.[a-z]+$`,
   "i",
 );
+// Xcode and Gradle name test folders and files with a capital T: AppTests/, AppUITests/, src/jvmTest/,
+// RoomTests.swift, ShopTest.kt. Case matters here, or "latest/" would count.
+const NATIVE_TEST_PATH = /(^|\/)\w*Tests?\/|(^|\/)\w+Tests?\.(swift|kt)$/;
 
 export interface Fn {
   name: string; // qualified: Class.method or outer.inner
@@ -332,9 +342,25 @@ export function langFor(path: string): Lang | null {
   return null;
 }
 
-export const isTestPath = (path: string) => TEST_PATH.test(path);
+/** Code in languages codeistory can't read yet, by extension, so `cis index` can say what it left out. */
+const OTHER_CODE = new Set([".go", ".rs", ".java", ".scala", ".rb", ".php", ".cs", ".fs", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".dart", ".ex", ".exs", ".erl", ".lua", ".clj", ".hs", ".ml", ".zig", ".vue", ".svelte", ".r", ".jl", ".groovy"]);
 
-const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".expo", "vendor", "__pycache__", ".venv", "venv", "Pods"]);
+export const SUPPORTED_LANGUAGES = "Python, TypeScript, JavaScript, Swift and Kotlin";
+
+/** Files of code it skipped, by extension, most first: [[".go", 120], [".rs", 4]]. Vendored and generated folders don't count. */
+export function skippedCode(paths: string[]): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const p of paths) {
+    const ext = /\.[A-Za-z0-9]+$/.exec(p)?.[0].toLowerCase();
+    if (!ext || !OTHER_CODE.has(ext) || p.split("/").slice(0, -1).some((d) => SKIP_DIRS.has(d))) continue;
+    counts.set(ext, (counts.get(ext) ?? 0) + 1);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+export const isTestPath = (path: string) => TEST_PATH.test(path) || NATIVE_TEST_PATH.test(path);
+
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".expo", "vendor", "__pycache__", ".venv", "venv", "Pods", ".build", "DerivedData", ".gradle", "Carthage"]);
 
 /** Files worth indexing: a supported language, not generated, not vendored. */
 export function isSourcePath(path: string): boolean {
@@ -352,10 +378,13 @@ export async function initParsers(): Promise<void> {
     python: "tree-sitter-python/tree-sitter-python.wasm",
     typescript: "tree-sitter-typescript/tree-sitter-typescript.wasm",
     tsx: "tree-sitter-typescript/tree-sitter-tsx.wasm",
+    // tree-sitter-swift's npm package has no WebAssembly build, so the release's build is kept in grammars/
+    swift: fileURLToPath(new URL("../grammars/tree-sitter-swift.wasm", import.meta.url)),
+    kotlin: "@tree-sitter-grammars/tree-sitter-kotlin/tree-sitter-kotlin.wasm",
   };
   for (const [lang, file] of Object.entries(files) as [Lang, string][]) {
     const p = new Parser();
-    p.setLanguage(await Language.load(require.resolve(file)));
+    p.setLanguage(await Language.load(file.startsWith("/") || /^[A-Za-z]:[\\/]/.test(file) ? file : require.resolve(file)));
     parsers.set(lang, p);
   }
 }
@@ -626,11 +655,13 @@ export function parseFile(path: string, source: string): FileFacts | null {
   const aliases = new Map<string, string>();
   const reexports: string[] = [];
   if (lang === "python") pyWalk(tree.rootNode, functions, fileCalls, imports, aliases);
+  else if (isNative(lang)) nativeWalk(tree.rootNode, lang, functions, fileCalls, imports, aliases);
   else tsWalk(tree.rootNode, functions, fileCalls, imports, aliases, reexports);
   // A package's __init__.py is its barrel: `from .client import Client` makes Client importable from the package.
   if (lang === "python" && /(^|\/)__init__\.py$/.test(path)) reexports.push(...imports);
-  const { entries, defaultExport } = findEntries(tree.rootNode, lang);
-  const bindings = importBindings(tree.rootNode, lang);
+  const { entries, defaultExport } = isNative(lang) ? { entries: nativeEntries(tree.rootNode, lang), defaultExport: undefined } : findEntries(tree.rootNode, lang);
+  // Swift imports name whole modules and Kotlin's name packages, not files: no per-name bindings
+  const bindings = isNative(lang) ? [] : importBindings(tree.rootNode, lang);
   tree.delete(); // WASM memory isn't garbage-collected
   if (aliases.size) {
     const real = (c: string) => aliases.get(c) ?? c;

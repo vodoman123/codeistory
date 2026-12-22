@@ -18,7 +18,7 @@
 import { posix } from "node:path";
 import type { FileFacts, Fn } from "./parse.ts";
 
-const STRIP_EXT = [".d.ts", ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".py"];
+const STRIP_EXT = [".d.ts", ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".py", ".swift", ".kts", ".kt"];
 
 export function moduleKey(path: string): string {
   for (const ext of STRIP_EXT) {
@@ -332,8 +332,9 @@ export class LinkIndex {
   }
 
   resolve(callerPath: string, name: string): Entry[] {
-    // a Python call never runs a TypeScript function (a model class User() isn't the frontend's <User>)
-    const family = (p: string) => (p.endsWith(".py") ? "py" : "js");
+    // a Python call never runs a TypeScript function (a model class User() isn't the frontend's <User>); nor
+    // does Swift run Kotlin, or the reverse
+    const family = (p: string) => (p.endsWith(".py") ? "py" : p.endsWith(".swift") ? "swift" : /\.kts?$/.test(p) ? "kt" : "js");
     let cands = this.byShort.get(name)?.filter((c) => family(c.path) === family(callerPath));
     if (!cands?.length) return [];
     const same = cands.filter((c) => c.path === callerPath);

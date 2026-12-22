@@ -8,7 +8,7 @@ import { buildCard, renderCard, resolveRange } from "./card.ts";
 import { e2eFlow, renderE2E, type FlowStart } from "./e2e.ts";
 import { flowOf, renderFlow } from "./flow.ts";
 import { build } from "./indexer.ts";
-import { initParsers } from "./parse.ts";
+import { initParsers, SUPPORTED_LANGUAGES } from "./parse.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect, UserError } from "./store.ts";
@@ -180,6 +180,12 @@ export async function main(argv: string[]): Promise<number> {
           `Indexed ${stats.functions} functions in ${stats.files} files (${stats.testFiles} test files) in ${stats.seconds}s. ` +
             `Coverage: ${stats.coverageReports.join(", ") || "none"}.`,
         );
+        if (stats.skipped.length) {
+          const n = stats.skipped.reduce((a, [, c]) => a + c, 0);
+          const what = stats.skipped.slice(0, 4).map(([ext, c]) => `${c} ${ext}`).join(", ") + (stats.skipped.length > 4 ? ", …" : "");
+          print(`Skipped ${n} file${n === 1 ? "" : "s"} codeistory can't read yet (${what}): it reads ${SUPPORTED_LANGUAGES}.`);
+          if (n > stats.files) print("Most of this repo's code isn't in the index, so the map, cards and flows leave it out.");
+        }
         const h = stats.history;
         if (!h) print("Change map: not built. `cis index --history` replays every commit (add --since <date> on big repos).");
         else if (!h.commits) print("Change map: up to date.");
