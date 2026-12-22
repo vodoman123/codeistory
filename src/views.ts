@@ -137,8 +137,19 @@ export function renderEntries(rows: EntryRow[], limit = 40): string {
   return out.join("\n");
 }
 
-export function renderApps(apps: AppRow[]): string {
+export function renderApps(apps: AppRow[], lines?: { label: string; names: string[] }[]): string {
   if (!apps.length) return "No apps found (run `cis index`).";
+  // in the order people read them, a folder of small apps folded into one row
+  if (lines) {
+    const byName = new Map(apps.map((a) => [a.name, a]));
+    const folded: AppRow[] = [];
+    for (const l of lines) {
+      const rows = l.names.map((n) => byName.get(n)).filter((a): a is AppRow => !!a);
+      if (rows.length === 1) folded.push(rows[0]);
+      else if (rows.length) folded.push({ ...rows[0], name: l.label, dir: rows[0].dir.slice(0, rows[0].dir.lastIndexOf("/")) || ".", files: rows.reduce((s, a) => s + a.files, 0), functions: rows.reduce((s, a) => s + a.functions, 0), untested: rows.reduce((s, a) => s + a.untested, 0), dependsOn: [] });
+    }
+    apps = folded;
+  }
   const nw = Math.min(Math.max(...apps.map((a) => a.name.length)), 36);
   const dw = Math.min(Math.max(...apps.map((a) => (a.dir || ".").length)), 36);
   const out = [`${"app".padEnd(nw)}  ${"folder".padEnd(dw)}  ${"kind".padEnd(7)}  ${"files".padStart(5)}  ${"fns".padStart(5)}  ${"untested".padStart(8)}  uses`];

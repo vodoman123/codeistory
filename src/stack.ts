@@ -108,6 +108,14 @@ export function devServer(repo: string, dir: string): { url: string; why: string
   return null;
 }
 
+/** "XCTest and Gradle (android, engine)": one name per runner, with where when it's not the repo root. */
+export function runnerText(runners: Runner[]): string {
+  const by = new Map<string, string[]>();
+  for (const r of runners) by.set(r.name, [...(by.get(r.name) ?? []), r.root]);
+  const parts = [...by].map(([n, roots]) => (roots.every((x) => x === ".") ? n : `${n} (${roots.filter((x) => x !== ".").join(", ")}${roots.includes(".") ? ", root" : ""})`));
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] ?? "";
+}
+
 export interface AppLine {
   label: string; // "notes" or "12 Supabase functions"
   names: string[];

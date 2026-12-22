@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { chartKey, parseChart } from "./chart.ts";
 import * as searchMod from "./search.ts";
-import { globalHandlers, readinessOfFlow, type GlobalHandler } from "./readiness.ts";
+import { globalHandlers, readinessOfFlow, reconcileFailures, type GlobalHandler } from "./readiness.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { e2eFlow, type E2E, type Expanded, type FlowStart, type Target } from "./e2e.ts";
@@ -203,6 +203,7 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
       const drawn = current(db, "chart", key, repo);
       // production readiness (Stage 5): failures and where they're reported, signals, tested functions
       const rd = readinessOfFlow(db, f, e.kind, handlers);
+      reconcileFailures(repo, db, rd.failures); // the tiles say what the questions say
       // With a coverage report: which lines on the flow tests ran, per file ("12": hits). Marks a chart box
       // "never run by tests" precisely, instead of from test links.
       const cov: Record<string, Record<number, number>> = {};

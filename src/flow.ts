@@ -35,6 +35,10 @@ export interface Flow {
   locals: string[];
   /** Parameters' declared types (#7), by name: the type's name with wrappers removed (`Annotated[Session, …]` → Session). */
   types: Record<string, string>;
+  /** A SwiftUI or Compose view: its steps are its actions first, then what it shows. */
+  view?: boolean;
+  /** How many actions it has (taps, appearing…): a view with none only draws. */
+  actions?: number;
 }
 
 /** The name a type annotation is about: Annotated[X, …], Optional[X], X | None, Promise<X>, readonly X → X. */
@@ -634,7 +638,8 @@ function flowOfUncached(path: string, source: string, name: string, start: numbe
           const inner = a.node.type === "lambda_literal" ? build(statementsOf(a.node), lang) : [{ k: "do", line: a.line, lines: [a.line], stmts: 1, calls: [a.node.text.replace(/^self\./, "")] } as Step];
           return { k: "if", line: a.line, cond: a.cond, calls: [], then: inner.length ? inner : [{ k: "do", line: a.line, lines: [a.line], stmts: 1, calls: [] }] };
         });
-        return { name, path, start, end, steps: [...shown.filter((x) => x.k !== "do" || x.calls.length), ...acts], ...nativeLocals(fnNode, lang) };
+        // what the user can do leads; what it draws follows
+        return { name, path, start, end, steps: [...acts, ...shown.filter((x) => x.k !== "do" || x.calls.length)], view: true, actions: acts.length, ...nativeLocals(fnNode, lang) };
       } finally {
         viewCtx = null;
       }

@@ -203,6 +203,29 @@ function catchInfo(s: Extract<Step, { k: "try" }>): { signals: Signal[]; rethrow
  * inside a try whose catch logs or reports (or rethrows to a caller that does), climbing through the callers in
  * the index. Returns the first path that reaches the top unlogged, or null when every path is logged.
  */
+/**
+ * Failures as the questions see them, so the page's tiles and the questions agree: a throw every caller above
+ * catches and logs is observed; one "caught and logged" on the way the flow view took but not on another caller's
+ * way is silent. (The flow view expands a function only where it first appears.)
+ */
+export function reconcileFailures(repo: string, db: DB, failures: Failure[]): Failure[] {
+  const fnAt = db.prepare("SELECT id FROM functions WHERE path = ? AND start <= ? AND end >= ? ORDER BY end - start LIMIT 1");
+  const memo = new Map<string, string[] | null>();
+  const pathOf = (at: string) => {
+    const m = /^(.+):(\d+)$/.exec(at);
+    const fid = m ? (fnAt.get(m[1], Number(m[2]), Number(m[2])) as { id: string } | undefined)?.id : undefined;
+    if (!fid) return undefined;
+    if (!memo.has(fid)) memo.set(fid, unloggedPath(repo, db, fid));
+    return memo.get(fid);
+  };
+  for (const f of failures) {
+    if (f.expected || f.handledLocally) continue;
+    if (!f.observed && !f.swallowedAt && pathOf(f.at) === null) f.observed = "caught and logged by every caller above";
+    else if (f.observed && /^caught and logged at/.test(f.observed) && (pathOf(f.at)?.length ?? 0) > 1) f.observed = null;
+  }
+  return failures;
+}
+
 export function unloggedPath(repo: string, db: DB, fid: string, depth = 0, seen = new Set<string>()): string[] | null {
   if (seen.has(fid)) return null; // a cycle: the other paths decide
   seen.add(fid);

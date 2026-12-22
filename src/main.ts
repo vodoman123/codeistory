@@ -569,13 +569,13 @@ export async function main(argv: string[]): Promise<number> {
       const Q = await import("./questions.ts");
       const qs = Q.questions(repo, db);
       const cov = reqs.length ? R.coverage(repo, db) : null;
-      const { appLines, testRunners } = await import("./stack.ts");
+      const { appLines, testRunners, runnerText } = await import("./stack.ts");
       const screensOf = (n: string) => (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE app = ? AND kind = 'screen'").get(n) as { n: number }).n;
       const lines = appLines((apps as any[]).map((a) => ({ name: a.name, dir: a.dir ?? "", files: a.files ?? 0, functions: a.functions ?? 0 })), screensOf);
       const runners = testRunners(repo, (apps as any[]).map((a) => a.dir ?? ""));
-      print(`Found ${lines.length} app${lines.length === 1 ? "" : "s"} (${lines.slice(0, 4).map((l) => l.label).join(", ")}${lines.length > 4 ? ", …" : ""}), ${flows.length} flows, ${stats.functions} functions (${stats.testFiles} test files${runners.length ? `, run with ${runners.map((r) => r.name).join(" and ")}` : ""}).`);
+      print(`Found ${lines.length} app${lines.length === 1 ? "" : "s"} (${lines.slice(0, 4).map((l) => l.label).join(", ")}${lines.length > 4 ? ", …" : ""}), ${flows.length} flows, ${stats.functions} functions (${stats.testFiles} test files${runners.length ? `, run with ${runnerText(runners)}` : ""}).`);
       print(reqs.length ? `Requirements: ${reqs.length}, covering ${cov!.flows.filter((f) => f.reqs.length).length} of ${flows.length} flows.` : "No requirements yet: /codeistory:reqs in Claude Code drafts them from the code.");
-      if (shots) print(shots[0].toUpperCase() + shots.slice(1) + ".");
+      if (shots) print(shots[0].toUpperCase() + shots.slice(1).replace(/\.+$/, "") + ".");
       print(qs.length ? `${qs.length} question${qs.length === 1 ? "" : "s"} only you can answer: ${[...new Set(qs.map((q) => q.kind))].join(", ")}.` : "No open questions.");
       db.close();
       const { serve } = await import("./serve.ts");
@@ -811,9 +811,15 @@ export async function main(argv: string[]): Promise<number> {
       return await new Promise<number>(() => {}); // stdio server: runs until the client disconnects
     }
     case "apps": {
-      const apps = views.appRows(connect(repo));
+      const db = connect(repo);
+      const apps = views.appRows(db);
       if (values.json) printJson(apps);
-      else print(views.renderApps(apps));
+      else {
+        // the main app first; a folder of small apps (Supabase functions) as one line, like cis import
+        const { appLines } = await import("./stack.ts");
+        const screensOf = (n: string) => (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE app = ? AND kind = 'screen'").get(n) as { n: number }).n;
+        print(views.renderApps(apps, appLines(apps.map((a) => ({ name: a.name, dir: a.dir ?? "", files: a.files, functions: a.functions })), screensOf)));
+      }
       return 0;
     }
     case "history": {

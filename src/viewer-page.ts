@@ -45,8 +45,20 @@ a:hover { text-decoration: underline; }
 .empty { color: var(--muted); padding: 40px 24px; text-align: center; }
 
 /* top bar */
-header { display: flex; align-items: center; gap: 18px; padding: 0 20px; height: 58px; flex: none; border-bottom: 1px solid var(--line); background: var(--panel); position: relative; z-index: 10; }
-.brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+/* the app's top bar (same as cis serve's /), then the code map's sections */
+.logo-link { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; color: var(--ink); text-decoration: none; white-space: nowrap; }
+.logo { width: 20px; height: 20px; border-radius: 6px; background: var(--ink); position: relative; flex: none; }
+.logo:after { content: ""; position: absolute; left: 5px; top: 5px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--panel); border-right-color: transparent; transform: rotate(-45deg); }
+.appnav { display: flex; gap: 2px; flex: none; }
+.appnav a { font-size: 13.5px; color: var(--muted); padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap; }
+.appnav a.on { color: var(--ink); background: var(--soft); font-weight: 600; }
+body:not(.served) .appnav .srv { display: none; }
+body:not(.served) .logo-link { pointer-events: none; }
+.subnav { display: flex; align-items: center; gap: 14px; padding: 0 20px; height: 46px; flex: none; border-bottom: 1px solid var(--line); background: var(--panel); }
+.subnav .tabs button { white-space: nowrap; }
+header { display: flex; align-items: center; gap: 18px; padding: 0 20px; height: 52px; flex: none; border-bottom: 1px solid var(--line); background: var(--panel); position: relative; z-index: 10; }
+.brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; overflow: hidden; }
+.brand h1, .brand .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
 .brand .meta { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 .appsel { font: inherit; font-size: 14px; color: var(--ink); background: var(--soft); border: 1px solid transparent; border-radius: 8px; padding: 6px 10px; max-width: 260px; cursor: pointer; }
@@ -330,14 +342,14 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
 </head>
 <body>
 <header>
+  <a class="logo-link" href="/#inbox" aria-label="codeistory"><span class="logo"></span>codeistory</a>
   <div class="brand"><h1 id="repo"></h1><span class="meta" id="meta"></span></div>
-  <select id="app" class="appsel" aria-label="App"></select>
-  <nav class="tabs" role="tablist">
-    <button role="tab" id="tab-overview" aria-selected="true">Overview</button>
-    <button role="tab" id="tab-questions" aria-selected="false" hidden>Questions <span class="qcount" id="qcount"></span></button>
-    <button role="tab" id="tab-reqs" aria-selected="false">Requirements</button>
-    <button role="tab" id="tab-flows" aria-selected="false">How it works</button>
-    <button role="tab" id="tab-files" aria-selected="false">Files</button>
+  <!-- the same navigation as the app (cis serve); the static page shows only the code map -->
+  <nav class="appnav" id="appnav">
+    <a href="/#inbox" class="srv">Inbox</a>
+    <a href="/#reqs" class="srv">Requirements</a>
+    <a href="/#import" class="srv">Import</a>
+    <a class="on">Code map</a>
   </nav>
   <span class="spacer"></span>
   <div class="search">
@@ -347,6 +359,16 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     <div class="results" id="results" role="listbox"></div>
   </div>
 </header>
+<div class="subnav">
+  <select id="app" class="appsel" aria-label="App"></select>
+  <nav class="tabs" role="tablist">
+    <button role="tab" id="tab-overview" aria-selected="true">Overview</button>
+    <button role="tab" id="tab-questions" aria-selected="false" hidden>Questions <span class="qcount" id="qcount"></span></button>
+    <button role="tab" id="tab-reqs" aria-selected="false">Requirements</button>
+    <button role="tab" id="tab-flows" aria-selected="false">How it works</button>
+    <button role="tab" id="tab-files" aria-selected="false">Files</button>
+  </nav>
+</div>
 <main>
   <section class="view on" id="view-overview"><div class="scroll" id="overview"></div></section>
   <section class="view" id="view-reqs"><div class="scroll" id="reqsview"></div></section>
@@ -431,6 +453,15 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     var e = f.entry, k = e.kind, lab = e.label;
     // a SwiftUI or Compose screen is already named for people: "Players sheet (iOS)"
     if (k === "screen" && /^screen [^/]/.test(lab)) return lab.replace(/^screen /, "");
+    // where a native app starts, by its type's name: "App: Party Night", "Android: Main activity"
+    var human = function (t) { return t.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2"); };
+    var start = /^(app|activity|application|service|receiver) (\w+)$/.exec(lab);
+    if (start) {
+      var nm = start[2];
+      if (start[1] === "app") return "App: " + human(nm.replace(/App$/, "") || nm);
+      if (start[1] === "activity") { var a2 = human(nm); return "Android: " + a2.charAt(0) + a2.slice(1).toLowerCase(); }
+      return "Android " + start[1] + ": " + human(nm.replace(/(App|Application)$/, "") || nm);
+    }
     if (k === "screen") { var p = lab.replace(/^screen\s+/, ""); return p === "/" ? "Home page" : cap(words(p.split("/").filter(function (x) { return x && x.charAt(0) !== ":" && x.charAt(0) !== "["; }).join(" ")) || p) + " page"; }
     if (k === "procedure" || k === "tool" || k === "cli" || k === "job") return cap(words(lab.replace(/^(mutation|query|subscription|tool|cli|job|cron)\s+/, "").split(/[\s.]/).pop()));
     if (k === "route" && f.root && f.root.fid && f.root.name && !/^(anonymous|handler|default|<anonymous>)$/.test(f.root.name)) return cap(words(f.root.name.split(".").pop()));
@@ -1478,6 +1509,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   // What people agreed the code should do, on the flows it governs, with the evidence that it does. Served by
   // cis serve, the page can confirm, change, reject and add requirements: edits are written to reqs/*.md.
   var SERVED = !!window.CIS_SERVE;
+  if (SERVED) document.body.classList.add("served");
   var RQ = D.reqs;
   var STATUS_WORDS = { inferred: ["Drafted from code", "warn"], proposed: ["Proposed", ""], confirmed: ["Confirmed", "good"], changed: ["Changed: code must follow", "warn"], rejected: ["Not intended", "bad"] };
   var STATE_MARK = { verified: ["✓", "good"], failing: ["✗", "bad"], unverified: ["·", ""] };

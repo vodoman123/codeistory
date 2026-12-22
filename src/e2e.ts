@@ -317,7 +317,12 @@ function expand(
             // A function defined inside this one (a component's handler) sees this one's locals.
             const closure = fn.fid && t.fid.startsWith(fn.fid + ".") ? locals : new Set<string>();
             const child = row ? expand(ctx, { fid: t.fid, ...row }, depth + 1, inner, closure) : null;
-            if (child) {
+            // a view inside a view that only draws (a background, confetti, an avatar): closed, so the screen's own
+            // actions and sub-screens read first
+            if (child && fn.fid && (out as any).view && child.view && !child.actions) {
+              t.state = "collapsed";
+              ctx.stats.collapsed++;
+            } else if (child) {
               t.state = "expanded";
               t.flow = child;
               ctx.stats.shown++;
