@@ -87,7 +87,9 @@ export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
   }
   terms = [...new Set(terms)];
   if (!terms.length) return [];
-  const stems = (t: string | null | undefined) => new Set(words(String(t ?? "")).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(stem));
+  // whole words: iPhone, iPad, macOS, eBay are one word each ("phone" isn't in "iPhone"), not split at the capital
+  const whole = (t: string) => t.replace(/\b([a-z])([A-Z][a-zA-Z]+)\b/g, (_, a: string, b: string) => a + b.toLowerCase());
+  const stems = (t: string | null | undefined) => new Set(words(whole(String(t ?? ""))).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(stem));
   const fieldsOf = (r: Record<string, string>) => ({ name: stems(r.kind === "entry" ? r.name.replace(/^(screen|app|activity|application|api|cli|command|tool|job|cron|procedure|query|mutation) /, "") : r.name), meaning: stems(r.meaning), docs: stems(r.docs), strings: stems(r.strings), place: stems(r.place), code: stems(r.code) });
   // what a doc is about: the words of its first sentence, minus those used as the first half of a compound
   // ("guest Wi-Fi", "the join screen"): those name something else
@@ -99,7 +101,7 @@ export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
     toks.forEach((t, i) => {
       const next = toks[i + 1] ?? "";
       const compound = /^[A-Z]/.test(next) && /^[a-z]/.test(t) || /-/.test(next) || /^(screen|page|card|button|link|code|flow|sheet|view|form|dialog|banner|step)s?$/i.test(next);
-      if (!compound) for (const w of words(t).split(/\s+/)) out.add(stem(w));
+      if (!compound) for (const w of words(t.replace(/^([a-z])([A-Z][a-zA-Z]+)$/, (_, a: string, b: string) => a + b.toLowerCase())).split(/\s+/)) out.add(stem(w));
     });
     return out;
   };

@@ -4,6 +4,7 @@
   { "q": "how is a new note created", "flow": ["screen Home (iOS)", "screen Home (Android)"], "why": "AnalyticsEvent.noteCreated names the action without doing it" },
   { "q": "how are notes loaded", "flow": ["screen Home (iOS)", "screen Home (Android)"] },
   { "q": "how does sharing a note work", "flow": ["screen Home (Android)"] },
+  { "q": "how does a phone join", "notSure": true, "why": "only joinNames matches ('iPhone' isn't 'phone', and joining names isn't a phone joining): not sure" },
   { "q": "how is a note shared", "flow": ["screen Home (Android)"], "why": "removeNote's doc mentions sharing only in an if clause" },
   { "q": "how does the settings sheet work", "flow": ["screen Settings sheet"] },
   { "q": "how do settings work", "flow": ["screen Settings sheet", "screen Settings"] },

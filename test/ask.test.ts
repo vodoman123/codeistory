@@ -15,16 +15,17 @@ const { makeWebRepo } = await import("./helpers/web-app.ts");
 
 before(() => initParsers());
 
-const questions = (name: string) => JSON.parse(readFileSync(join(import.meta.dirname, "questions", `${name}.json`), "utf8")) as { q: string; flow?: string[]; step?: string }[];
+const questions = (name: string) => JSON.parse(readFileSync(join(import.meta.dirname, "questions", `${name}.json`), "utf8")) as { q: string; flow?: string[]; step?: string; notSure?: boolean }[];
 
-function score(repo: string, set: { q: string; flow?: string[]; step?: string }[]) {
+function score(repo: string, set: { q: string; flow?: string[]; step?: string; notSure?: boolean }[]) {
   const db = connect(repo);
   const misses: string[] = [];
-  for (const { q, flow, step } of set) {
+  for (const { q, flow, step, notSure } of set) {
     const l = resolveLink(repo, db, q);
     const opened = /^flow "([^"]+)"/.exec(l.opens)?.[1] ?? l.opens;
     // the right flow, and when the answer is a step inside a function, that step
-    const right = (!flow || flow.includes(opened)) && (!step || l.opens.includes(`step "${step}"`));
+    // notSure: the repo has no answer, so the only right reply is choices, never a sure one
+    const right = notSure ? !l.sure : (!flow || flow.includes(opened)) && (!step || l.opens.includes(`step "${step}"`));
     if (!right) misses.push(`${q} → ${l.opens} (wanted ${[flow?.join(" or "), step && `step "${step}"`].filter(Boolean).join(", ")})`);
   }
   db.close();

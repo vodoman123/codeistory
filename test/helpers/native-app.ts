@@ -118,6 +118,8 @@ final class Store {
     func buy() {}
     /// Asks the store to give the money back for the last purchase.
     func refund() {}
+    /// "A", "A and B", "A, B and C": how the iPhone app joins names.
+    func joinNames(_ names: [String]) -> String { names.joined(separator: ", ") }
     /// Removes a note and, if it was shared, tells the people it was shared with.
     func removeNote() { notes.removeLast() }
 }

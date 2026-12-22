@@ -175,7 +175,8 @@ export function resolveLink(repo: string, db: DB, target: string): Omit<DeepLink
     const [top, next] = ranked;
     // sure only when the best answers every word where it counts (its name, doc or summary) and is clearly ahead;
     // otherwise the choices are part of the answer
-    const sure = top.full && (!next || top.score >= next.score * 1.3);
+    // …and only when a screen or route reaches it: a function nothing reaches is a choice, never the answer
+    const sure = top.full && top.link.opens.startsWith("flow ") && (!next || top.score >= next.score * 1.3);
     if (sure) return { ...top.link, sure: true };
     // the choices: the best two, and the best step inside a function when the functions crowd it out
     const choices = ranked.slice(0, 3);
