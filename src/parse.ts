@@ -14,6 +14,12 @@ import { nativeEntries, nativeWalk } from "./parse-native.ts";
 
 const require = createRequire(import.meta.url);
 
+/**
+ * Bumped whenever what parseFile returns changes (a new language, entry kind or field), so an upgrade re-parses
+ * instead of serving facts cached by the old version.
+ */
+export const FACTS_VERSION = "5";
+
 export type Lang = "python" | "typescript" | "tsx" | "swift" | "kotlin";
 
 const isNative = (lang: Lang): lang is "swift" | "kotlin" => lang === "swift" || lang === "kotlin";
@@ -154,6 +160,8 @@ export interface EntryFact {
   target?: string; // a function name to resolve, when the handler is named
   span?: [number, number]; // the handler's lines, when it's written inline
   block?: boolean; // the span is a block of statements (a command's `case`), not a function
+  present?: string; // a SwiftUI view or Compose screen presented here (a switch case, a sheet, a nav route), by type name
+  route?: string; // the navigation route it's presented under, when it has one: composable("settings") { … }
 }
 
 // `switch (cmd)` with string cases is a command dispatcher: each case is a subcommand.
@@ -211,7 +219,9 @@ function findEntries(root: Node, lang: Lang): { entries: EntryFact[]; defaultExp
         // app.get('/x', handler) · router.post('/x', mw, handler) · app.on('GET', '/x', handler)
         if (fn?.type === "member_expression") {
           const method = text(field(fn, "property"));
-          if (ROUTE_METHODS.has(method) && args.length >= 2 && isPathLiteral(args[0])) {
+          // page.route("**/*", …) is Playwright or Puppeteer intercepting requests in a test or script, not a server route
+          const intercept = /^(page|context|browserContext|ctx|frame|browser|p)$/i.test(text(field(fn, "object"))) || /^['"`]\*\*/.test(args[0]?.text ?? "");
+          if (ROUTE_METHODS.has(method) && args.length >= 2 && isPathLiteral(args[0]) && !intercept) {
             entries.push({ kind: "route", label: `${method === "del" ? "DELETE" : method.toUpperCase()} ${unquote(args[0].text)}`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
           } else if (method === "on" && args.length >= 3 && args[0].type === "string" && isPathLiteral(args[1])) {
             entries.push({ kind: "route", label: `${unquote(args[0].text).toUpperCase()} ${unquote(args[1].text)}`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });

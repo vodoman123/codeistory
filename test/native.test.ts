@@ -130,7 +130,10 @@ test("Swift: functions, kinds, docs, visibility, calls and entries", () => {
   assert.deepEqual(by["HomeView.body"].calls, ["Text", "greeting"]);
   assert.equal(by["Room.init"].hasDoc, false, "the doc above the class is the class's, not its first member's");
   assert.deepEqual(ff.imports, ["SwiftUI"]);
-  assert.deepEqual(ff.entries, [{ kind: "screen", label: "app PartyApp", line: 3, target: "PartyApp.body" }]);
+  assert.deepEqual(ff.entries, [
+    { kind: "screen", label: "app PartyApp", line: 3, target: "PartyApp.body" },
+    { kind: "screen", label: "screen HomeView", line: 5, present: "HomeView" }, // shown in the window: resolved to its view by entries.ts
+  ]);
 });
 
 test("Swift: doc comments of /// lines", () => {
@@ -149,7 +152,7 @@ test("Kotlin: functions, extension receivers, constructors, composables, entries
   assert.equal(by["RoomScreen"].kind, "component");
   assert.ok(by["Room.join"].calls.includes("save"));
   assert.deepEqual(ff.imports, ["com.example.util.Format", "kotlinx.serialization.json.Json"]);
-  assert.deepEqual(ff.entries.map((e) => [e.label, e.target]), [["activity MainActivity", "MainActivity.onCreate"], ["main", "main"]]);
+  assert.deepEqual(ff.entries.map((e) => [e.label, e.target ?? e.present]), [["activity MainActivity", "MainActivity.onCreate"], ["screen RoomScreen", "RoomScreen"], ["main", "main"]]);
 });
 
 test("Xcode and Gradle test paths", () => {

@@ -46,6 +46,13 @@ export function remixUrl(rel: string): string | null {
   return "/" + parts.join("/");
 }
 
+/** A view type as a screen's name: HomeView → Home, PlayersSheet → Players sheet, TVScreenView → TV screen. */
+export function screenName(type: string): string {
+  const base = type.replace(/(View|Screen)$/, "") || type;
+  const words = base.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").split(" ");
+  return words.map((w, i) => (i && !/^[A-Z0-9]+$/.test(w) ? w.toLowerCase() : w)).join(" ");
+}
+
 /** "app/(tabs)/event/[id].tsx" → "/event/[id]"; "app/index.tsx" → "/". */
 export function routeFromPath(rel: string): string {
   const parts = rel
@@ -80,12 +87,29 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
     return null;
   };
   const appName = (path: string) => appOf(apps, path)?.name ?? "";
+  // SwiftUI views and Compose screens are found where they're presented (a sheet, a switch over routes, a nav
+  // destination) and listed where they're defined, once, however many places present them
+  const screens = new Map<string, Entry>();
 
   for (const [path, ff] of facts) {
     if (ff.isTest) continue;
     const app = appName(path);
     // 1. What the code registers.
     for (const e of ff.entries ?? []) {
+      if (e.present) {
+        const hits = links.resolve(path, e.present).filter((h) => h.fn.kind === "component" && !h.fn.nested);
+        if (hits.length !== 1) continue; // not a view of this repo's, or ambiguous: never guessed
+        const h = hits[0];
+        const seen = screens.get(h.id);
+        if (seen) {
+          if (e.route && !seen.url) seen.url = e.route;
+          continue;
+        }
+        const s: Entry = { app: appName(h.path), kind: "screen", label: `screen ${screenName(e.present)}`, path: h.path, line: h.fn.start, targetId: h.id, span: null, module: false, url: e.route ?? null };
+        screens.set(h.id, s);
+        out.push(s);
+        continue;
+      }
       out.push({ app, kind: e.kind, label: e.label, path, line: e.line, targetId: e.block ? null : idAt(path, e.target, e.span), span: e.span ?? null, module: !!e.block });
     }
     // 2. What file routing implies.

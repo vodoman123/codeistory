@@ -19,7 +19,7 @@ import { findStaleDocs, saveStaleDocs } from "./docs.ts";
 import { collectEntries } from "./entries.ts";
 import { LinkIndex } from "./links.ts";
 import * as owners from "./owners.ts";
-import { initParsers, isSourcePath, parseFile, skippedCode, type FileFacts } from "./parse.ts";
+import { FACTS_VERSION, initParsers, isSourcePath, parseFile, skippedCode, type FileFacts } from "./parse.ts";
 import { replay, type ReplayStats } from "./replay.ts";
 import { UserError, connect, setMeta } from "./store.ts";
 
@@ -88,6 +88,12 @@ export async function build(
   const db = connect(repo, true);
   const stats: IndexStats = { files: 0, parsed: 0, blamed: 0, functions: 0, testFiles: 0, coverageReports: [], seconds: 0, history: null, skipped: [] };
 
+  // facts cached by an older parser are re-parsed (a new codeistory may read more of the same file)
+  const factsVersion = (db.prepare("SELECT value FROM meta WHERE key = 'facts_version'").get() as { value: string } | undefined)?.value;
+  if (factsVersion !== FACTS_VERSION) {
+    db.exec("DELETE FROM file_cache; DELETE FROM blob_facts;");
+    db.prepare("INSERT OR REPLACE INTO meta VALUES ('facts_version', ?)").run(FACTS_VERSION);
+  }
   const allFiles = gitlog.listFiles(repo);
   const ws = loadWorkspace(repo, allFiles, isSourcePath);
   let inScope = (_p: string) => true;
@@ -305,7 +311,7 @@ export async function build(
   const allEntries = collectEntries(ws.apps, facts, links);
   const urls = entryUrls(repo, facts, links, allEntries);
   for (const e of allEntries) {
-    e.url = urls.get(e) ?? null;
+    e.url = urls.get(e) ?? e.url ?? null; // a screen keeps the nav route it was presented under
     insEntry.run(e.app, e.kind, e.label, e.path, e.line, e.targetId, e.span?.[0] ?? null, e.span?.[1] ?? null, e.module ? 1 : 0, e.url);
   }
   // tests that reach entry points from outside (HTTP, a browser, a tRPC client): #53

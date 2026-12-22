@@ -164,11 +164,96 @@ function nativeBranch(n: Node | null | undefined): Node[] {
 }
 
 /** Calls made in an expression, in source order, including inside inline callbacks; not into named functions. */
+// ---------------------------------------------------------------- SwiftUI and Compose views
+
+/**
+ * While a view body's flow is built: the action closures shown as their own branches (skipped in the body's
+ * calls), and the layout primitives and modifiers left out, since they say how it looks, not what it does.
+ */
+let viewCtx: { skip: Set<number> } | null = null;
+
+const VIEW_PRIMITIVES = new Set([
+  // SwiftUI
+  "Text", "Image", "Label", "Button", "NavigationLink", "IconButton", "TextButton", "OutlinedButton", "FilledTonalButton", "VStack", "HStack", "ZStack", "LazyVStack", "LazyHStack", "LazyVGrid", "LazyHGrid", "Grid", "GridRow", "GridItem", "ScrollView", "ScrollViewReader", "List", "ForEach", "Group", "Section", "Form", "Spacer", "Divider", "Color", "LinearGradient", "RadialGradient", "AngularGradient", "Gradient", "RoundedRectangle", "Rectangle", "Circle", "Capsule", "Ellipse", "Path", "GeometryReader", "ViewThatFits", "AnyView", "EmptyView", "ProgressView", "Font", "TimelineView", "Canvas", "NavigationStack", "NavigationView", "NavigationSplitView", "TabView", "Toggle", "Picker", "TextField", "SecureField", "Slider", "Stepper", "Menu", "Link", "ShareLink", "ContentUnavailableView", "LabeledContent", "DisclosureGroup", "ControlGroup", "Material", "UnitPoint", "Animation", "withAnimation", "CGSize", "CGPoint", "CGRect", "EdgeInsets",
+  // Compose
+  "Box", "Column", "Row", "LaunchedEffect", "DisposableEffect", "SideEffect", "BackHandler", "BasicText", "Spacer", "Icon", "Surface", "Scaffold", "LazyColumn", "LazyRow", "LazyVerticalGrid", "items", "item", "itemsIndexed", "Card", "Modifier", "remember", "rememberSaveable", "mutableStateOf", "mutableIntStateOf", "mutableLongStateOf", "mutableFloatStateOf", "derivedStateOf", "rememberCoroutineScope", "rememberScrollState", "painterResource", "stringResource", "Arrangement", "Alignment", "RoundedCornerShape", "CircleShape", "TextStyle", "FontWeight", "PaddingValues", "Dp", "animateFloatAsState", "animateColorAsState", "AnimatedVisibility", "AnimatedContent", "Crossfade", "HorizontalDivider", "VerticalDivider", "Divider", "CircularProgressIndicator", "LinearProgressIndicator", "OutlinedTextField", "TextField", "Switch", "Checkbox", "Slider", "Canvas", "Brush", "Offset", "Size", "listOf", "setOf", "mapOf", "Text",
+]);
+
+/** A SwiftUI body (or a view-returning function) or a Compose @Composable: its flow is about what it shows and does. */
+function isViewFn(fnNode: Node, lang: string): boolean {
+  const head = fnNode.text.slice(0, (bodyOf(fnNode)?.startIndex ?? fnNode.startIndex + 200) - fnNode.startIndex);
+  if (lang === "swift") return /\bsome\s+(View|Scene)\b|@ViewBuilder/.test(head);
+  return lang === "kotlin" && /@Composable\b/.test(head);
+}
+
+const SWIFT_ACTIONS: Record<string, string> = { Button: "user taps", onTapGesture: "user taps", onLongPressGesture: "user long-presses", onAppear: "screen appears", task: "screen appears", onDisappear: "screen closes", onSubmit: "user submits", refreshable: "user pulls to refresh", onDelete: "user deletes", onMove: "user reorders", onOpenURL: "a link opens the app", onReceive: "an event arrives", onPlayPauseCommand: "user presses play/pause", onExitCommand: "user presses back", onMoveCommand: "user presses the remote" };
+const KOTLIN_ACTION_ARGS: Record<string, string> = { onClick: "user taps", onLongClick: "user long-presses", onValueChange: "user changes", onCheckedChange: "user toggles", onDismissRequest: "user dismisses", onDone: "user submits", onConfirm: "user confirms" };
+const KOTLIN_ACTION_CALLS: Record<string, string> = { LaunchedEffect: "screen appears", DisposableEffect: "screen appears", clickable: "user taps", BackHandler: "user presses back", combinedClickable: "user taps" };
+
+/** The first string a view shows: Button("Start"), Button { Text("Start") }, Label("Players", …). */
+function shownText(n: Node | null | undefined): string | null {
+  if (!n) return null;
+  for (const s of n.descendantsOfType(["line_string_literal", "string_literal"])) {
+    const t = s?.text.replace(/^"|"$/g, "").trim();
+    if (t && !/^[\w.-]+\.(png|jpg|svg)$|^#|^[a-z0-9]+(\.[a-z0-9]+)+$/.test(t) && !/\$\{|\\\(/.test(t)) return t.length > 32 ? t.slice(0, 31) + "…" : t;
+  }
+  return null;
+}
+
+/** Closures a view runs when the user acts (or the screen appears), each with what triggers it in words. */
+function viewActions(fnNode: Node, lang: string): { node: Node; line: number; cond: string }[] {
+  const out: { node: Node; line: number; cond: string }[] = [];
+  const body = bodyOf(fnNode);
+  if (!body) return out;
+  const lambdasOf = (call: Node) => {
+    const suffix = lang === "swift" ? kids(call).find((c) => c.type === "call_suffix") : call;
+    return kids(suffix).flatMap((c) => (c.type === "value_arguments" ? kids(c) : [c])).flatMap((c) => (c.type === "annotated_lambda" ? kids(c).filter((x) => x.type === "lambda_literal") : [c]));
+  };
+  const argLabel = (a: Node) => (field(a, "name") ?? kids(a).find((c) => c.type === "value_argument_label") ?? (lang === "kotlin" && kids(a).length > 1 ? kids(a)[0] : null))?.text.replace(/[:=\s]+$/, "") ?? "";
+  const argValue = (a: Node) => field(a, "value") ?? kids(a).at(-1) ?? null;
+  for (const call of body.descendantsOfType("call_expression")) {
+    if (!call) continue;
+    let callee = kids(call)[0];
+    // Kotlin's `LaunchedEffect(Unit) { … }` is a call around the call LaunchedEffect(Unit)
+    const inner = callee?.type === "call_expression" ? callee : null;
+    if (inner) callee = kids(inner)[0];
+    const name = callee?.type === "navigation_expression" ? lastName(callee)?.text ?? "" : callee?.text ?? "";
+    const parts = [...(inner ? lambdasOf(inner) : []), ...lambdasOf(call)];
+    if (lang === "swift") {
+      const what = SWIFT_ACTIONS[name];
+      if (!what) continue;
+      let action: Node | undefined;
+      if (name === "Button") {
+        const actionArg = parts.find((a) => a.type === "value_argument" && argLabel(a) === "action");
+        action = actionArg ? argValue(actionArg) ?? undefined : parts.find((a) => a.type === "lambda_literal");
+      } else action = parts.find((a) => a.type === "lambda_literal");
+      if (!action) continue;
+      const label = name === "Button" ? shownText(call) : null;
+      out.push({ node: action, line: lineOf(call), cond: label ? `${what} “${label}”` : what });
+    } else {
+      for (const a of parts) {
+        if (a.type !== "value_argument") continue;
+        const what = KOTLIN_ACTION_ARGS[argLabel(a)];
+        const v = argValue(a);
+        if (what && v) out.push({ node: v, line: lineOf(a), cond: (() => { const l = shownText(parts.find((x) => x.type === "lambda_literal") ?? null); return l && what === "user taps" ? `${what} “${l}”` : what; })() });
+      }
+      const what = KOTLIN_ACTION_CALLS[name];
+      const lam = parts.find((x) => x.type === "lambda_literal");
+      if (what && lam) out.push({ node: lam, line: lineOf(call), cond: what });
+    }
+  }
+  // the same closure seen from a call and the call around it counts once (the outer one knows the label)
+  const once = out.filter((a, i) => out.findIndex((b) => b.node.id === a.node.id) === i);
+  // an action inside another action's closure is part of that one
+  return once.filter((a) => !once.some((b) => b.node.id !== a.node.id && b.node.startIndex <= a.node.startIndex && b.node.endIndex >= a.node.endIndex));
+}
+
 function callsIn(n: Node | null, lang: string): string[] {
   if (!n) return [];
   const out: string[] = [];
   const walk = (x: Node) => {
     const t = x.type;
+    if (viewCtx?.skip.has(x.id)) return;
     if (t === "function_declaration" || t === "function_definition" || t === "class_declaration" || t === "class_definition" || t === "method_definition" || t === "init_declaration" || t === "object_declaration") return;
     if (t === "call_expression" || t === "call" || t === "new_expression") {
       // Swift and Kotlin have no `function` field: the callee is the first child (then arguments, closures)
@@ -188,6 +273,7 @@ function callsIn(n: Node | null, lang: string): string[] {
   };
   walk(n);
   // Inner calls first is how they run, but outer-first reads better: fetch(url(x)) → fetch, url
+  if (viewCtx) return [...new Set(out)].filter((c) => !c.startsWith("….") && !c.startsWith(".") && !c.startsWith("Modifier.") && !c.startsWith("$") && !VIEW_PRIMITIVES.has(c) && !VIEW_PRIMITIVES.has(c.split(".")[0]));
   return [...new Set(out)];
 }
 
@@ -493,6 +579,21 @@ export function flowOf(path: string, source: string, name: string, start: number
       : BLOCKS.has(body.type)
       ? build(statementsOf(body), lang)
       : [{ k: "return", line: lineOf(body), value: one(body.text, 40), calls: callsIn(body, lang) } as Step];
+    if (isNative(lang) && isViewFn(fnNode, lang)) {
+      // a view: what it shows (its own views and calls, without layout), then each action as a branch
+      const actions = viewActions(fnNode, lang);
+      viewCtx = { skip: new Set(actions.map((a) => a.node.id)) };
+      try {
+        const shown = expr ? [{ k: "do", line: lineOf(expr), lines: [lineOf(expr)], stmts: 1, calls: callsIn(expr, lang) } as Step] : BLOCKS.has(body.type) ? build(statementsOf(body), lang) : steps;
+        const acts: Step[] = actions.map((a) => {
+          const inner = a.node.type === "lambda_literal" ? build(statementsOf(a.node), lang) : [{ k: "do", line: a.line, lines: [a.line], stmts: 1, calls: [a.node.text.replace(/^self\./, "")] } as Step];
+          return { k: "if", line: a.line, cond: a.cond, calls: [], then: inner.length ? inner : [{ k: "do", line: a.line, lines: [a.line], stmts: 1, calls: [] }] };
+        });
+        return { name, path, start, end, steps: [...shown.filter((x) => x.k !== "do" || x.calls.length), ...acts], ...nativeLocals(fnNode, lang) };
+      } finally {
+        viewCtx = null;
+      }
+    }
     return isNative(lang)
       ? { name, path, start, end, steps, ...nativeLocals(fnNode, lang) }
       : { name, path, start, end, steps, locals: localsOf(fnNode), types: typesOf(fnNode) };

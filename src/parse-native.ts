@@ -213,6 +213,130 @@ export function nativeWalk(root: Node, lang: NativeLang, functions: Fn[], fileCa
 
 // ---------------------------------------------------------------- entry points
 
+// Where a SwiftUI view or a Compose screen is put on screen: as the app's window, a sheet, a navigation
+// destination, a route. A view built there is a screen; one built inside another view's layout is a part.
+const SWIFT_PRESENTERS = new Set(["WindowGroup", "sheet", "fullScreenCover", "popover", "navigationDestination", "NavigationLink", "inspector"]);
+const KOTLIN_PRESENTERS = new Set(["setContent", "composable", "dialog", "Dialog", "ModalBottomSheet", "AlertDialog"]);
+const SCREENISH = /(Screen|Page|Sheet)$/; // not View: nearly every SwiftUI view ends in View
+// what a switch over navigation state switches on: session.step, path.last, route, selectedTab
+const NAV_STATE = /\b(route|step|screen|page|path|stage|tab|destination|phase|flow|mode)s?\b/i;
+
+/** The view a statement builds: `Shop(from: "x").padding().onAppear { … }` → Shop. Lowercase calls aren't views. */
+function viewBuilt(n: Node | null | undefined, lang: NativeLang): { name: string; line: number; prop?: boolean } | null {
+  for (let x = n; x; ) {
+    if (x.type === "try_expression" || x.type === "await_expression" || x.type === "parenthesized_expression") {
+      x = field(x, "expr") ?? namedKids(x).at(-1) ?? null;
+      continue;
+    }
+    if (x.type === "simple_identifier" && lang === "swift" && /^[a-z]/.test(x.text)) return { name: x.text, line: x.startPosition.row + 1, prop: true };
+    if (x.type !== "call_expression") return null;
+    const callee = namedKids(x)[0];
+    if (!callee) return null;
+    if (callee.type === "simple_identifier" || callee.type === "identifier") {
+      return /^[A-Z]/.test(callee.text) ? { name: untick(callee.text), line: x.startPosition.row + 1 } : null;
+    }
+    // `root.environment(store)`: a view property of the same type, followed by the caller
+    if (callee.type === "navigation_expression" && lang === "swift" && field(callee, "target")?.type === "simple_identifier") {
+      const t = field(callee, "target")!;
+      if (/^[a-z]/.test(t.text)) return { name: t.text, line: t.startPosition.row + 1, prop: true };
+    }
+    // a modifier chain (Swift) or a trailing-lambda call (Kotlin): the view is underneath
+    if (callee.type === "navigation_expression") x = lang === "swift" ? field(callee, "target") : null;
+    else if (callee.type === "call_expression") x = callee;
+    else return null;
+  }
+  return null;
+}
+
+/** Top-level statements of a closure, a block or a branch. */
+function bodyStatements(n: Node | null | undefined): Node[] {
+  if (!n) return [];
+  if (n.type === "annotated_lambda") return bodyStatements(namedKids(n).find((c) => c.type === "lambda_literal"));
+  if (n.type === "lambda_literal" || n.type === "block" || n.type === "control_structure_body") {
+    const st = namedKids(n).find((c) => c.type === "statements");
+    return st ? namedKids(st) : namedKids(n).filter((c) => c.type !== "lambda_parameters" && c.type !== "lambda_function_type" && !/comment/.test(c.type));
+  }
+  if (n.type === "statements") return namedKids(n);
+  return [n];
+}
+
+/** Views a node presents as screens: closures of presenters, the cases of a switch/when, if-branches of screen-like views. */
+function presented(n: Node, lang: NativeLang): { name: string; line: number; route?: string }[] {
+  const out: { name: string; line: number; route?: string }[] = [];
+  const take = (stmts: Node[], route?: string, screenish = false, depth = 0) => {
+    for (const s of stmts) {
+      const v = viewBuilt(s, lang);
+      if (v?.prop) {
+        // the property's own views (one step, same file): `var root: some View { HomeView() }`
+        if (depth > 0) continue;
+        let root: Node = n;
+        while (root.parent) root = root.parent;
+        const decl = root.descendantsOfType("property_declaration").find((d) => d && text(field(field(d, "name"), "bound_identifier")) === v.name && field(d, "computed_value"));
+        const comp = decl ? field(decl, "computed_value") : null;
+        const st = comp ? namedKids(comp).find((c) => c.type === "statements") : null;
+        if (st) take(allStatements(st), route, screenish, depth + 1);
+        continue;
+      }
+      if (v && (!screenish || SCREENISH.test(v.name))) out.push(route ? { ...v, route } : v);
+    }
+  };
+  if (n.type === "call_expression") {
+    let callee = namedKids(n)[0];
+    // Kotlin's `composable("home") { … }` is a call around the call composable("home")
+    const inner = lang === "kotlin" && callee?.type === "call_expression" ? callee : null;
+    if (inner) callee = namedKids(inner)[0];
+    const name = callee?.type === "navigation_expression" ? text(lastSuffix(callee)) : text(callee);
+    if (!(lang === "swift" ? SWIFT_PRESENTERS : KOTLIN_PRESENTERS).has(name)) return out;
+    const suffix = lang === "swift" ? namedKids(n).find((c) => c.type === "call_suffix") : n;
+    const argsOf = (x: Node | null | undefined) => namedKids(x).flatMap((c) => (c.type === "value_arguments" ? namedKids(c) : c.type === "call_expression" ? [] : [c]));
+    const args = [...(inner ? argsOf(inner) : []), ...argsOf(suffix)];
+    for (const a of args) {
+      // a NavigationLink's closure is its label; only its destination: is a screen
+      if ((a.type === "lambda_literal" || a.type === "annotated_lambda") && name !== "NavigationLink") take(bodyStatements(a), name === "composable" ? routeOf(args) : undefined);
+      else if (a.type === "value_argument") {
+        const label = text(field(a, "name") ?? namedKids(a).find((c) => c.type === "value_argument_label") ?? null).replace(/:$/, "");
+        const value = field(a, "value") ?? namedKids(a).at(-1);
+        if (label === "destination" || label === "content") take(value?.type === "lambda_literal" ? bodyStatements(value) : [value!]);
+      }
+    }
+  } else if (n.type === "switch_entry") {
+    // a switch over navigation state picks screens; a switch over a model's kind picks parts of one
+    const nav = NAV_STATE.test(text(field(n.parent, "expr")));
+    take(bodyStatements(namedKids(n).find((c) => c.type === "statements")), undefined, !nav);
+  } else if (n.type === "when_entry") {
+    const conds = new Set(namedKids(n).filter((_, i) => n.fieldNameForChild(n.children.findIndex((c) => c?.id === n.namedChildren[i]?.id)) === "condition").map((c) => c.id));
+    const subject = namedKids(n.parent).find((c) => c.type === "when_subject");
+    // `when (step)`, or a subject-less `when { session.step == PLAYING -> … }`
+    const nav = NAV_STATE.test(subject ? subject.text : namedKids(n.parent).filter((e) => e.type === "when_entry").map((e) => namedKids(e).filter((c) => c.id !== namedKids(e).at(-1)?.id).map((c) => c.text).join(" ")).join(" "));
+    for (const b of namedKids(n).filter((c) => !conds.has(c.id))) take(bodyStatements(b), undefined, !nav);
+  } else {
+    // if/else: only views named like screens (an if around a spinner isn't navigation)
+    for (const b of namedKids(n).filter((c) => c.type === "statements" || c.type === "block" || c.type === "control_structure_body" || c.type === "call_expression")) take(bodyStatements(b), undefined, true);
+  }
+  return out;
+}
+
+/** Statements, looking inside #if / #else blocks (both branches are real: one per platform). */
+function allStatements(st: Node): Node[] {
+  const out: Node[] = [];
+  for (const c of namedKids(st)) {
+    if (/directive|compilation_condition/.test(c.type)) out.push(...namedKids(c).flatMap((k) => (k.type === "statements" ? allStatements(k) : /directive/.test(k.type) ? [] : [k])));
+    else out.push(c);
+  }
+  return out;
+}
+
+function lastSuffix(nav: Node): Node | null {
+  const s = field(nav, "suffix");
+  return s ? field(s, "suffix") ?? namedKids(s).at(-1) ?? null : namedKids(nav).at(-1) ?? null;
+}
+
+function routeOf(args: Node[]): string | undefined {
+  const first = args.find((a) => a.type === "value_argument");
+  const lit = first ? first.descendantsOfType("string_literal")[0] : null;
+  return lit ? lit.text.replace(/^"|"$/g, "") : undefined;
+}
+
 const ANDROID_COMPONENTS = /(^|\.)(\w*Activity|Service|BroadcastReceiver|Application)$/;
 
 /** Where execution starts: a Swift `@main` type, a Kotlin `fun main`, an Android activity's onCreate. */
@@ -239,7 +363,10 @@ export function nativeEntries(root: Node, lang: NativeLang): EntryFact[] {
           entries.push({ kind, label: `${/Activity$/.test(sup) ? "activity" : sup.split(".").at(-1)!.toLowerCase()} ${name}`, line, ...(start ? { target: `${name}.${start}` } : {}) });
         }
       }
-    } else if (lang === "kotlin" && n.type === "function_declaration" && n.parent?.type === "source_file" && text(field(n, "name")) === "main") {
+    } else if (n.type === "call_expression" || n.type === "switch_entry" || n.type === "when_entry" || n.type === "if_statement" || n.type === "if_expression") {
+      for (const p of presented(n, lang)) entries.push({ kind: "screen", label: `screen ${p.name}`, line: p.line, present: p.name, ...(p.route ? { route: p.route } : {}) });
+    }
+    if (lang === "kotlin" && n.type === "function_declaration" && n.parent?.type === "source_file" && text(field(n, "name")) === "main") {
       entries.push({ kind: "cli", label: "main", line, target: "main" });
     }
     for (let i = n.namedChildren.length - 1; i >= 0; i--) {

@@ -36,6 +36,7 @@ export interface DeepLink {
 
 interface Entry {
   app: string;
+  kind: string;
   label: string;
   path: string;
   target_id: string | null;
@@ -102,7 +103,7 @@ function shows(s: Shot | undefined): DeepLink["shows"] {
 export function resolveLink(repo: string, db: DB, target: string): Omit<DeepLink, "url"> & { hash: string } {
   const t = target.trim();
   if (!t) throw new UserError("say what to link to: a function, an entry point, or words to search for");
-  const entries = db.prepare("SELECT app, label, path, target_id FROM entries").all() as unknown as Entry[];
+  const entries = db.prepare("SELECT app, kind, label, path, target_id FROM entries").all() as unknown as Entry[];
   const shotBy = new Map(loadShots(repo).map((s) => [shotKey(s.app, s.label, s.path), s]));
   const keyOf = (e: Entry) => chartKey(db, e.app, e.label, e.path);
   const entryOfKey = (key: string) => entries.find((e) => keyOf(e) === key);
@@ -125,7 +126,8 @@ export function resolveLink(repo: string, db: DB, target: string): Omit<DeepLink
     return flowLink(t);
   }
   // an entry point by its label: "POST /checkout", "activity MainActivity"
-  const byLabel = entries.filter((e) => e.label.toLowerCase() === t.toLowerCase());
+  const lc = t.toLowerCase();
+  const byLabel = entries.filter((e) => e.label.toLowerCase() === lc || (e.kind === "screen" && e.label.toLowerCase() === `screen ${lc}`));
   if (byLabel.length) return flowLink(keyOf(byLabel.sort((a, b) => Number(!!shotBy.get(shotKey(b.app, b.label, b.path))) - Number(!!shotBy.get(shotKey(a.app, a.label, a.path))))[0]));
 
   // a function by id or name; else the best search hit
@@ -221,6 +223,7 @@ function functionLink(
     if (better) best = { e, via };
   }
   const short = (id: string) => id.split("::").at(-1)! + "()";
+  if (best?.via.length === 1) return flowLink(keyOf(best.e)); // the function is where this entry starts
   if (best) {
     const key = keyOf(best.e);
     return {
