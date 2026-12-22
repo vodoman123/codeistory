@@ -41,7 +41,9 @@ ticket's own words. Record with `reqs_link_record`. Draft (below) only for flows
 4. Each criterion: `verify` (`test` for most; `code` for a rule visible in the code; `screen` for what a page
    shows; `api` for what an endpoint answers; `metric` for a production signal), `at` (the lines that carry it
    out, `path:start-end`, inside a function on its flows), and `tests` (existing tests that check it,
-   `path::test_name`; look in the repo's tests for each criterion).
+   `path::test_name`; look in the repo's tests for each criterion). A screen's `uiTests` and `screenshots` are
+   evidence too: cite an XCUITest or Compose test as `path::Class.method` (a Kotlin name in backticks as written),
+   and use `verify: screen` for what its screenshots show (open the files to word the criterion).
 5. Call `reqs_draft_record` with the app and the requirements. If it's rejected, fix the citations or test names
    and record again; never drop a criterion just to get the rest accepted.
 6. Tell the user how many were written and that they're drafts: open `cis serve` to confirm, change or reject
@@ -50,8 +52,11 @@ ticket's own words. Record with `reqs_link_record`. Draft (below) only for flows
 ## Verify (criteria that need judging)
 
 1. If the repo has tests, run them with a JUnit report (pytest `--junitxml=…`, vitest `--reporter=junit`,
-   jest-junit, playwright `--reporter=junit`) and call `reqs_test_results` with the report.
-2. If criteria verify by `screen` or `api` and the app is running, make sure captures exist (`cis shots`).
+   jest-junit, playwright `--reporter=junit`) and call `reqs_test_results` with the report. An iOS app's results
+   are its `.xcresult` bundle (`xcodebuild test … -resultBundlePath X.xcresult`); an Android or Kotlin app's are
+   Gradle's `build/test-results/**/*.xml`: pass those paths the same way.
+2. If criteria verify by `screen` or `api` and the app is running, make sure captures exist (`cis shots`). For a
+   native app, the screenshots its UI tests saved are the captures: `cis shots --from <folder or .xcresult>`.
 3. Call `reqs_verify_work`. For each item: for `code`, read the numbered code; for `screen`, open the image
    file and read it; for `api`, read the recorded response. Decide pass or fail only when the evidence shows
    it; skip items it can't decide (say which, and what evidence would decide them).

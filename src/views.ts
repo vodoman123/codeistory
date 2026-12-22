@@ -280,6 +280,8 @@ export function functionDetail(db: DB, row: any) {
     exported: !!row.exported,
     hasDoc: !!row.has_doc,
     tests: JSON.parse(row.tests) as string[],
+    // tests that run it from outside: a UI test of its screen, a browser script opening its page
+    uiTests: (db.prepare("SELECT DISTINCT et.test FROM entry_tests et JOIN entries e ON e.app = et.app AND e.label = et.label AND e.path = et.path WHERE e.target_id = ? OR (e.module = 1 AND e.path = ? AND e.path LIKE '%.htm%')").all(row.id, row.path) as { test: string }[]).map((r) => r.test),
     coverage: row.cov_lines === null ? null : { lines: row.cov_lines as number, hit: row.cov_hit as number },
     commits: row.commits as number,
     fixCommits: row.fix_commits as number,
@@ -315,7 +317,7 @@ export function renderFunction(d: FunctionDetail): string {
   ];
   const row = (label: string, value: string) => out.push(`  ${label.padEnd(10)} ${value}`);
   row("signature", d.signature || "—");
-  row("tests", d.tests.length ? d.tests.join(", ") : d.indirectTests.length ? `none of its own; reached from tested ${d.indirectTests.slice(0, 3).map((x) => `${x.via.split("::")[1]}()`).join(", ")}${d.indirectTests.length > 3 ? " …" : ""} (indirect)` : "none found");
+  row("tests", d.tests.length ? d.tests.map((t: string) => (d.uiTests.includes(t) ? `${t} (UI test)` : t)).join(", ") : d.indirectTests.length ? `none of its own; reached from tested ${d.indirectTests.slice(0, 3).map((x) => `${x.via.split("::")[1]}()`).join(", ")}${d.indirectTests.length > 3 ? " …" : ""} (indirect)` : "none found");
   if (!d.coverage) row("coverage", "no report");
   else if (!d.coverage.lines) row("coverage", "no executable lines in report");
   else row("coverage", `${Math.round((100 * d.coverage.hit) / d.coverage.lines)}% of ${d.coverage.lines} lines`);

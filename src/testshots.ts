@@ -222,13 +222,21 @@ export function importShots(repo: string, db: DB, folders: string[]): ImportResu
     out.push(
       prev && prev.source !== "tests"
         ? { ...prev, gallery } // a browser capture stays the main picture; the test screenshots join it
-        : { app: s.app, label: s.label, path: s.path, kind: "screen", url: relative(repo, resolve(folders[0])) || folders[0], at: gallery[0].at, ok: true, status: null, ms: null, image: gallery[0].image, source: "tests", gallery },
+        : { app: s.app, label: s.label, path: s.path, kind: "screen", url: sourceOf(repo, folders), at: gallery[0].at, ok: true, status: null, ms: null, image: gallery[0].image, source: "tests", gallery },
     );
     attached.push({ screen: s.label, path: s.path, files: gallery.map((g) => g.name) });
   }
   if (out.length) saveShots(repo, out);
   const unmatched = [...miss].map(([pattern, g]) => ({ pattern, ...g })).sort((a, b) => b.count - a.count);
   return { files: newest.size, attached: attached.sort((a, b) => a.screen.localeCompare(b.screen)), unmatched, ambiguous, warnings };
+}
+
+/** Where the screenshots came from, as a person would say it: a repo path, or ~/… outside the repo. */
+function sourceOf(repo: string, folders: string[]): string {
+  const f = resolve(folders[0]);
+  const rel = relative(repo, f);
+  const shown = !rel.startsWith("..") ? rel || "." : process.env.HOME && f.startsWith(process.env.HOME) ? "~" + f.slice(process.env.HOME.length) : f;
+  return folders.length > 1 ? `${shown} and ${folders.length - 1} more` : shown;
 }
 
 /**

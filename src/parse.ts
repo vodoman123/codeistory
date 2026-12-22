@@ -672,6 +672,30 @@ function pyWalk(root: Node, functions: Fn[], fileCalls: string[], imports: strin
   }
 }
 
+// Recent trees, by file and content: views ask for one function's flow at a time, and a file has many functions.
+// Freed (WASM memory isn't collected) when they fall out.
+const trees = new Map<string, ReturnType<Parser["parse"]>>();
+const TREES_MAX = 48;
+
+/** A syntax tree shared between callers: never `delete()` it, the cache does. */
+export function sharedTree(path: string, source: string) {
+  const key = `${path}\0${source.length}\0${createHash("sha1").update(source).digest("hex")}`;
+  const hit = trees.get(key);
+  if (hit) {
+    trees.delete(key);
+    trees.set(key, hit); // most recent last
+    return hit;
+  }
+  const tree = parseTree(path, source);
+  if (trees.size >= TREES_MAX) {
+    const [k, old] = trees.entries().next().value!;
+    trees.delete(k);
+    old?.delete();
+  }
+  trees.set(key, tree);
+  return tree;
+}
+
 /** The raw syntax tree, for views that need more than the facts (control flow). Caller must `tree.delete()`. */
 export function parseTree(path: string, source: string) {
   if (/\.html?$/i.test(path)) source = htmlScripts(source).js;

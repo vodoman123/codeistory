@@ -330,6 +330,20 @@ that run in a container, goes in `codeistory.tests.json`:
 `{files}` and `{names}` are the test files (relative to `root`) and test names to run, and `{junit}` is where the
 JUnit report must end up. `--no-watch` turns it off.
 
+An iOS or Android app names its runners the same way. `{only-testing}` becomes Xcode's
+`-only-testing:<target>/<Class>/<method>` for each test (the target is the test file's folder), `{xcresult}` is where
+the result bundle must end up (read like a JUnit report), and `{gradle-tests}` becomes Gradle's
+`--tests '*.<Class>.<method>'`; Gradle's JUnit XML files can be concatenated into `{junit}`:
+
+```json
+{ "suites": [
+  { "root": ".", "match": "AppUITests/",
+    "run": "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' {only-testing} -resultBundlePath {xcresult} -quiet" },
+  { "root": "engine", "match": "engine/src/jvmTest/",
+    "run": "./gradlew :engine:jvmTest {gradle-tests} --quiet", "cwd": ".",
+    "after": "cat engine/build/test-results/jvmTest/*.xml > {junit}" } ] }
+```
+
 ### Bringing in an existing project
 
 `cis import` maps a project you already have, then asks only what the code can't settle, instead of asking you to confirm every drafted requirement:

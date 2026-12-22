@@ -17,7 +17,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { flowOf, type Step } from "./flow.ts";
-import { parseTree } from "./parse.ts";
+import { sharedTree } from "./parse.ts";
 import type { DB } from "./store.ts";
 
 export interface Leak {
@@ -222,7 +222,7 @@ function nestedLines(path: string, source: string, start: number, end: number): 
   const out = new Set<number>();
   let tree;
   try {
-    tree = parseTree(path, source);
+    tree = sharedTree(path, source);
   } catch {
     return out;
   }
@@ -241,7 +241,6 @@ function nestedLines(path: string, source: string, start: number, end: number): 
   };
   if (!tree) return out;
   walk(tree.rootNode, 0);
-  tree.delete?.();
   return out;
 }
 

@@ -9,8 +9,9 @@
  * stays small; results are cheap to recompute and keyed by the function's body hash when cached.
  */
 
+import { createHash } from "node:crypto";
 import type { Node } from "web-tree-sitter";
-import { langFor, parseTree } from "./parse.ts";
+import { langFor, sharedTree } from "./parse.ts";
 
 export type Step =
   | { k: "do"; line: number; lines: number[]; calls: string[]; stmts: number } // plain statements folded together
@@ -581,12 +582,29 @@ function ifStep(n: Node, lang: string): Step {
 }
 
 /** Find the function node whose span starts at `start` (1-based) and build its flow. */
+// Flows are a function of the source alone, and views ask for the same ones many times (the questions list, the
+// readiness of every flow, edge checks): kept by the file's content and the span, a copy handed out each time.
+const flowCache = new Map<string, Flow | null>();
+const FLOW_CACHE_MAX = 4000;
+
 export function flowOf(path: string, source: string, name: string, start: number, end: number): Flow | null {
+  const key = `${path}\0${start}\0${end}\0${name}\0${createHash("sha1").update(source).digest("hex")}`;
+  if (flowCache.has(key)) {
+    const hit = flowCache.get(key)!;
+    return hit && structuredClone(hit);
+  }
+  const f = flowOfUncached(path, source, name, start, end);
+  if (flowCache.size >= FLOW_CACHE_MAX) flowCache.delete(flowCache.keys().next().value!);
+  flowCache.set(key, f && structuredClone(f));
+  return f;
+}
+
+function flowOfUncached(path: string, source: string, name: string, start: number, end: number): Flow | null {
   const lang = langFor(path);
   if (!lang) return null;
-  const tree = parseTree(path, source);
+  const tree = sharedTree(path, source);
   if (!tree) return null;
-  try {
+  {
     let fnNode: Node | null = null;
     const visit = (n: Node) => {
       if (fnNode) return;
@@ -624,8 +642,6 @@ export function flowOf(path: string, source: string, name: string, start: number
     return isNative(lang)
       ? { name, path, start, end, steps, ...nativeLocals(fnNode, lang) }
       : { name, path, start, end, steps, locals: localsOf(fnNode), types: typesOf(fnNode) };
-  } finally {
-    tree.delete();
   }
 }
 
@@ -633,9 +649,9 @@ export function flowOf(path: string, source: string, name: string, start: number
 export function flowOfModule(path: string, source: string, name: string, start = 1, end?: number): Flow | null {
   const lang = langFor(path);
   if (!lang) return null;
-  const tree = parseTree(path, source);
+  const tree = sharedTree(path, source);
   if (!tree) return null;
-  try {
+  {
     const last = end ?? tree.rootNode.endPosition.row + 1;
     // The statements in [start, last]: the top level of a script, or a block inside the file (a command's `case`).
     let container: Node = tree.rootNode;
@@ -651,8 +667,6 @@ export function flowOfModule(path: string, source: string, name: string, start =
       nodes = nodes.flatMap((n) => (n.type === "statement_block" || n.type === "block" ? kids(n) : [n])).filter((n) => n.type !== "break_statement" && n.type !== "comment");
     }
     return { name, path, start, end: last, steps: build(nodes, lang), locals: [], types: {} };
-  } finally {
-    tree.delete();
   }
 }
 
