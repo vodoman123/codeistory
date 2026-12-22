@@ -15,9 +15,10 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node
 import { createHash } from "node:crypto";
 import { basename, join, relative, resolve } from "node:path";
 import { loadConfig, loadShots, saveShots, SHOTS_DIR, type Shot } from "./shots.ts";
+import { bundleShots } from "./xcresult.ts";
 import { UserError, type DB } from "./store.ts";
 
-const IMAGE = /\.(png|jpe?g)$/i;
+const IMAGE = /\.(png|jpe?g|heic)$/i;
 const MAX_FILES = 20_000;
 
 export interface ImportResult {
@@ -37,7 +38,8 @@ export const wordsOf = (s: string) =>
     .filter(Boolean);
 
 // words a screenshot's name may start with before the screen's name: a platform, a step number, a suite
-const LEAD = /^(\d+|android|ios|iphone|ipad|tv|tvos|mac|macos|phone|tablet|web|mobile|desktop|e2e|ui|test|tests|screen|screenshot|shot|snapshot|light|dark)$/;
+// Only clear platform words: "phone", "web" or "tv" could be another surface (a guest's browser page, a TV app)
+const LEAD = /^(\d+|android|androidtv|ios|iphone|ipad|tvos|appletv|macos|chromium|webkit|firefox|e2e|ui|test|tests|screen|screenshot|shot|snapshot|light|dark)$/;
 const startsWith = (hay: string[], needle: string[]) => {
   let i = 0;
   while (i < hay.length && LEAD.test(hay[i]) && !(needle[0] === hay[i] && needle.every((w, j) => hay[i + j] === w))) i++;
@@ -98,11 +100,16 @@ export function importShots(repo: string, db: DB, folders: string[]): ImportResu
   });
   if (!screens.length) throw new UserError("no screens in the index yet: run `cis index` (screens come from routes, SwiftUI views and Compose screens)");
 
-  // the newest copy of each file name
-  const found: { path: string; at: number; rel: string }[] = [];
+  // the newest copy of each file name; an Xcode result bundle is exported first (its screenshots, each with its test)
+  const found: { path: string; at: number; rel: string; test?: string }[] = [];
   for (const f of folders) {
     const root = resolve(f);
     if (!existsSync(root)) throw new UserError(`no folder ${f}`);
+    if (/\.xcresult\/?$/.test(root)) {
+      const b = bundleShots(root);
+      for (const x of b.shots) found.push({ path: x.path, at: x.at, rel: relative(b.dir, x.path), test: x.test });
+      continue;
+    }
     const list: { path: string; at: number }[] = [];
     walk(root, list);
     for (const x of list) found.push({ ...x, rel: relative(root, x.path) });
@@ -116,11 +123,24 @@ export function importShots(repo: string, db: DB, folders: string[]): ImportResu
 
   const maps = Object.entries(cfg.map ?? {}).map(([g, target]) => ({ re: globRe(g), target }));
   const byScreen = new Map<Screen, (typeof found)[number][]>();
-  const miss = new Map<string, { count: number; examples: string[]; why: string }>();
+  const missed: { name: string; ext: string; why: string }[] = [];
   let ambiguous = 0;
   const pick = (cands: Screen[], file: string) => {
     const plat = PLATFORM.find(([word]) => word.test(file));
     return plat ? cands.filter((s) => plat[1].test(s.path)) : cands;
+  };
+  /** One name against the screens: the screens it names, or why it names none. */
+  const byName = (name: string, rel: string): { hits: Screen[]; why: string } => {
+    const fw = wordsOf(name);
+    let cands = screens.filter((s) => startsWith(fw, s.words));
+    // the longest name wins when it contains the others: "players sheet" over "players"
+    cands = cands.filter((c) => !cands.some((o) => o.words.length > c.words.length && contains(o.words, c.words)));
+    const names = new Set(cands.map((c) => c.name.toLowerCase()));
+    if (names.size > 1) return { hits: [], why: `names ${[...names].join(" and ")}` };
+    const hits = pick(cands, rel);
+    if (cands.length && !hits.length) return { hits, why: `"${cands[0].name}" is a screen, but not on the platform its path names` };
+    if (cands.length && hits.length !== 1) return { hits, why: `"${cands[0].name}" is a screen in ${hits.length} places; say which with "${cands[0].name} @ <path part>"` };
+    return { hits, why: cands.length ? "" : "names no screen" };
   };
   for (const x of newest.values()) {
     const name = basename(x.path).replace(IMAGE, "");
@@ -133,17 +153,18 @@ export function importShots(repo: string, db: DB, folders: string[]): ImportResu
       hits = pick(hits, x.rel);
       if (!hits.length) why = `the map names "${m.target}", which isn't a screen`;
     } else {
-      const fw = wordsOf(name);
-      let cands = screens.filter((s) => startsWith(fw, s.words));
-      // the longest name wins when it contains the others: "players sheet" over "players"
-      cands = cands.filter((c) => !cands.some((o) => o.words.length > c.words.length && contains(o.words, c.words)));
-      const names = new Set(cands.map((c) => c.name.toLowerCase()));
-      if (names.size > 1) why = `names ${[...names].join(" and ")}`;
-      else {
-        hits = pick(cands, x.rel);
-        if (cands.length && !hits.length) why = `"${cands[0].name}" is a screen, but not on the platform its path names`;
-        else if (cands.length && hits.length !== 1) why = `"${cands[0].name}" is a screen in ${hits.length} places; say which with "${cands[0].name} @ <path part>"`;
-        else if (!cands.length) why = "names no screen";
+      ({ hits, why } = byName(name, x.rel));
+      // the name doesn't say: the folder it's in might (screens/Shop/1.png), or the test class that took it
+      // (ShopTests/testAskToBuy → Shop). Only when the name named nothing: an ambiguous name stays ambiguous.
+      if (!hits.length && why === "names no screen") {
+        const dirs = x.rel.split("/").slice(0, -1).reverse().map((d) => d.replace(/\(\)$/, "").replace(/(UI)?Tests?$/, "")).filter((d) => d && !/^(ios|android|test\w*)$/i.test(d));
+        for (const d of dirs) {
+          const r = byName(d, x.rel);
+          if (r.hits.length === 1 || r.why !== "names no screen") {
+            if (r.hits.length === 1) ({ hits, why } = r);
+            break;
+          }
+        }
       }
     }
     if (hits.length === 1) {
@@ -152,13 +173,10 @@ export function importShots(repo: string, db: DB, folders: string[]): ImportResu
       byScreen.set(hits[0], list);
     } else {
       if (why.startsWith("names ") || why.includes("places")) ambiguous++;
-      const pattern = patternOf(name) + x.path.slice(x.path.lastIndexOf("."));
-      const g = miss.get(pattern) ?? { count: 0, examples: [], why };
-      g.count++;
-      if (g.examples.length < 3) g.examples.push(basename(x.path));
-      miss.set(pattern, g);
+      missed.push({ name, ext: x.path.slice(x.path.lastIndexOf(".")), why });
     }
   }
+  const miss = groupMissed(missed);
 
   // copy (never move) into .codeistory/shots/tests, and merge into the manifest
   const dir = join(repo, SHOTS_DIR, "tests");
@@ -171,7 +189,7 @@ export function importShots(repo: string, db: DB, folders: string[]): ImportResu
     const gallery = files.slice(0, 24).map((f) => {
       const file = `tests/${createHash("sha1").update(f.path).digest("hex").slice(0, 8)}-${basename(f.path).replace(/[^\w.-]/g, "_")}`;
       copyFileSync(f.path, join(repo, SHOTS_DIR, file));
-      return { image: file, name: basename(f.path), at: new Date(f.at).toISOString() };
+      return { image: file, name: basename(f.path), at: new Date(f.at).toISOString(), ...(f.test ? { test: f.test } : {}) };
     });
     const prev = existing.find((e) => e.app === s.app && e.label === s.label && e.path === s.path);
     out.push(
@@ -186,15 +204,41 @@ export function importShots(repo: string, db: DB, folders: string[]): ImportResu
   return { files: newest.size, attached: attached.sort((a, b) => a.screen.localeCompare(b.screen)), unmatched, ambiguous };
 }
 
-/** A file name as a glob for its group: android-tv-3-results → android-tv-*; bomb_Lobby → *_Lobby. */
-function patternOf(name: string): string {
-  const parts = name.split(/([-_~.])/);
-  if (parts.length < 3) return name.replace(/\d+/g, "*");
-  // keep the shared prefix words (a platform, a suite) and star the rest: groups files the same way a person would
-  const words = parts.filter((_, i) => i % 2 === 0);
-  const sep = parts[1];
-  if (/^\d/.test(words[1] ?? "") || /^(android|ios|iphone|ipad|tv|phone|e2e|web)$/i.test(words[0])) return `${words[0]}${sep}${/^(tv|board)$/i.test(words[1] ?? "") ? words[1] + sep : ""}*`;
-  return `*${sep}${words.at(-1)}`;
+/**
+ * Unmatched names in groups a person would map with one line: the longest shared prefix of separator-split
+ * parts ("M~Mobile~Room~*", "phone-board-*"), else a shared last part ("*_Lobby"), else the name itself.
+ */
+function groupMissed(missed: { name: string; ext: string; why: string }[]): Map<string, { count: number; examples: string[]; why: string }> {
+  const split = (n: string) => n.split(/(?<=[-_~.])/); // keeps each separator on the part before it
+  const prefixes = new Map<string, number>();
+  const suffixes = new Map<string, number>();
+  for (const m of missed) {
+    const parts = split(m.name);
+    for (let k = 1; k < parts.length; k++) prefixes.set(parts.slice(0, k).join("") + "*", (prefixes.get(parts.slice(0, k).join("") + "*") ?? 0) + 1);
+    if (parts.length > 1) suffixes.set("*" + parts.at(-1)!.replace(/^/, parts.at(-2)!.slice(-1)), (suffixes.get("*" + parts.at(-2)!.slice(-1) + parts.at(-1)) ?? 0) + 1);
+  }
+  const out = new Map<string, { count: number; examples: string[]; why: string }>();
+  for (const m of missed) {
+    const parts = split(m.name);
+    let pattern = m.name;
+    for (let k = parts.length - 1; k >= 1; k--) {
+      const p = parts.slice(0, k).join("") + "*";
+      if ((prefixes.get(p) ?? 0) >= 2 && p.length > 3) {
+        pattern = p;
+        break;
+      }
+    }
+    if (pattern === m.name && parts.length > 1) {
+      const sfx = "*" + parts.at(-2)!.slice(-1) + parts.at(-1);
+      if ((suffixes.get(sfx) ?? 0) >= 2) pattern = sfx;
+    }
+    pattern += m.ext;
+    const g = out.get(pattern) ?? { count: 0, examples: [], why: m.why };
+    g.count++;
+    if (g.examples.length < 3) g.examples.push(m.name + m.ext);
+    out.set(pattern, g);
+  }
+  return out;
 }
 
 export function renderImport(r: ImportResult): string {

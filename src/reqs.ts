@@ -39,6 +39,7 @@ import { current } from "./infer.ts";
 import { loadMonitors } from "./monitors.ts";
 import { globalHandlers, readinessOfFlow } from "./readiness.ts";
 import { loadShots, SHOTS_DIR, type Shot } from "./shots.ts";
+import { bundleResults } from "./xcresult.ts";
 import { UserError, type DB } from "./store.ts";
 import * as views from "./views.ts";
 
@@ -370,6 +371,11 @@ function codeHash(db: DB): string {
 export function readJunit(repo: string, paths: string[], db?: DB): TestResult[] {
   const out: TestResult[] = [];
   for (const p of paths) {
+    if (/\.xcresult\/?$/.test(p)) {
+      // an Xcode result bundle: each XCTest's result, named "<Suite> <test>" like a JUnit classname + name
+      out.push(...bundleResults(p));
+      continue;
+    }
     const x = readFileSync(p, "utf8");
     for (const m of x.matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
       const attr = (k: string) => new RegExp(`\\b${k}="([^"]*)"`).exec(m[1])?.[1] ?? null;
@@ -520,7 +526,9 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
       const key = `${r.id}/${c.id}`;
       const named = c.tests.map((ref) => testRef(repo, ref)).filter((x): x is TestRef => !!x);
       for (const t of [...tests.filter((t) => t.keys.includes(key) || t.keys.includes(r.id)), ...named.filter((n) => !tests.some((t) => t.file === n.file && t.name === n.name && (t.keys.includes(key) || t.keys.includes(r.id))))]) {
-        const res = results?.results.find((x) => x.name.split(/[\s.:]+/).includes(t.name) || x.name.endsWith(t.name));
+        // "ShopTests.testAskToBuy" (how Swift and Kotlin name a test method) is "ShopTests testAskToBuy" in results
+        const dotted = (n: string) => n.replace(/[\s:]+/g, ".");
+        const res = results?.results.find((x) => x.name.split(/[\s.:]+/).includes(t.name) || x.name.endsWith(t.name) || dotted(x.name).endsWith(dotted(t.name)));
         const old = !!res && staleFor(res.run, flowPaths);
         const edit = edits[key];
         const reworded = !!res && !!edit && edit.text === c.text.trim() && (results!.runs[res.run]?.at ?? "") < edit.at;

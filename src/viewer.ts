@@ -219,7 +219,7 @@ export async function buildView(repo: string, db: DB, opts: ViewOptions = {}): P
       };
       const sh = shotOf.get(`${e.app}\t${e.label}\t${e.path}`);
       const shot = sh
-        ? { kind: sh.kind, image: sh.image ? `shots/${sh.image}` : null, ok: sh.ok, status: sh.status, ms: sh.ms, url: sh.url, title: sh.title ?? null, finalUrl: sh.finalUrl ?? null, console: sh.console ?? [], note: sh.note ?? null, body: sh.body ? sh.body.slice(0, 2500) : null, at: sh.at, signedIn: !!sh.signedIn, source: sh.source ?? "browser", gallery: (sh.gallery ?? []).map((g) => ({ image: `shots/${g.image}`, name: g.name, at: g.at })) }
+        ? { kind: sh.kind, image: sh.image ? `shots/${sh.image}` : null, ok: sh.ok, status: sh.status, ms: sh.ms, url: sh.url, title: sh.title ?? null, finalUrl: sh.finalUrl ?? null, console: sh.console ?? [], note: sh.note ?? null, body: sh.body ? sh.body.slice(0, 2500) : null, at: sh.at, signedIn: !!sh.signedIn, source: sh.source ?? "browser", gallery: (sh.gallery ?? []).map((g) => ({ image: `shots/${g.image}`, name: g.name, at: g.at, test: g.test ?? null })) }
         : null;
       flows.push({ ...rest, url: (e as { url?: string | null }).url ?? null, key, readiness, health: overlay?.stats ?? null, chart: drawn ? { ...parseChart(drawn.text), model: drawn.model } : null, shot });
       flowCount++;

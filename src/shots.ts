@@ -26,7 +26,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DB } from "./store.ts";
 import { UserError } from "./store.ts";
@@ -63,7 +63,7 @@ export interface Shot {
   body?: string; // the response, redacted and trimmed
   note?: string; // why it wasn't taken, or what's odd
   source?: "browser" | "tests"; // taken by cis shots, or imported from UI-test screenshots (cis shots --from)
-  gallery?: { image: string; name: string; at: string }[]; // UI-test screenshots of this screen, newest first
+  gallery?: { image: string; name: string; at: string; test?: string }[]; // UI-test screenshots of this screen, newest first
   commit?: string; // the commit the app was running from (#69); "-dirty" when the working tree had changes
   signedIn?: boolean; // taken with a session (the screen sends visitors to sign in)
 }
@@ -458,7 +458,12 @@ export function saveShots(repo: string, shots: Shot[]) {
     if (!old.commit || old.commit === commit) continue;
     const h = join(dir, "history", old.commit);
     mkdirSync(h, { recursive: true });
-    if (old.image && existsSync(join(dir, old.image))) copyFileSync(join(dir, old.image), join(h, old.image));
+    // images can sit in subfolders (tests/… for UI-test screenshots): keep the same layout under history/
+    for (const img of [old.image, ...(old.gallery ?? []).map((g) => g.image)]) {
+      if (!img || !existsSync(join(dir, img))) continue;
+      mkdirSync(dirname(join(h, img)), { recursive: true });
+      copyFileSync(join(dir, img), join(h, img));
+    }
     const mf = join(h, "manifest.json");
     const kept: Shot[] = existsSync(mf) ? JSON.parse(readFileSync(mf, "utf8")) : [];
     writeFileSync(mf, JSON.stringify([...kept.filter((k) => !(k.app === old.app && k.label === old.label && k.path === old.path)), old], null, 1));

@@ -50,7 +50,7 @@ Commands:
   reqs trackers                    which trackers were found, and what's needed to read and write them
   reqs push <id> [--to jira]       create a ticket for a requirement written here
   reqs link [--record f]           imported requirements to link to flows and lines, for a model; --record checks
-  reqs verify [--junit report.xml] test results for criteria; then what a model should judge (code, screens, API)
+  reqs verify [--junit report.xml|Run.xcresult|build/test-results/**/*.xml] test results for criteria; then what a model should judge (code, screens, API)
   reqs verdict --record f          check and store a model's verdicts
   reqs confirm|change|reject <id>  set a requirement's status (confirm records the code it was agreed against)
   reqs new "<title>" [--flow F]    write a proposed requirement

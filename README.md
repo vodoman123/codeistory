@@ -449,6 +449,30 @@ guessed; add how to log in if pages need a session:
 On the full-stack FastAPI template: all 8 pages captured (4 signed in), all 6 GET routes answered, with ids
 filled from list responses.
 
+**Screenshots your UI tests already saved** (XCUITest, Android/Compose tests, Playwright, Maestro): no browser
+or dev server needed, which is the only way for a SwiftUI or Compose app.
+
+```sh
+cis shots --from build/screenshots              # a folder of PNG/JPEG files, searched recursively
+cis shots --from build/UITests.xcresult         # an Xcode result bundle: XCUITest attachments, each with its test
+```
+
+Each file is attached to the screen it shows, the newest copy of a name first, copied (never moved) into
+`.codeistory/shots`; the screen's section shows them beside its flow, with the test that took each one. Matching
+never guesses: a file attaches when its name starts with one screen's name after platform words and numbers
+(`shop_locked.png` → Shop, `android-1-room.png` → Room), or, when the name says nothing, when its folder or the
+XCTest class that took it does (`ShopTests` → Shop). A clear platform word (ios, iphone, ipad, tvos, android)
+keeps it to that platform's screens; "phone" or "web" doesn't count, since it could be another surface. The rest
+is listed in groups, with the line that attaches each group:
+
+```json
+{ "map": { "M~Mobile~Room~*": "Room", "android-tv-*-home*": "Home tv", "home-2*": "Home @ android" } }
+```
+
+(`@ <path part>` picks between screens of one name on two platforms.) Test results come the same way:
+`cis reqs verify --junit` takes an `.xcresult` for XCTest pass/fail, and Gradle's JUnit XML
+(`build/test-results/**/*.xml`) as it is, so criteria linked to Swift or Kotlin tests become verified or failing.
+
 ### Drill down, and search
 
 When a model has drawn them (`/codeistory:index-ai`), the Overview leads with the app's **main journey**: the

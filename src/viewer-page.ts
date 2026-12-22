@@ -863,7 +863,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     if (tests && gal.length) {
       // the screenshots the UI tests saved of this screen: the newest large, the others as a strip to switch
       var big = el("img"), capt = el("div", "cap");
-      var show = function (g) { big.src = g.image; big.alt = g.name; capt.innerHTML = ""; capt.appendChild(el("span", "mono", g.name)); capt.appendChild(el("span", null, "Saved " + String(g.at || "").slice(0, 16).replace("T", " "))); };
+      var show = function (g) { big.src = g.image; big.alt = g.name; capt.innerHTML = ""; capt.appendChild(el("span", "mono", g.name)); capt.appendChild(el("span", null, "Saved " + String(g.at || "").slice(0, 16).replace("T", " "))); if (g.test) capt.appendChild(el("span", null, "Taken by " + g.test)); };
       big.onclick = function () { $("lightbox").querySelector("img").src = big.src; $("lightbox").classList.add("on"); };
       c.appendChild(big); show(gal[0]);
       if (gal.length > 1) {

@@ -2,8 +2,9 @@
 
 import "../src/quiet.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { before, test } from "node:test";
 
@@ -88,6 +89,23 @@ test("a map line attaches what names don't settle, with @ to pick a platform", a
     ["screen Home (Android)", "android/app/src/main/java/com/example/app/MainActivity.kt"],
     ["screen Note list (iOS)", "Notes/HomeView.swift"],
   ]);
+  db.close();
+});
+
+test("run with no map, add a map, run again: the earlier screenshots are kept, nothing breaks", async () => {
+  const r = await makeRepo();
+  const db = connect(r);
+  const shots = folder({ "shop_locked.png": 10, "board-1.png": 20, "phone-shop.png": 30 });
+  const first = importShots(r, db, [shots]);
+  assert.deepEqual(first.attached.map((a) => a.screen), ["screen Shop"]);
+  assert.ok(first.unmatched.some((u) => u.examples.includes("phone-shop.png")), "phone isn't a platform word: it could be a guest's browser page");
+  // a later commit, so the run's replaced shots are kept as history
+  execFileSync("git", ["-C", r, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "later"]);
+  writeFileSync(join(r, "codeistory.shots.json"), JSON.stringify({ map: { "board-*": "Shop" } }));
+  const second = importShots(r, db, [shots]);
+  assert.deepEqual(second.attached.map((a) => [a.screen, a.files.length]), [["screen Shop", 2]]);
+  const hist = join(r, ".codeistory", "shots", "history");
+  assert.ok(existsSync(hist) && readdirSync(hist).length === 1, "the first run's Shop screenshots are kept under history/<commit>/tests/");
   db.close();
 });
 
