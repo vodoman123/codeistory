@@ -283,7 +283,7 @@ main{flex:1;min-height:0;display:flex}
     <a href="/map">Code map</a>
   </nav>
   <span class="spacer"></span>
-  <input class="find" id="find" type="search" placeholder="Find a requirement" aria-label="Find a requirement" autocomplete="off">
+  <input class="find" id="find" type="search" placeholder="Search requirements: titles, criteria" aria-label="Find a requirement" autocomplete="off">
 </header>
 <main id="main"><div class="empty" style="flex:1">Reading the requirements…</div></main>
 <div class="lightbox" id="lightbox"><img alt="" id="lbimg"></div>

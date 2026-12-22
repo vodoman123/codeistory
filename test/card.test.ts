@@ -71,8 +71,10 @@ test("a branch with uncommitted work: added, changed, lost tests, gaps opened", 
   assert.deepEqual(
     c.fixBeforeReview.map((f) => `${f.name}: ${f.problem}`),
     // refund's doc comment predates the fix that changed its body: commits are a minute apart, so it always shows
-    ["retry: no tests", "retry: no doc", "pay: no tests", "pay: lost tests: src/pay.test.ts", "refund: doc may be stale: its doc comment"],
+    // (retry's missing doc isn't a reason to hold the review: it's in the full list, below)
+    ["retry: no tests", "pay: no tests", "pay: lost tests: src/pay.test.ts", "refund: doc may be stale: its doc comment"],
   );
+  assert.ok(by.retry.gapsOpened.includes("no-doc"), "still reported in the full list (--all)");
 
   // docs/LANES.md v0: hotspot 1 (refund: 1 past fix) + untested 2 (retry, pay and refund: public, no tests)
   // = 3 points → normal
@@ -89,7 +91,7 @@ test("a branch with uncommitted work: added, changed, lost tests, gaps opened", 
   assert.match(text, /Lane  3 untested functions · hotspot \(1 past fix\)/);
   assert.match(text, /Why   pay in cents  \(commit\)/, "the branch's reason, from its commit");
   assert.match(text, /1  src\/pay\.ts\s+pay\(\)\s+no tests · lost tests/);
-  assert.match(text, /… 2 more \(--all\)/, "at most three items per list");
+  assert.match(text, /… 1 more \(--all\)/, "at most three items per list");
   assert.ok(text.split("\n").length <= 16, "about ten lines");
   assert.match(renderCard(c, true), /\+  src\/retry\.ts\s+retry\(\)\s+new · no tests/, "--all lists every change");
 
@@ -197,4 +199,47 @@ test("lane v1 follows docs/LANES.md version 1: the riskiest functions, size and 
   assert.deepEqual(sweep.factors, { riskiest: 0, risky: 0, size: 1, spread: 1 });
   assert.equal(sweep.lane, "normal");
   assert.equal(laneOfV1([fn("x", 9, true, 99)], { ...base, codeChanged: false }).lane, "quick", "no code changed");
+});
+
+test("the card points at product code first; tooling and missing docs don't hold a review", async () => {
+  const r = mkdtempSync(join(tmpdir(), "cis-card-tooling-"));
+  git(r, "init", "-q", "-b", "main");
+  git(r, "config", "user.email", "t@example.com");
+  git(r, "config", "user.name", "Tester");
+  write(r, "src/orders.ts", "export function total(xs: number[]) { return xs.length; }\n");
+  write(r, "scripts/shots.ts", "export function shoot() { return 1; }\n");
+  commit(r, "base");
+  await build(r, { history: true });
+  write(r, "src/orders.ts", [
+    "export function total(xs: number[]) {",
+    "  let s = 0;",
+    "  for (const x of xs) s += x;",
+    "  return s;",
+    "}",
+    "export function discount(t: number, code: string) {",
+    "  if (code === 'HALF') return t / 2;",
+    "  if (code === 'TEN') return t - 10;",
+    "  return t;",
+    "}",
+    "",
+  ].join("\n"));
+  write(r, "scripts/shots.ts", [
+    "export function shoot() {",
+    "  const a = 1;",
+    "  const b = 2;",
+    "  const c = 3;",
+    "  const d = 4;",
+    "  const e = 5;",
+    "  return a + b + c + d + e;",
+    "}",
+    "export function shootAll() { return [shoot(), shoot()]; }",
+    "",
+  ].join("\n"));
+  commit(r, "work");
+  const c = await card(r, "HEAD~1..HEAD");
+  assert.ok(c.whereToLook.length > 0);
+  assert.ok(c.whereToLook[0].path.startsWith("src/"), `app code first: ${c.whereToLook.map((w) => w.path).join(", ")}`);
+  assert.ok(!c.fixBeforeReview.some((f) => f.problem === "no doc"), "a missing doc never holds a review");
+  assert.ok(!c.fixBeforeReview.some((f) => f.id.startsWith("scripts/")), "tooling gaps only when nothing else changed");
+  assert.ok(c.fixBeforeReview.some((f) => f.id === "src/orders.ts::discount" && f.problem === "no tests"));
 });

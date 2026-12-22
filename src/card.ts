@@ -26,6 +26,9 @@ import { UserError, connect, type DB } from "./store.ts";
 
 const GAP_TEXT: Record<string, string> = { "no-tests": "no tests", "no-doc": "no doc" };
 
+/** Build, dev and test tooling near the repo root: scripts/, tools/, dev/, bin/, e2e/, .github/, fastlane/. */
+export const isTooling = (path: string) => /^(?:[^/]+\/)?(scripts?|tools|dev|bin|e2e|\.github|fastlane)\//.test(path);
+
 export interface CardItem {
   id: string;
   path: string;
@@ -325,14 +328,19 @@ export function cardStep(state: CardState, range: CardRange, opts: { lanes?: num
       return { id: i.id, name: i.name, path: i.path, reason, risk };
     })
     .filter((w) => w.risk > 0)
-    .sort((a, b) => b.risk - a.risk || a.id.localeCompare(b.id))
+    // the product's code first: build, dev and test tooling only when there isn't enough of it to fill the list
+    .sort((a, b) => Number(isTooling(a.path)) - Number(isTooling(b.path)) || b.risk - a.risk || a.id.localeCompare(b.id))
     .slice(0, 3);
 
   items.sort((a, b) => notability(b) - notability(a) || b.lines - a.lines || a.id.localeCompare(b.id));
 
   const fixBeforeReview: Card["fixBeforeReview"] = [];
+  // tooling's gaps only when the change is nothing but tooling; a missing doc is never a reason to hold a review
+  // (it stays in the full list, --all)
+  const onlyTooling = items.every((i) => isTooling(i.path));
   for (const i of items) {
-    for (const g of i.gapsOpened) fixBeforeReview.push({ id: i.id, name: i.name, problem: GAP_TEXT[g] });
+    if (isTooling(i.path) && !onlyTooling) continue;
+    for (const g of i.gapsOpened) if (g !== "no-doc") fixBeforeReview.push({ id: i.id, name: i.name, problem: GAP_TEXT[g] });
     if (i.lostTests.length) fixBeforeReview.push({ id: i.id, name: i.name, problem: `lost tests: ${i.lostTests.join(", ")}` });
     // A function this change edits, whose doc (comment or Markdown) wasn't updated after it (#17).
     if (range.head === null && i.kind !== "removed") {

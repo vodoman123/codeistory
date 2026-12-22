@@ -354,7 +354,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   <span class="spacer"></span>
   <div class="search">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
-    <input type="search" id="q" placeholder="Search: what it does, names, error messages" aria-label="Search the code" autocomplete="off">
+    <input type="search" id="q" placeholder="Search the code: what it does, names, messages" aria-label="Search the code" autocomplete="off">
     <kbd>/</kbd>
     <div class="results" id="results" role="listbox"></div>
   </div>
@@ -891,6 +891,8 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     c.appendChild(h);
     if (!s) {
       var verb = (codeName(f).match(/^([A-Z]+) /) || [])[1];
+      // a SwiftUI or Compose screen: its pictures come from its UI tests, not a browser
+      if (/\.(swift|kts?)$/.test(f.entry.path)) { c.appendChild(el("div", "in muted", "No screenshot yet. The ones your UI tests save attach with cis shots --from <folder or .xcresult>.")); return c; }
       c.appendChild(el("div", "in muted", f.entry.kind === "route" && verb && verb !== "GET" ? verb + " changes data, so cis shots only calls it when codeistory.shots.json lists it under \"requests\" with a body." : f.entry.kind === "screen" || f.entry.kind === "route" ? "Not captured yet. With the app running, cis shots saves a screenshot of each page and the response of each API route." : "Screenshots are taken of pages and API routes."));
       return c;
     }
