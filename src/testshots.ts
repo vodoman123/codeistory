@@ -26,6 +26,7 @@ export interface ImportResult {
   attached: { screen: string; path: string; files: string[] }[];
   unmatched: { pattern: string; count: number; examples: string[]; why: string }[];
   ambiguous: number;
+  warnings: string[]; // map lines that name no screen, with the closest names
 }
 
 /** Words of a name: "android-tv-1-home" → android tv 1 home; "PlayersSheet" → players sheet. */
@@ -122,6 +123,21 @@ export function importShots(repo: string, db: DB, folders: string[]): ImportResu
   }
 
   const maps = Object.entries(cfg.map ?? {}).map(([g, target]) => ({ re: globRe(g), target }));
+  /** A map value as a person writes it: "Room (iOS)", "screen Room (iOS)", "Room", "Room @ android". */
+  const mapTarget = (target: string): Screen[] => {
+    const [label, where] = target.split(/\s*@\s*/);
+    const want = label.trim().toLowerCase().replace(/^screen /, "");
+    const printed = (sc: Screen) => sc.label.toLowerCase().replace(/^(screen|app|activity|application) /, "");
+    return screens.filter((sc) => printed(sc) === want || sc.name.toLowerCase() === want || sc.label.toLowerCase() === label.trim().toLowerCase()).filter((sc) => !where || sc.path.includes(where));
+  };
+  const warnings: string[] = [];
+  for (const { target } of maps) {
+    if (mapTarget(target).length) continue;
+    // the closest names: sharing a word, else starting alike
+    const tw = wordsOf(target.split("@")[0].replace(/^screen /i, ""));
+    const near = [...new Set(screens.filter((sc) => sc.words.some((w) => tw.includes(w)) || sc.name.toLowerCase().startsWith(target.slice(0, 3).toLowerCase())).map((sc) => sc.label.replace(/^screen /, "")))].slice(0, 3);
+    warnings.push(`map: no screen named '${target}'${near.length ? ` (did you mean ${near.map((n) => `'${n}'`).join(", ")}?)` : " (cis entries lists the screens)"}`);
+  }
   const byScreen = new Map<Screen, (typeof found)[number][]>();
   const missed: { name: string; ext: string; why: string }[] = [];
   let ambiguous = 0;
@@ -148,12 +164,23 @@ export function importShots(repo: string, db: DB, folders: string[]): ImportResu
     let why = "";
     const m = maps.find((mp) => mp.re.test(basename(x.path)) || mp.re.test(x.rel));
     if (m) {
-      const [label, where] = m.target.split(/\s*@\s*/);
-      hits = screens.filter((s) => s.name.toLowerCase() === label.toLowerCase() || s.label.toLowerCase() === label.toLowerCase()).filter((s) => !where || s.path.includes(where));
-      hits = pick(hits, x.rel);
+      hits = mapTarget(m.target);
+      if (hits.length > 1) hits = pick(hits, x.rel);
       if (!hits.length) why = `the map names "${m.target}", which isn't a screen`;
+      else if (hits.length > 1) why = `the map's "${m.target}" is a screen in ${hits.length} places; add "@ <path part>"`;
     } else {
       ({ hits, why } = byName(name, x.rel));
+      // a name made of ~-separated parts ("M~Mobile~Room~Host picked a name"): a part that is exactly a screen's
+      // name says which screen it is
+      if (!hits.length && why === "names no screen" && name.includes("~")) {
+        const parts = name.split("~").map(wordsOf);
+        let cands = screens.filter((sc) => parts.some((p) => p.length === sc.words.length && p.every((w, i) => w === sc.words[i])));
+        if (new Set(cands.map((c) => c.name.toLowerCase())).size === 1) {
+          cands = pick(cands, x.rel);
+          if (cands.length === 1) hits = cands;
+          else if (cands.length > 1) why = `"${cands[0].name}" is a screen in ${cands.length} places; say which with "${cands[0].name} @ <path part>"`;
+        }
+      }
       // the name doesn't say: the folder it's in might (screens/Shop/1.png), or the test class that took it
       // (ShopTests/testAskToBuy → Shop). Only when the name named nothing: an ambiguous name stays ambiguous.
       if (!hits.length && why === "names no screen") {
@@ -201,7 +228,7 @@ export function importShots(repo: string, db: DB, folders: string[]): ImportResu
   }
   if (out.length) saveShots(repo, out);
   const unmatched = [...miss].map(([pattern, g]) => ({ pattern, ...g })).sort((a, b) => b.count - a.count);
-  return { files: newest.size, attached: attached.sort((a, b) => a.screen.localeCompare(b.screen)), unmatched, ambiguous };
+  return { files: newest.size, attached: attached.sort((a, b) => a.screen.localeCompare(b.screen)), unmatched, ambiguous, warnings };
 }
 
 /**
@@ -242,7 +269,7 @@ function groupMissed(missed: { name: string; ext: string; why: string }[]): Map<
 }
 
 export function renderImport(r: ImportResult): string {
-  const out: string[] = [];
+  const out: string[] = [...r.warnings, ...(r.warnings.length ? [""] : [])];
   const n = r.attached.reduce((a, s) => a + s.files.length, 0);
   out.push(`${r.files} screenshots: ${n} attached to ${r.attached.length} screen${r.attached.length === 1 ? "" : "s"}, ${r.files - n} unmatched.`);
   for (const a of r.attached) out.push(`  ✓ ${a.screen.replace(/^screen /, "").padEnd(24)} ${a.files.length} · ${a.files.slice(0, 3).join(", ")}${a.files.length > 3 ? ", …" : ""}`);

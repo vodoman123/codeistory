@@ -109,6 +109,27 @@ test("run with no map, add a map, run again: the earlier screenshots are kept, n
   db.close();
 });
 
+test("map values as printed (with or without 'screen ', with the platform), and a warning for one that names no screen", async () => {
+  const r = await makeRepo();
+  const db = connect(r);
+  writeFileSync(join(r, "codeistory.shots.json"), JSON.stringify({ map: { "a-*": "Home (iOS)", "b-*": "screen Home (Android)", "c-*": "Lobbyx", "d-*": "Settngs sheet" } }));
+  const res = importShots(r, db, [folder({ "a-1.png": 1, "b-1.png": 1, "c-1.png": 1 })]);
+  assert.deepEqual(res.attached.map((a) => a.screen).sort(), ["screen Home (Android)", "screen Home (iOS)"]);
+  assert.deepEqual(res.warnings[0], "map: no screen named 'Lobbyx' (cis entries lists the screens)");
+  assert.match(res.warnings[1], /^map: no screen named 'Settngs sheet' \(did you mean .*'Settings sheet'/);
+  assert.match(renderImport(res), /^map: no screen named 'Lobbyx'/);
+  db.close();
+});
+
+test("a ~-separated part that is exactly a screen's name says which screen", async () => {
+  const r = await makeRepo();
+  const db = connect(r);
+  const res = importShots(r, db, [folder({ "M~Mobile~Shop~Bought it.png": 1, "ios/M~Phones~Home~First open.png": 1, "M~Mobile~Picker~Every game.png": 1 })]);
+  assert.deepEqual(res.attached.map((a) => [a.screen, a.files[0]]).sort(), [["screen Home (iOS)", "M~Phones~Home~First open.png"], ["screen Shop", "M~Mobile~Shop~Bought it.png"]]);
+  assert.deepEqual(res.unmatched.map((u) => u.examples[0]), ["M~Mobile~Picker~Every game.png"], "Picker isn't a screen's whole name");
+  db.close();
+});
+
 test("the page shows a screen's UI-test screenshots", () => {
   const page = readFileSync(join(import.meta.dirname, "../src/viewer-page.ts"), "utf8");
   assert.match(page, /tests \? "from UI tests"/);
