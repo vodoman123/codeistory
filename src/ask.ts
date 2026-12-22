@@ -35,13 +35,14 @@ export function questionTerms(q: string): string[] {
 }
 
 export interface Place {
-  kind: "entry" | "box" | "fn";
-  ref: string; // entry chart key, box ref (key#path), or function id
+  kind: "entry" | "box" | "fn" | "branch";
+  ref: string; // entry chart key, box ref (key#path), function id, or a branch (function id@line)
   path: string;
   line: number;
   name: string;
   score: number;
   matched: string[]; // the question's terms it matched
+  full: boolean; // every term matched where it says most: its name, doc or summary
 }
 
 // how much a match says, by where it is
@@ -72,9 +73,10 @@ export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
   const total = terms.reduce((a, t) => a + weight(t), 0);
   const out: Place[] = [];
   for (const { r, fields } of parsed) {
-    if (r.kind === "fn" && isTestPath(r.path)) continue;
+    if ((r.kind === "fn" || r.kind === "branch") && isTestPath(r.path)) continue;
     let score = 0;
     let got = 0;
+    let strong = 0;
     const matched: string[] = [];
     for (const t of terms) {
       let best = 0;
@@ -83,6 +85,7 @@ export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
         score += best * weight(t);
         // a word only in its code or strings answers the question less than one in its name, doc or summary
         got += weight(t) * Math.min(1, best / W.docs);
+        if (best >= W.docs) strong++;
         matched.push(t);
       }
     }
@@ -91,10 +94,12 @@ export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
     score *= coverage * coverage; // a place that answers half the question is worth a quarter
     if (terms.every((t) => fields.name.has(t))) score *= 1.5; // named for exactly what was asked
     // an entry point or screen is where "how does X work" is answered; a step in its chart is next best
-    score *= r.kind === "entry" ? 1.6 : r.kind === "box" ? 1.3 : 1;
+    // a branch ("kind is join" inside a render()) is a step, like a chart box
+    score *= r.kind === "entry" ? 1.6 : r.kind === "box" || r.kind === "branch" ? 1.3 : 1;
     // build and test tooling answers "how does the build work", not "how does the app work"
-    if (/(^|\/)(scripts?|tools|e2e|bin|fastlane|\.github)\//.test(r.path)) score *= 0.4;
-    out.push({ kind: r.kind as Place["kind"], ref: r.ref, path: r.path, line: Number(r.line), name: r.kind === "fn" ? r.name.split(" ")[0] : r.name, score, matched });
+    // (and docs and examples: a design mock-up's code isn't the app's)
+    if (/(^|\/)(scripts?|tools|e2e|bin|fastlane|\.github|docs?|examples?)\//.test(r.path)) score *= 0.4;
+    out.push({ kind: r.kind as Place["kind"], ref: r.ref, path: r.path, line: Number(r.line), name: r.kind === "fn" ? r.name.split(" ")[0] : r.kind === "branch" ? r.meaning : r.name, score, matched, full: strong === terms.length });
   }
   return out.sort((a, b) => b.score - a.score || a.name.length - b.name.length).slice(0, limit);
 }

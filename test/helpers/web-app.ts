@@ -24,6 +24,7 @@ app.post("/checkout", checkout);
 app.get("/orders/:id", getOrder);
 app.post("/webhooks/stripe", handleStripeEvent);
 app.get("/health", (req, res) => res.send("ok"));
+app.get("/guest", (req, res) => res.sendFile("guest.html", { root: "public" }));
 app.listen(3000);
 `;
 
@@ -118,6 +119,24 @@ function total(cart) { return cart.items.reduce((s, i) => s + i.price * i.quanti
 async function markOrderPaid(chargeId) { await db.orders.update({ charge: chargeId }, { status: "paid" }); }
 `;
 
+export const GUEST_PAGE = `<!doctype html>
+<html><body><div id="app"></div>
+<script>
+// Draws whatever the server says this phone should see.
+function render(s) {
+  if (s.kind === "join") {
+    app.innerHTML = '<input id="name"><button>Join</button>';
+    app.querySelector("button").onclick = () => send({ name: app.querySelector("#name").value });
+  } else if (s.kind === "vote") {
+    app.innerHTML = s.options.map((o) => "<button>" + o + "</button>").join("");
+  } else if (s.kind === "results") {
+    app.innerHTML = "<h1>" + s.winner + "</h1>";
+  }
+}
+function send(body) { return fetch("/answer", { method: "POST", body: JSON.stringify(body) }); }
+</script></body></html>
+`;
+
 export function write(repo: string, rel: string, text: string) {
   mkdirSync(dirname(join(repo, rel)), { recursive: true });
   writeFileSync(join(repo, rel), text);
@@ -131,6 +150,7 @@ export async function makeWebRepo(): Promise<string> {
   write(r, "src/accounts.ts", ACCOUNTS);
   write(r, "src/catalog.ts", CATALOG);
   write(r, "src/orders.ts", ORDERS);
+  write(r, "public/guest.html", GUEST_PAGE);
   execFileSync("git", ["-C", r, "add", "-A"]);
   execFileSync("git", ["-C", r, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "init"]);
   await build(r);

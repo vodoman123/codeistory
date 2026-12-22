@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url);
  * Bumped whenever what parseFile returns changes (a new language, entry kind or field), so an upgrade re-parses
  * instead of serving facts cached by the old version.
  */
-export const FACTS_VERSION = "8";
+export const FACTS_VERSION = "9";
 
 export type Lang = "python" | "typescript" | "tsx" | "swift" | "kotlin";
 
@@ -102,6 +102,7 @@ export interface FileFacts {
   bindings: Binding[]; // local names imports introduce, so a flow knows what `db` in db.query() is (#32)
   defaultExport?: { name?: string; start: number; end: number; fetch?: boolean }; // file-route frameworks use it
   pageRefs?: string[]; // HTML files it names by file name ("phone.html")
+  guards?: [number, number, string[]][]; // Swift: lines inside #if os(…) blocks and the platforms they build for
   skippedScripts?: string[]; // in an HTML file: script blocks of types it doesn't read (<script type="text/x-template">)
 }
 
@@ -705,7 +706,65 @@ export function parseTree(path: string, source: string) {
   return parser.parse(source);
 }
 
-const extra = (pageRefs: string[], skippedScripts: string[]) => ({ ...(pageRefs.length ? { pageRefs } : {}), ...(skippedScripts.length ? { skippedScripts } : {}) });
+const extra = (pageRefs: string[], skippedScripts: string[], guards: [number, number, string[]][] = []) => ({ ...(pageRefs.length ? { pageRefs } : {}), ...(skippedScripts.length ? { skippedScripts } : {}), ...(guards.length ? { guards } : {}) });
+
+const APPLE = ["iOS", "tvOS", "macOS", "watchOS", "visionOS"];
+
+/**
+ * Swift's #if os(iOS) / #elseif / #else / #endif blocks as line ranges and the platforms each builds for
+ * (os(iOS) || os(tvOS), !os(tvOS), and nesting understood). Lines outside any os() block aren't listed.
+ */
+export function osGuards(source: string): [number, number, string[]][] {
+  const out: [number, number, string[]][] = [];
+  const stack: { start: number; allowed: Set<string> | null; taken: Set<string>; os: boolean }[] = [];
+  const parseCond = (c: string): Set<string> | null => {
+    if (!/\bos\(/.test(c)) return null; // a condition about something else (DEBUG, canImport): not a platform
+    const ors = c.split("||").map((part) => {
+      const neg = /!\s*os\(/.test(part);
+      const names = [...part.matchAll(/os\((\w+)\)/g)].map((m) => m[1]);
+      return neg ? APPLE.filter((p) => !names.includes(p)) : names;
+    });
+    return new Set(ors.flat().map((p) => (p === "OSX" ? "macOS" : p)));
+  };
+  const lines = source.split("\n");
+  const current = () => {
+    let s: string[] | null = null;
+    for (const f of stack) if (f.allowed) s = s ? (s as string[]).filter((x: string) => f.allowed!.has(x)) : [...f.allowed];
+    return s ? new Set<string>(s) : null;
+  };
+  const close = (end: number) => {
+    const f = stack[stack.length - 1];
+    if (f?.os) {
+      const s = current();
+      if (s && end >= f.start) out.push([f.start, end, [...s]]);
+    }
+  };
+  lines.forEach((l, i) => {
+    const t = l.trim();
+    const m = /^#(if|elseif)\s+(.*)$/.exec(t);
+    if (m && m[1] === "if") {
+      const a = parseCond(m[2]);
+      stack.push({ start: i + 2, allowed: a, taken: new Set(a ?? []), os: !!a });
+    } else if (m && m[1] === "elseif" && stack.length) {
+      close(i);
+      const f = stack[stack.length - 1];
+      const a = parseCond(m[2]);
+      f.allowed = a ? new Set([...a].filter((p) => !f.taken.has(p))) : null;
+      for (const p of a ?? []) f.taken.add(p);
+      f.os = f.os || !!a;
+      f.start = i + 2;
+    } else if (t.startsWith("#else") && stack.length) {
+      close(i);
+      const f = stack[stack.length - 1];
+      f.allowed = f.os ? new Set(APPLE.filter((p) => !f.taken.has(p))) : null;
+      f.start = i + 2;
+    } else if (t.startsWith("#endif") && stack.length) {
+      close(i);
+      stack.pop();
+    }
+  });
+  return out;
+}
 
 export function parseFile(path: string, source: string): FileFacts | null {
   const lang = langFor(path);
@@ -715,6 +774,7 @@ export function parseFile(path: string, source: string): FileFacts | null {
   const pageRefs = [...new Set([...source.matchAll(/["'`]((?:[\w.-]+\/)*[\w-]+\.html?)["'`]/g)].map((m) => m[1]).filter((r) => !r.startsWith("/")))];
   let skippedScripts: string[] = [];
   if (/\.html?$/i.test(path)) ({ js: source, skipped: skippedScripts } = htmlScripts(source));
+  const guards = lang === "swift" ? osGuards(source) : [];
   const parser = parsers.get(lang);
   if (!parser) throw new Error("initParsers() has not run");
   const tree = parser.parse(source);
@@ -736,7 +796,7 @@ export function parseFile(path: string, source: string): FileFacts | null {
   if (aliases.size) {
     const real = (c: string) => aliases.get(c) ?? c;
     for (const fn of functions) fn.calls = fn.calls.map(real);
-    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts) };
+    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts, guards) };
   }
-  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts) };
+  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts, guards) };
 }

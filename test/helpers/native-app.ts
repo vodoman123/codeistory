@@ -75,6 +75,19 @@ struct NoteRow: View {
 
 struct EmptyBadge: View { var body: some View { Text("empty") } }
 
+enum Phase { case waiting, countdown, finished }
+
+struct TimerCard: View {
+    let phase: Phase
+    var body: some View {
+        switch phase {
+        case .waiting: Text("Ready")
+        case .countdown: Text("3… 2… 1…")
+        case .finished: Text("Done")
+        }
+    }
+}
+
 struct ShopView: View {
     var body: some View {
         VStack {
@@ -140,6 +153,11 @@ fun HomeScreen() {
         Button(onClick = { Repo.create() }) { Text("New note") }
         Badge(count = 2)
         PillButton("Share", Modifier.width(80.dp)) { Repo.share() }
+        when (Repo.status) {
+            Status.SYNCING -> Text("Saving your notes…")
+            Status.OFFLINE -> Text("No connection")
+            else -> {}
+        }
         Box(Modifier.clickable(onClickLabel = "Open settings") { Repo.settings() })
     }
 }

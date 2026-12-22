@@ -135,6 +135,19 @@ export function buildSearch(repo: string, db: DB): number {
         const short = f.name.split(".").at(-1)!;
         ins.run("fn", f.id, f.path, f.start, `${f.name} ${words(short)} ${words(f.name)}`, (meaning.get(f.id) ?? []).join(" · "), doc, stringsOf(body), codeWords(body), words(f.path));
         rows++;
+        // the branches it takes on a value (kind === "join", case .join:, ROOM ->): steps a question can land on,
+        // in a big render() or reducer with no function named for each case
+        for (const b of branchesOf(lines, f.start, f.end, f.path)) {
+          // name: the words to match; meaning: the step as people read it ("kind is join")
+          // (its function's name counts a little, with the path: "the timer's countdown" is the countdown in TimerCard)
+          ins.run("branch", `${f.id}@${b.line}`, f.path, b.line, `${words(b.value)} ${b.subject ? words(b.subject) : ""}`.trim(), b.label, "", "", "", `${words(f.path)} ${words(short)} ${words(f.name)}`);
+          rows++;
+        }
+        // the controls a view shows, by their words: Toggle("Sync") is where sync is turned on or off
+        for (const c of controlsOf(lines, f.start, f.end)) {
+          ins.run("branch", `${f.id}@${c.line}`, f.path, c.line, `${words(c.label)} ${c.does}`, `user ${c.verb} “${c.label}”`, "", "", "", `${words(f.path)} ${words(short)} ${words(f.name)}`);
+          rows++;
+        }
       }
     }
     db.exec("COMMIT");
@@ -145,8 +158,65 @@ export function buildSearch(repo: string, db: DB): number {
   return rows;
 }
 
+// A line that branches: if / else if / switch case / when entry / ternary / match
+const BRANCHY = /\b(if|case|when|elif|switch|guard)\b|->|\?\s*[^?]|=>/;
+const VALUE_PATTERNS: RegExp[] = [
+  /([\w.$]+)\s*(?:===?)\s*(['"`])([\w][\w -]{1,38})\2/g, // s.kind === "join" (not !==: that's every other case)
+  /(['"`])([\w][\w -]{1,38})\1\s*(?:===?)\s*([\w.$]+)/g, // "join" === s.kind
+  /\bcase\s+(['"`])([\w][\w -]{1,38})\1/g, // case "join":
+  /\bcase\s+(?:let\s+)?\.(\w+)/g, // Swift: case .join
+  /([\w.]+)\s*==\s*\.(\w+)\b/g, // Swift: step == .join
+  /^\s*((?:[\w]+\.)*[A-Z][A-Z0-9_]{1,40})(?:\s*,\s*(?:[\w]+\.)*[A-Z][A-Z0-9_]+)*\s*->/g, // Kotlin: ROOM -> / Step.ROOM ->
+  /([\w.]+)\s*==\s*((?:[\w]+\.)*[A-Z][A-Z0-9_]{1,40})\b/g, // Kotlin: step == Step.ROOM
+];
+
+const CONTROLS: [RegExp, string, string][] = [
+  [/\b(Toggle|Switch)\s*\(\s*"([^"]{2,40})"/g, "toggles", "toggle switch turn on off enable disable"],
+  [/\bPicker\s*\(\s*"([^"]{2,40})"/g, "picks", "pick choose select"],
+  [/\b(?:Slider|Stepper)\s*\(\s*"([^"]{2,40})"/g, "adjusts", "adjust change set"],
+  [/\b(?:TextField|SecureField|OutlinedTextField)\s*\(\s*"([^"]{2,40})"/g, "types into", "type enter write input"],
+];
+
+/** Controls with a label in a view's lines (a toggle, a picker, a slider, a text field): steps a question can land on. */
+export function controlsOf(lines: string[], start: number, end: number): { line: number; label: string; verb: string; does: string }[] {
+  const out: { line: number; label: string; verb: string; does: string }[] = [];
+  for (let i = start - 1; i < Math.min(end, lines.length); i++) {
+    for (const [re, verb, does] of CONTROLS) for (const m of lines[i].matchAll(re)) out.push({ line: i + 1, label: m[m.length - 1], verb, does });
+  }
+  return out.slice(0, 20);
+}
+
+/** The branches in a function's lines that compare a value to a literal or an enum case, once per value. */
+export function branchesOf(lines: string[], start: number, end: number, path: string): { line: number; value: string; subject: string | null; label: string }[] {
+  const out: { line: number; value: string; subject: string | null; label: string }[] = [];
+  const seen = new Set<string>();
+  for (let i = start - 1; i < Math.min(end, lines.length); i++) {
+    const l = lines[i];
+    if (!BRANCHY.test(l)) continue;
+    for (const [k, re] of VALUE_PATTERNS.entries()) {
+      for (const m of l.matchAll(re)) {
+        let subject: string | null = null;
+        let value: string;
+        if (k === 0) [subject, value] = [m[1], m[3]];
+        else if (k === 1) [value, subject] = [m[2], m[3]];
+        else if (k === 2) value = m[2];
+        else if (k === 3) value = m[1];
+        else if (k === 5) value = m[1].split(".").pop()!;
+        else [subject, value] = [m[1], m[2].split(".").pop()!];
+        if (/^(true|false|null|nil|none|undefined|object|string|number|function|boolean|GET|POST|OK)$/i.test(value)) continue;
+        const v = value.toLowerCase();
+        if (seen.has(v)) continue;
+        seen.add(v);
+        const subj = subject?.split(".").pop() ?? null;
+        out.push({ line: i + 1, value, subject: subj, label: `${subj ? `${subj} is ` : "when "}${/^[A-Z0-9_]+$/.test(value) ? value.toLowerCase() : value}` });
+      }
+    }
+  }
+  return out.slice(0, 40);
+}
+
 export interface Hit {
-  kind: "fn" | "entry" | "box";
+  kind: "fn" | "entry" | "box" | "branch";
   ref: string;
   path: string;
   line: number;

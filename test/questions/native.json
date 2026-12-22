@@ -9,6 +9,8 @@
   { "q": "how does the note list work", "flow": ["screen Note list (iOS)", "screen Note list (Android)"] },
   { "q": "how does the editor work", "flow": ["screen Editor"] },
   { "q": "what does the TV home screen show", "flow": ["screen TV home"] },
-  { "q": "how does sync get turned on", "flow": ["screen Settings sheet"] },
+  { "q": "how does sync get turned on", "flow": ["screen Settings sheet"], "step": "user toggles “Sync”" },
+  { "q": "what does the timer show during the countdown", "step": "when countdown" },
+  { "q": "what does the app show while syncing", "step": "when syncing" },
   { "q": "how does asking for a refund work", "flow": ["screen Settings sheet"], "why": "the Shop's hint mentions refunds; the Settings sheet's button asks for one" }
 ]

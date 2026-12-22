@@ -11,7 +11,7 @@
  * read "no tests" while its UI tests press every button.
  */
 
-import type { Entry } from "./entries.ts";
+import { guardAt, type Entry } from "./entries.ts";
 import type { FileFacts } from "./parse.ts";
 import type { Shot } from "./shots.ts";
 import { wordsOf } from "./testshots.ts";
@@ -40,7 +40,17 @@ export function linkUiTests(facts: Map<string, FileFacts>, entries: Entry[], sho
     .map((e) => ({ e, words: wordsOf(e.label.replace(/^screen /, "").replace(/ \([^)]*\)$/, "")), platform: platformOf(e.path) }));
   const uiFiles = [...facts].filter(([p, ff]) => ff.isTest && (UI_PATH.test(p) || ff.functions.some((f) => f.calls.some((c) => DRIVES_UI.has(c))) || ff.fileCalls.some((c) => DRIVES_UI.has(c))));
   const out = new Map<string, UiTestLink>();
-  const add = (l: UiTestLink) => out.set(`${l.entry.targetId ?? l.entry.path}\t${l.test}\t${l.name}`, l);
+  // a test built only for tvOS can't run an iPhone-only screen: platforms must overlap (unguarded code builds for all)
+  const overlaps = (l: UiTestLink) => {
+    const t = facts.get(l.test);
+    const fn = t?.functions.find((f) => f.name === l.name);
+    const tp = fn ? guardAt(t, fn.start) : null;
+    const sp = l.entry.platforms ?? null;
+    return tp === null || sp === null || tp.some((p) => sp.includes(p));
+  };
+  const add = (l: UiTestLink) => {
+    if (overlaps(l)) out.set(`${l.entry.targetId ?? l.entry.path}\t${l.test}\t${l.name}`, l);
+  };
 
   // 1. by screenshot: "ShopTests/testBuy()" took a picture matched to Shop
   const byTestName = new Map<string, { path: string; name: string }>();

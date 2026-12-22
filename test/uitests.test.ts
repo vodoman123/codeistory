@@ -107,3 +107,57 @@ test("Xcode and Gradle runners get -only-testing and --tests, and a result bundl
   assert.equal(readFileSync(join(r, "args.txt"), "utf8").trim(), "-only-testing:NotesUITests/ShopUITests/testBuyUnlocksTheGame");
   db.close();
 });
+
+test("platforms from #if os(): a tvOS-only test never links to an iPhone-only screen, or the reverse", async () => {
+  const r = await makeRepo();
+  write(r, "TV/TVApp.swift", `import SwiftUI
+@main
+struct TwoApp: App {
+    var body: some Scene { WindowGroup { root } }
+    private var root: some View {
+        #if os(tvOS)
+        BigScreenView()
+        #else
+        PocketView()
+        #endif
+    }
+}
+
+struct BigScreenView: View {
+    @State var show = false
+    var body: some View { Text("tv").sheet(isPresented: $show) { RoomSheet() } }
+}
+
+#if os(iOS)
+struct PocketView: View {
+    @State var show = false
+    var body: some View { Text("phone").sheet(isPresented: $show) { LobbySheet() } }
+}
+#endif
+
+struct RoomSheet: View { var body: some View { Text("room") } }
+struct LobbySheet: View { var body: some View { Text("lobby") } }
+`);
+  write(r, "TwoUITests/TVTests.swift", `import XCTest
+#if os(tvOS)
+final class TVTests: XCTestCase {
+    func testRoomSheet() { XCUIApplication().launch() }
+    func testLobbySheet() { XCUIApplication().launch() }
+}
+#endif
+`);
+  write(r, "TwoUITests/PhoneTests.swift", `import XCTest
+#if os(iOS)
+final class PhoneTests: XCTestCase {
+    func testLobbySheet() { XCUIApplication().launch() }
+    func testRoomSheet() { XCUIApplication().launch() }
+}
+#endif
+`);
+  execFileSync("git", ["-C", r, "add", "-A"]);
+  execFileSync("git", ["-C", r, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "two platforms"]);
+  await build(r);
+  // RoomSheet is shown only from the tvOS screen; LobbySheet only from the iPhone one
+  assert.deepEqual(fn(r, "TV/TVApp.swift::RoomSheet.body").tests, ["TwoUITests/TVTests.swift"]);
+  assert.deepEqual(fn(r, "TV/TVApp.swift::LobbySheet.body").tests, ["TwoUITests/PhoneTests.swift"]);
+});

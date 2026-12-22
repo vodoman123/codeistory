@@ -517,6 +517,11 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
         var sub = subFlowOf(f.root, q.fn);
         if (sub) { state.fview = "chart"; state.stack = [{ name: sub.name + "()", flow: sub }]; state.stackFor = state.app + ":" + state.flow; drawFlow(); }
       }
+      // a step inside it (a branch, a control): marked, and brought into view
+      if (q.line && state.tab === "flows") {
+        state.hlLine = Number(q.line); state.fview = "chart"; drawFlow();
+        setTimeout(function () { var x = document.querySelector("svg.chart .n.hl"); if (x) x.scrollIntoView({ block: "center" }); }, 40);
+      }
       linkHash(location.hash.replace(/^#/, ""));
       return state.tab === "flows";
     }
@@ -1355,7 +1360,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     els.forEach(function (e) {
       if (e.t === "tag") { svg.appendChild(sv("text", { x: e.x, y: e.y, "class": "yn " + e.cls }, e.text)); return; }
       if (e.t !== "box" && e.t !== "dia" && e.t !== "end" && e.t !== "start") return;
-      var g = sv("g", { "class": "n " + e.t + (e.bad ? " bad" : "") + (e.done ? " done" : "") + (e.bound ? " b-" + e.bound : "") + (e.open ? " opens" : "") + (e.ai ? " ai" : "") + (e.step && e.step.npath && state.hl && state.hl === e.step.npath ? " hl" : "") });
+      var g = sv("g", { "class": "n " + e.t + (e.bad ? " bad" : "") + (e.done ? " done" : "") + (e.bound ? " b-" + e.bound : "") + (e.open ? " opens" : "") + (e.ai ? " ai" : "") + ((e.step && e.step.npath && state.hl && state.hl === e.step.npath) || (e.step && state.hlLine && (e.step.line === state.hlLine || (e.step.lines && e.step.lines.indexOf(state.hlLine) >= 0))) ? " hl" : "") });
       var cx = e.x + e.w / 2;
       if (e.t === "dia") g.appendChild(sv("polygon", { points: [[cx, e.y], [e.x + e.w, e.y + e.h / 2], [cx, e.y + e.h], [e.x, e.y + e.h / 2]].map(function (q) { return q.join(","); }).join(" ") }));
       else g.appendChild(sv("rect", { x: e.x, y: e.y, width: e.w, height: e.h, rx: e.t === "end" || e.t === "start" ? Math.min(e.h / 2, 18) : 7 }));

@@ -110,7 +110,9 @@ function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion 
   // what the running app showed or answered, beside the criteria that are about it
   if (c.verify === "screen" || c.verify === "api") {
     for (const s of shots) {
-      if (s.kind === "screen" && s.image) proof.push({ kind: "screen", image: s.image, url: s.url, title: s.title, ok: s.ok });
+      // a UI test's screenshot: its name and the test that took it, not where the bundle was
+      if (s.kind === "screen" && s.source === "tests" && s.gallery?.length) proof.push({ kind: "screen", image: s.gallery[0].image, url: s.gallery[0].name, title: s.gallery[0].test ? `Taken by ${s.gallery[0].test}` : undefined, ok: s.ok });
+      else if (s.kind === "screen" && s.image) proof.push({ kind: "screen", image: s.image, url: s.url, title: s.title, ok: s.ok });
       if (s.kind === "api") proof.push({ kind: "response", url: s.url, status: s.status, body: s.body, ok: s.ok });
     }
   }

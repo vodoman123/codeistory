@@ -162,20 +162,26 @@ export function resolveLink(repo: string, db: DB, target: string): Omit<DeepLink
   } else {
     // words: the places that answer them, each opened where it's shown; one destination per flow
     if (!db.prepare("SELECT 1 FROM search LIMIT 1").get()) buildSearch(repo, db);
-    const places = rankPlaces(db, t, 12);
+    const places = rankPlaces(db, t, 40);
     if (!places.length) throw new UserError(`nothing in the index matches '${t}'`);
-    const seen = new Map<string, { link: Omit<DeepLink, "url"> & { hash: string }; score: number }>();
+    const seen = new Map<string, { link: Omit<DeepLink, "url"> & { hash: string }; score: number; full: boolean; step: boolean }>();
     for (const p of places) {
-      const link = p.kind === "fn" ? functionLink(db, p.ref, entries, keyOf, shotBy, flowLink) : flowLink(p.ref);
+      const link = p.kind === "fn" ? functionLink(db, p.ref, entries, keyOf, shotBy, flowLink) : p.kind === "branch" ? branchLink(db, p, entries, keyOf, shotBy, flowLink) : flowLink(p.ref);
       const dest = link.hash.replace(/&fn=.*$/, "").replace(/#.*$/, "");
-      if (!seen.has(dest)) seen.set(dest, { link: { ...link, matched: p.matched }, score: p.score });
-      if (seen.size === 4) break;
+      const key = p.kind === "branch" ? link.hash : dest; // two branches of one flow are two different steps
+      if (!seen.has(key)) seen.set(key, { link: { ...link, matched: p.matched }, score: p.score, full: p.full, step: p.kind === "branch" || p.kind === "box" });
     }
     const ranked = [...seen.values()];
     const [top, next] = ranked;
-    // sure only when the best is clearly ahead; otherwise the choices are part of the answer
-    const sure = !next || top.score >= next.score * 1.3;
-    return sure ? { ...top.link, sure: true } : { ...top.link, sure: false, candidates: ranked.slice(0, 3).map((r) => ({ hash: r.link.hash, opens: r.link.opens, shows: r.link.shows })) };
+    // sure only when the best answers every word where it counts (its name, doc or summary) and is clearly ahead;
+    // otherwise the choices are part of the answer
+    const sure = top.full && (!next || top.score >= next.score * 1.3);
+    if (sure) return { ...top.link, sure: true };
+    // the choices: the best two, and the best step inside a function when the functions crowd it out
+    const choices = ranked.slice(0, 3);
+    const step = ranked.find((r) => r.step && r.link.opens.startsWith("flow ")) ?? ranked.find((r) => r.step); // one a screen or route reaches, first
+    if (step && !choices.includes(step)) choices[2] = step;
+    return { ...top.link, sure: false, candidates: choices.map((r) => ({ hash: r.link.hash, opens: r.link.opens, shows: r.link.shows })) };
   }
   return { ...functionLink(db, fid!, entries, keyOf, shotBy, flowLink), ...(alsoMatches ? { alsoMatches } : {}) };
 }
@@ -194,6 +200,15 @@ function exactFunctions(db: DB, t: string): string[] {
     if (rows.length) return rows.sort((a, b) => Number(isTestPath(a.path)) - Number(isTestPath(b.path))).map((r) => r.id);
   }
   return [];
+}
+
+/** A branch inside a function (kind is "join" in render()): its function's flow, with the branch's line marked. */
+function branchLink(db: DB, p: { ref: string; name: string; line: number }, entries: Entry[], keyOf: (e: Entry) => string, shotBy: Map<string, Shot>, flowLink: (ref: string) => Omit<DeepLink, "url"> & { hash: string }): Omit<DeepLink, "url"> & { hash: string } {
+  const fid = p.ref.replace(/@\d+$/, "");
+  const step = (db.prepare("SELECT meaning FROM search WHERE kind = 'branch' AND ref = ?").get(p.ref) as { meaning: string } | undefined)?.meaning ?? p.name;
+  const l = functionLink(db, fid, entries, keyOf, shotBy, flowLink);
+  const fnName = fid.split("::").at(-1)!;
+  return { ...l, kind: "step", hash: `${l.hash.includes("fn=") ? l.hash : `${l.hash}&fn=${encodeURIComponent(fid)}`}&line=${p.line}`, opens: `${l.opens.replace(/, which (reaches|defines) .*$/, "")}, step "${step}" in ${fnName}()` };
 }
 
 function functionLink(

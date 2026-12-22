@@ -9,5 +9,6 @@
   { "q": "how does adding to the cart work", "flow": ["POST /cart/items"] },
   { "q": "how is an account deleted", "flow": ["DELETE /account"] },
   { "q": "how is the welcome email sent", "flow": ["POST /signup"] },
-  { "q": "how are passwords hashed", "flow": ["POST /signup"] }
+  { "q": "how are passwords hashed", "flow": ["POST /signup"] },
+  { "q": "how does a guest join on the guest page", "flow": ["screen Guest (web page)"], "step": "kind is join" }
 ]

@@ -15,15 +15,17 @@ const { makeWebRepo } = await import("./helpers/web-app.ts");
 
 before(() => initParsers());
 
-const questions = (name: string) => JSON.parse(readFileSync(join(import.meta.dirname, "questions", `${name}.json`), "utf8")) as { q: string; flow: string[] }[];
+const questions = (name: string) => JSON.parse(readFileSync(join(import.meta.dirname, "questions", `${name}.json`), "utf8")) as { q: string; flow?: string[]; step?: string }[];
 
-function score(repo: string, set: { q: string; flow: string[] }[]) {
+function score(repo: string, set: { q: string; flow?: string[]; step?: string }[]) {
   const db = connect(repo);
   const misses: string[] = [];
-  for (const { q, flow } of set) {
+  for (const { q, flow, step } of set) {
     const l = resolveLink(repo, db, q);
     const opened = /^flow "([^"]+)"/.exec(l.opens)?.[1] ?? l.opens;
-    if (!flow.includes(opened)) misses.push(`${q} → ${l.opens} (wanted ${flow.join(" or ")})`);
+    // the right flow, and when the answer is a step inside a function, that step
+    const right = (!flow || flow.includes(opened)) && (!step || l.opens.includes(`step "${step}"`));
+    if (!right) misses.push(`${q} → ${l.opens} (wanted ${[flow?.join(" or "), step && `step "${step}"`].filter(Boolean).join(", ")})`);
   }
   db.close();
   return { right: set.length - misses.length, misses };
@@ -52,5 +54,31 @@ test("an entry beats a helper with a similar name; unclear questions offer choic
   assert.match(resolveLink(r, db, "checkout").opens, /^flow "POST \/checkout"/);
   const vague = resolveLink(r, db, "how do orders work");
   if (!vague.sure) assert.ok(vague.candidates!.length >= 2 && vague.candidates!.length <= 3);
+  db.close();
+});
+
+test("branches on a value and labelled controls are steps; a link to one carries its line", async () => {
+  const { branchesOf, controlsOf } = await import("../src/search.ts");
+  const lines = [
+    "function render(s) {",
+    "  if (s.outcome && s.kind !== 'join') stamp();",
+    "  if (s.kind === 'join') showJoin();",
+    "  switch (step) { case \"vote\": vote(); }",
+    "  return x ? 1 : 2;",
+    "}",
+    "switch phase {",
+    "case .countdown: Text(\"3\")",
+    "}",
+    "when (status) {",
+    "    Status.SYNCING -> Text(\"Saving\")",
+    "}",
+  ];
+  assert.deepEqual(branchesOf(lines, 1, lines.length, "a.js").map((b) => [b.line, b.label]), [[3, "kind is join"], [4, "when vote"], [8, "when countdown"], [11, "when syncing"]], "the === line, not the !== one");
+  assert.deepEqual(controlsOf(['Toggle("Sync", isOn: $on)', 'TextField("Name", text: $n)'], 1, 2).map((c) => [c.label, c.verb]), [["Sync", "toggles"], ["Name", "types into"]]);
+  const r = await makeWebRepo();
+  const db = connect(r);
+  const l = resolveLink(r, db, "how does a guest join on the guest page");
+  assert.match(l.hash, /&line=\d+$/);
+  assert.equal(l.kind, "step");
   db.close();
 });
