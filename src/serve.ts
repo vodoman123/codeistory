@@ -142,7 +142,7 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         const Q = await import("./questions.ts");
         const db = connect(repo);
         try {
-          return send(res, 200, "application/json", JSON.stringify({ questions: Q.questions(repo, db, { app }), todos: Q.todos(repo, db), answered: Object.keys(Q.loadDecisions(repo)).length }));
+          return send(res, 200, "application/json", JSON.stringify({ questions: Q.questions(repo, db, { app }), todos: Q.todos(repo, db), answered: Object.keys(Q.loadDecisions(repo)).length, unchecked: Q.uncheckedCode(db) }));
         } finally {
           db.close();
         }

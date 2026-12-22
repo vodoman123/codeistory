@@ -597,7 +597,7 @@ export async function main(argv: string[]): Promise<number> {
       }
       const qs = Q.questions(repo, db, { app: values.app, all: values.all });
       if (values.json) printJson(qs);
-      else print(Q.renderQuestions(qs, limit ?? 20));
+      else print(Q.renderQuestions(qs, limit ?? 20, Q.uncheckedCode(db)));
       return 0;
     }
     case "watch": {

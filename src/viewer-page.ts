@@ -1399,7 +1399,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   var KIND_WORDS = { guard: "Missing check", race: "Two at once", silent: "Silent failure", leak: "Left set", untested: "Nothing proves it", unspecified: "Nothing describes it" };
   function loadQuestions(then) {
     fetch("/api/questions").then(function (r) { return r.json(); }).then(function (j) {
-      QS.list = j.questions || []; QS.todos = j.todos || []; QS.answered = j.answered || 0;
+      QS.list = j.questions || []; QS.todos = j.todos || []; QS.answered = j.answered || 0; QS.unchecked = j.unchecked || null;
       if (QS.cur >= QS.list.length) QS.cur = 0;
       $("qcount").textContent = QS.list.length ? String(QS.list.length) : "";
       if (then) then();
@@ -1421,7 +1421,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     var q = QS.list[QS.cur];
     if (!q) {
       var done = el("div", "card qcard");
-      add(done, el("h2", null, total ? "Every question has an answer." : "No questions: the checks found nothing only you can decide."), el("div", "why", "New ones appear when the code changes. Your answers are in reqs/decisions.json and the requirements they changed."));
+      add(done, el("h2", null, total ? "Every question has an answer." : "No questions: the checks found nothing only you can decide."), el("div", "why", (QS.unchecked ? QS.unchecked + " " : "") + "New ones appear when the code changes. Your answers are in reqs/decisions.json and the requirements they changed."));
       w.appendChild(done);
     } else {
       var card = el("div", "card qcard");

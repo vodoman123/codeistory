@@ -131,7 +131,33 @@ function apply(ctx: Ctx, st: State, lineNo: number, opts: { awaitExits: boolean 
     }
   }
   // an awaited call can fail: control jumps to the nearest catch, or out of the function
-  if (opts.awaitExits && !ctx.inCatch && st.open.size && /\bawait\b/.test(text)) throwFrom(ctx, st, lineNo, "await-fails");
+  if (opts.awaitExits && !ctx.inCatch && st.open.size && /\bawait\b/.test(text) && awaitCanThrow(ctx.lines, lineNo)) throwFrom(ctx, st, lineNo, "await-fails");
+}
+
+// calls that resolve instead of rejecting: TanStack Query's refetch and cache calls (unless throwOnError)
+const RESOLVES = /^(refetch\w*|invalidateQueries|refetchQueries|resetQueries|cancelQueries|prefetchQuery|setQueryData)$/;
+
+/**
+ * Whether the awaited statement on this line can throw. Not when it reports failure in its result
+ * (`const { data, error } = await supabase…`: the call returns the error), not Promise.allSettled, and not when
+ * everything it awaits resolves regardless (refetch()).
+ */
+export function awaitCanThrow(lines: string[], lineNo: number): boolean {
+  // the statement: this line, and the next ones until its brackets close
+  let stmt = "";
+  let depth = 0;
+  for (let i = lineNo - 1; i < Math.min(lines.length, lineNo + 15); i++) {
+    stmt += lines[i] + "\n";
+    for (const ch of lines[i]) depth += "([{".includes(ch) ? 1 : ")]}".includes(ch) ? -1 : 0;
+    if (depth <= 0 && i >= lineNo - 1) break;
+  }
+  if (/\{[^}]*\berror\b[^}]*\}\s*=\s*await\b/.test(stmt)) return false;
+  if (/\bawait\s+Promise\.allSettled\b/.test(stmt)) return false;
+  // supabase-js resolves with { data, error } instead of throwing, network failures included
+  if (/\bawait\s+supabase\s*\./.test(stmt)) return false;
+  const awaited = stmt.slice(stmt.search(/\bawait\b/) + 5);
+  const calls = [...awaited.matchAll(/([\w$.]+)\s*\(/g)].map((m) => m[1].split(".").pop()!).filter((c) => !/^(Promise|all|race|any)$/.test(c));
+  return !(calls.length > 0 && calls.every((c) => RESOLVES.test(c)));
 }
 
 function throwFrom(ctx: Ctx, st: State, line: number, kind: Leak["exit"]) {

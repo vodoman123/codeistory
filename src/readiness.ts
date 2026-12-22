@@ -65,12 +65,15 @@ const signalsIn = (calls: string[]) => calls.map(signalOf).filter((s): s is Sign
 // ---- global error handlers
 
 export interface GlobalHandler {
-  kind: "trpc" | "express" | "hono" | "fastapi" | "flask" | "sentry" | "cli";
+  kind: "trpc" | "express" | "hono" | "fastapi" | "flask" | "sentry" | "cli" | "query" | "boundary";
   path: string;
   line: number;
   signals: Signal[]; // what it emits (an empty list: it handles errors but says nothing)
   /** It logs at error level for some failures and lower for others (Documenso: error for 500s, info otherwise). */
   conditional?: boolean;
+  /** kind "query": functions a data library runs (TanStack Query queryFn/mutationFn, SWR fetchers), whose throws it
+   *  catches and shows as the query's error state. */
+  surfaces?: string[];
 }
 
 /** Repo-wide error handlers, and whether each emits an error-level signal. */
@@ -117,6 +120,20 @@ export function globalHandlers(repo: string, db: DB): GlobalHandler[] {
     const isCli = path.endsWith(".py")
       ? /\bsys\.argv\b|^\s*(import|from) argparse\b|^@click\.(command|group)|\btyper\.Typer\(/m.test(src)
       : /\bprocess\.argv\b/.test(src);
+    // React error boundaries: an Expo Router route exporting ErrorBoundary, a Next.js error.tsx, componentDidCatch
+    if (/(^|\/)error\.(tsx|jsx|js)$/.test(path) || /export\s+(?:function|const|\{[^}]*)\s*ErrorBoundary\b|componentDidCatch\s*\(/.test(src)) {
+      out.push({ kind: "boundary", path, line: Math.max(1, src.slice(0, Math.max(0, src.search(/ErrorBoundary|componentDidCatch/))).split("\n").length), signals: [] });
+    }
+    // TanStack Query / SWR: the functions they run surface their own throws as the query's error
+    if (/\.(tsx?|jsx?|mjs)$/.test(path) && /queryFn|mutationFn|useSWR|useSWRMutation/.test(src)) {
+      const names = new Set<string>();
+      for (const re of [
+        /\b(?:queryFn|mutationFn)\s*:\s*([\w$.]+)\s*[,}\n]/g, // queryFn: fetchEvents
+        /\b(?:queryFn|mutationFn)\s*:\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>\s*\{?\s*(?:return\s+)?(?:await\s+)?([\w$.]+)\s*\(/g, // queryFn: () => fetchEvents(x)
+        /\buseSWR(?:Mutation|Infinite)?\s*(?:<[^>]*>)?\(\s*[^,]+,\s*(?:(?:async\s*)?\([^)]*\)\s*=>\s*(?:await\s+)?)?([\w$.]+)/g, // useSWR(key, fetcher)
+      ]) for (const m of src.matchAll(re)) names.add(m[1].split(".").pop()!);
+      if (names.size) out.push({ kind: "query", path, line: src.slice(0, src.search(/queryFn|mutationFn|useSWR/)).split("\n").length, signals: [], surfaces: [...names] });
+    }
     if (!/onError|\.use\(|exception_handler|errorhandler|Sentry\.init|sentry_sdk\.init/.test(src) && !isCli) continue;
     // client-side React Query onError callbacks aren't server error handlers
     if (/\.tsx$/.test(path) && !/server/.test(path)) continue;
@@ -186,6 +203,20 @@ export function failuresOf(flow: E2E, handlers: GlobalHandler[], entryKind: stri
   const global = handlers.filter((h) =>
     entryKind === "procedure" ? h.kind === "trpc" || h.kind === "sentry" : entryKind === "cli" ? h.kind === "cli" || h.kind === "sentry" : h.kind !== "trpc" && h.kind !== "cli",
   );
+  // functions the flow calls somewhere: a local function it defines (a handler, a helper) that is also called is
+  // followed through its calls, inside their try blocks, not from where it's defined
+  const called = new Set<string>();
+  (function collect(x: Expanded, depth: number) {
+    if (depth > 12) return;
+    const steps = (ss: Step[]) => {
+      for (const st of ss) {
+        if (st.k !== "defines" && "calls" in st) for (const c of st.calls) called.add(c.split(".").pop()!);
+        for (const t of (st as any).targets ?? []) if (t.flow) collect(t.flow, depth + 1);
+        for (const b of st.k === "if" ? [st.then, st.else ?? []] : st.k === "switch" ? st.cases.map((c) => c.body) : st.k === "loop" || st.k === "returnsFn" ? [st.body] : st.k === "try" ? [st.body, st.catch?.body ?? [], st.finally ?? []] : []) steps(b);
+      }
+    };
+    steps(x.steps);
+  })(flow.root, 0);
   const visit = (x: Expanded, frames: Frame[], chain: string[]) => {
     const key = `${x.path}:${x.start}`;
     if (seen.has(key + frames.length)) return;
@@ -212,6 +243,16 @@ export function failuresOf(flow: E2E, handlers: GlobalHandler[], entryKind: stri
               }
             }
             if (!f.observed && !f.swallowedAt) {
+              // run by a data library that shows the error (TanStack Query, SWR): on the path, the function it runs
+              const names = [...chain, name].map((n) => n.replace(/\(\)$/, "").split(".").pop()!);
+              const q = handlers.find((g) => g.kind === "query" && g.surfaces?.some((fn) => names.includes(fn)));
+              if (q) f.observed = `the data library it runs under shows it as an error state (${q.path}:${q.line})`;
+              // thrown while a screen renders (in the screen's own component, not a handler it defines): an error
+              // boundary shows it
+              const b = handlers.find((g) => g.kind === "boundary");
+              if (!f.observed && b && entryKind === "screen" && chain.length === 0 && frames.length === 0) f.observed = `an error boundary shows it (${b.path}:${b.line})`;
+            }
+            if (!f.observed && !f.swallowedAt) {
               const h = global.find((g) => g.signals.some(errorLevel));
               if (h) f.observed = `${h.kind === "sentry" ? "Sentry" : `global ${h.kind} error handler${h.conditional ? " (error level for some failures only)" : ""}`} at ${h.path}:${h.line}`;
             }
@@ -220,7 +261,11 @@ export function failuresOf(flow: E2E, handlers: GlobalHandler[], entryKind: stri
         }
         prior.push(...sigs);
         // calls made here run inside the current frames: a throw inside them is caught by these catches
-        for (const t of (s as any).targets ?? []) if (t.flow) visit(t.flow, frames, [...chain, name]);
+        for (const t of (s as any).targets ?? []) {
+          if (!t.flow) continue;
+          if (s.k === "defines" && called.has(String(t.call ?? "").split(".").pop() ?? "")) continue;
+          visit(t.flow, frames, [...chain, name]);
+        }
         if (s.k === "if") (walk(s.then, frames, prior), walk(s.else ?? [], frames, prior));
         else if (s.k === "switch") for (const c of s.cases) walk(c.body, frames, prior);
         else if (s.k === "loop" || s.k === "returnsFn") walk(s.body, frames, prior);
