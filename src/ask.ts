@@ -13,7 +13,7 @@ import { words } from "./search.ts";
 import type { DB } from "./store.ts";
 
 const STOP = new Set(
-  "how does do did is are was were the a an to of in on for with and or what when where which who why can could should would will i my me we our you your it its this that these those there their they them be been being work works working happen happens happening get gets got app code function screen page flow part bit way thing things please show tell explain about from into by at as some any".split(" "),
+  "how does do did is are was were the a an to of in on for with and or what when where which who why can could should would will i my me we our you your it its this that these those there their they them be been being work works working happen happens happening get gets got app code function screen page flow part bit way thing things please show tell explain about from into by at as some any while during whilst".split(" "),
 );
 
 /** A word's stem, enough to fold the forms people use: joins, joining, joined → join; buys → buy; notes → note. */
@@ -34,6 +34,15 @@ export function questionTerms(q: string): string[] {
   return [...new Set((q.match(/[\p{L}\p{N}]+/gu) ?? []).flatMap((t) => words(t).split(/\s+/)).map((t) => t.toLowerCase()).filter((t) => t.length > 1 && !STOP.has(t)).map(stem))];
 }
 
+/** Analytics or telemetry event definitions, and fakes/mocks outside the test folders. */
+export function isRecordOrFake(path: string, name: string): boolean {
+  const file = path.split("/").pop() ?? "";
+  if (/^(analytics|telemetry|tracking|tracker|events?|metrics)\b/i.test(file.replace(/\.[^.]+$/, "").replace(/[A-Z]/g, (c, i) => (i ? " " + c : c)).toLowerCase())) return true;
+  if (/(^|\.)(\w*Analytics\w*|\w*Telemetry\w*|\w*AnalyticsEvent\w*|Tracking\w*)\./.test(name)) return true;
+  if (/(^|\/)(debug|fixtures?|mocks?|fakes?|stubs?|__mocks__)\//.test(path)) return true;
+  return /(^|\.)(Fake|Mock|Stub|Pretend|Dummy)[A-Z]\w*/.test(name);
+}
+
 export interface Place {
   kind: "entry" | "box" | "fn" | "branch";
   ref: string; // entry chart key, box ref (key#path), function id, or a branch (function id@line)
@@ -50,6 +59,17 @@ export interface Place {
 const W = { name: 5, meaning: 3, docs: 3, strings: 0.8, place: 1, code: 0.4 } as const;
 
 /** The places that answer a question, best first (scored; at most `limit`). */
+const CONSEQUENCE = /\b(?:goes|go|went|comes|come|falls?|sends?|returns?|gets?) back to\b|\b(?:returns? to|so that|until|then|after which|which then)\b/i;
+
+/** The words of a doc that tell what follows from it: after "goes back to", "so that"…, or past its first sentence. */
+function consequenceOf(doc: string | null | undefined): Set<string> {
+  const d = String(doc ?? "").trim();
+  const [first, ...rest] = d.split(/(?<=[.!?])\s+|\n\s*\n/);
+  const parts = (first ?? "").split(CONSEQUENCE);
+  const text = [...parts.slice(1), ...rest].join(" ");
+  return new Set(words(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(stem));
+}
+
 export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
   let terms = questionTerms(question);
   const rows = db.prepare("SELECT kind, ref, path, line, name, meaning, docs, strings, code, place FROM search").all() as Record<string, string>[];
@@ -65,6 +85,20 @@ export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
   if (!terms.length) return [];
   const stems = (t: string | null | undefined) => new Set(words(String(t ?? "")).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(stem));
   const fieldsOf = (r: Record<string, string>) => ({ name: stems(r.kind === "entry" ? r.name.replace(/^(screen|app|activity|application|api|cli|command|tool|job|cron|procedure|query|mutation) /, "") : r.name), meaning: stems(r.meaning), docs: stems(r.docs), strings: stems(r.strings), place: stems(r.place), code: stems(r.code) });
+  // what a doc is about: the words of its first sentence, minus those used as the first half of a compound
+  // ("guest Wi-Fi", "the join screen"): those name something else
+  const subjectOf = (doc: string | null | undefined) => {
+    // …and only up to where it turns to what follows ("everyone's phone goes back to joining", "so that…")
+    const first = (String(doc ?? "").trim().split(/(?<=[.!?])\s+|\n\s*\n/)[0] ?? "").split(CONSEQUENCE)[0];
+    const toks = first.match(/[\p{L}\p{N}][\p{L}\p{N}'-]*/gu) ?? [];
+    const out = new Set<string>();
+    toks.forEach((t, i) => {
+      const next = toks[i + 1] ?? "";
+      const compound = /^[A-Z]/.test(next) && /^[a-z]/.test(t) || /-/.test(next) || /^(screen|page|card|button|link|code|flow|sheet|view|form|dialog|banner|step)s?$/i.test(next);
+      if (!compound) for (const w of words(t).split(/\s+/)) out.add(stem(w));
+    });
+    return out;
+  };
   // a word most places mention ("game" in a games app) says less than one few do ("buy"): weigh by rarity
   const parsed = rows.map((r) => ({ r, fields: fieldsOf(r) }));
   const df = new Map(terms.map((t) => [t, parsed.filter((x) => Object.values(x.fields).some((f) => f.has(t))).length]));
@@ -74,18 +108,24 @@ export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
   const out: Place[] = [];
   for (const { r, fields } of parsed) {
     if ((r.kind === "fn" || r.kind === "branch") && isTestPath(r.path)) continue;
+    const subject = subjectOf(r.docs);
+    const after = consequenceOf(r.docs);
     let score = 0;
     let got = 0;
     let strong = 0;
     const matched: string[] = [];
     for (const t of terms) {
       let best = 0;
-      for (const [f, set] of Object.entries(fields) as [keyof typeof W, Set<string>][]) if (W[f] > best && set.has(t)) best = W[f];
+      let at: string | null = null;
+      for (const [f, set] of Object.entries(fields) as [keyof typeof W, Set<string>][]) if (W[f] > best && set.has(t)) [best, at] = [W[f], f];
+      // a doc word outside what the doc is about ("…its page goes back to the join screen") says less
+      if (at === "docs" && !subject.has(t)) best = W.strings * 2;
       if (best) {
         score += best * weight(t);
         // a word only in its code or strings answers the question less than one in its name, doc or summary
         got += weight(t) * Math.min(1, best / W.docs);
-        if (best >= W.docs) strong++;
+        // sure needs every word in its name, its summary, or what its doc is about
+        if (at === "name" || at === "meaning" || (at === "docs" && subject.has(t))) strong++;
         matched.push(t);
       }
     }
@@ -98,8 +138,16 @@ export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
     score *= r.kind === "entry" ? 1.6 : r.kind === "box" || r.kind === "branch" ? 1.3 : 1;
     // build and test tooling answers "how does the build work", not "how does the app work"
     // (and docs and examples: a design mock-up's code isn't the app's)
-    if (/(^|\/)(scripts?|tools|e2e|bin|fastlane|\.github|docs?|examples?)\//.test(r.path)) score *= 0.4;
-    out.push({ kind: r.kind as Place["kind"], ref: r.ref, path: r.path, line: Number(r.line), name: r.kind === "fn" ? r.name.split(" ")[0] : r.kind === "branch" ? r.meaning : r.name, score, matched, full: strong === terms.length });
+    // (near the repo root: com/example/app is a Kotlin package, not an examples folder)
+    if (/^(?:[^/]+\/)?(scripts?|tools|e2e|bin|fastlane|\.github|docs?|examples?)\//.test(r.path)) score *= 0.4;
+    // an analytics event's definition (AnalyticsEvent.playerJoined) or a test helper outside the tests names an
+    // action without doing it: below the code that does, and never sure on its own
+    const record = isRecordOrFake(r.path, r.kind === "fn" || r.kind === "branch" ? String(r.ref).split("::").pop() ?? "" : "");
+    if (record) score *= 0.15;
+    // a word of the question the doc names only as what follows ("their page goes back to the join screen"): the
+    // place does something else, with that as a result
+    if (matched.some((t) => after.has(t) && !fields.name.has(t) && !subject.has(t) && !fields.meaning.has(t))) score *= 0.15;
+    out.push({ kind: r.kind as Place["kind"], ref: r.ref, path: r.path, line: Number(r.line), name: r.kind === "fn" ? r.name.split(" ")[0] : r.kind === "branch" ? r.meaning : r.name, score, matched, full: strong === terms.length && !record });
   }
   return out.sort((a, b) => b.score - a.score || a.name.length - b.name.length).slice(0, limit);
 }

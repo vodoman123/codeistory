@@ -1,7 +1,7 @@
 [
   { "q": "how does the shop work", "flow": ["screen Shop"] },
   { "q": "how does buying work", "flow": ["screen Shop"] },
-  { "q": "how is a new note created", "flow": ["screen Home (iOS)", "screen Home (Android)"] },
+  { "q": "how is a new note created", "flow": ["screen Home (iOS)", "screen Home (Android)"], "why": "AnalyticsEvent.noteCreated names the action without doing it" },
   { "q": "how are notes loaded", "flow": ["screen Home (iOS)", "screen Home (Android)"] },
   { "q": "how does sharing a note work", "flow": ["screen Home (Android)"] },
   { "q": "how does the settings sheet work", "flow": ["screen Settings sheet"] },

@@ -10,5 +10,7 @@
   { "q": "how is an account deleted", "flow": ["DELETE /account"] },
   { "q": "how is the welcome email sent", "flow": ["POST /signup"] },
   { "q": "how are passwords hashed", "flow": ["POST /signup"] },
-  { "q": "how does a guest join on the guest page", "flow": ["screen Guest (web page)"], "step": "kind is join" }
+  { "q": "how does a guest join on the guest page", "flow": ["screen Guest (web page)"], "step": "kind is join" },
+  { "q": "how does a guest join", "flow": ["screen Guest (web page)"], "why": "wifiHelp's doc says 'guest Wi-Fi': another sense of guest" },
+  { "q": "how does a guest join the room", "flow": ["screen Guest (web page)"], "why": "kickGuest's doc names the join screen as a consequence" }
 ]

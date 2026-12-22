@@ -11,6 +11,7 @@ export const SERVER = `import express from "express";
 import { signup, login, resetPassword, deleteAccount } from "./accounts";
 import { listProducts, getProduct } from "./catalog";
 import { addToCart, checkout, getOrder, handleStripeEvent } from "./orders";
+import { wifiHelp, kickGuest } from "./guests";
 
 const app = express();
 app.post("/signup", signup);
@@ -25,6 +26,8 @@ app.get("/orders/:id", getOrder);
 app.post("/webhooks/stripe", handleStripeEvent);
 app.get("/health", (req, res) => res.send("ok"));
 app.get("/guest", (req, res) => res.sendFile("guest.html", { root: "public" }));
+app.get("/help/wifi", wifiHelp);
+app.post("/guests/:id/kick", kickGuest);
 app.listen(3000);
 `;
 
@@ -137,6 +140,13 @@ function send(body) { return fetch("/answer", { method: "POST", body: JSON.strin
 </script></body></html>
 `;
 
+export const GUESTS = `/** Explains how to connect to the guest Wi-Fi before opening the page. */
+export function wifiHelp(req, res) { res.send("Connect to the host's guest Wi-Fi"); }
+
+/** Removes a guest from the room. Their page goes back to the join screen. */
+export function kickGuest(req, res) { rooms.remove(req.params.id); res.status(204).end(); }
+`;
+
 export function write(repo: string, rel: string, text: string) {
   mkdirSync(dirname(join(repo, rel)), { recursive: true });
   writeFileSync(join(repo, rel), text);
@@ -151,6 +161,7 @@ export async function makeWebRepo(): Promise<string> {
   write(r, "src/catalog.ts", CATALOG);
   write(r, "src/orders.ts", ORDERS);
   write(r, "public/guest.html", GUEST_PAGE);
+  write(r, "src/guests.ts", GUESTS);
   execFileSync("git", ["-C", r, "add", "-A"]);
   execFileSync("git", ["-C", r, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "init"]);
   await build(r);

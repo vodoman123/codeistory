@@ -177,6 +177,16 @@ object Repo {
 @Composable fun PillButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) { Text(text) }
 `;
 
+export const ANALYTICS = `/// Events sent to the analytics service.
+struct AnalyticsEvent {
+    let name: String
+    /// A note was created.
+    static func noteCreated() -> AnalyticsEvent { AnalyticsEvent(name: "note_created") }
+    /// A note was shared.
+    static func noteShared() -> AnalyticsEvent { AnalyticsEvent(name: "note_shared") }
+}
+`;
+
 export const PLAYWRIGHT = `import { chromium } from "playwright";
 const browser = await chromium.launch();
 const page = await browser.newPage();
@@ -196,6 +206,7 @@ export async function makeRepo(): Promise<string> {
   write(r, "Notes/HomeView.swift", HOME_SWIFT);
   write(r, "android/app/src/main/java/com/example/app/MainActivity.kt", KOTLIN);
   write(r, "scripts/shots.mjs", PLAYWRIGHT);
+  write(r, "Notes/Analytics.swift", ANALYTICS);
   execFileSync("git", ["-C", r, "add", "-A"]);
   execFileSync("git", ["-C", r, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "init"]);
   await build(r);
