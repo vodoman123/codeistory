@@ -569,7 +569,11 @@ export async function main(argv: string[]): Promise<number> {
       const Q = await import("./questions.ts");
       const qs = Q.questions(repo, db);
       const cov = reqs.length ? R.coverage(repo, db) : null;
-      print(`Found ${apps.length} app${apps.length === 1 ? "" : "s"}, ${flows.length} flows, ${stats.functions} functions (${stats.testFiles} test files).`);
+      const { appLines, testRunners } = await import("./stack.ts");
+      const screensOf = (n: string) => (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE app = ? AND kind = 'screen'").get(n) as { n: number }).n;
+      const lines = appLines((apps as any[]).map((a) => ({ name: a.name, dir: a.dir ?? "", files: a.files ?? 0, functions: a.functions ?? 0 })), screensOf);
+      const runners = testRunners(repo, (apps as any[]).map((a) => a.dir ?? ""));
+      print(`Found ${lines.length} app${lines.length === 1 ? "" : "s"} (${lines.slice(0, 4).map((l) => l.label).join(", ")}${lines.length > 4 ? ", …" : ""}), ${flows.length} flows, ${stats.functions} functions (${stats.testFiles} test files${runners.length ? `, run with ${runners.map((r) => r.name).join(" and ")}` : ""}).`);
       print(reqs.length ? `Requirements: ${reqs.length}, covering ${cov!.flows.filter((f) => f.reqs.length).length} of ${flows.length} flows.` : "No requirements yet: /codeistory:reqs in Claude Code drafts them from the code.");
       if (shots) print(shots[0].toUpperCase() + shots.slice(1) + ".");
       print(qs.length ? `${qs.length} question${qs.length === 1 ? "" : "s"} only you can answer: ${[...new Set(qs.map((q) => q.kind))].join(", ")}.` : "No open questions.");

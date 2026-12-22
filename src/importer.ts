@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { claudeBin } from "./builder.ts";
 import { coverage, flowsOfRepo, loadReqs, setStatus } from "./reqs.ts";
 import { loadConfig, loadShots, CONFIG_FILE } from "./shots.ts";
+import { appLines, testRunners } from "./stack.ts";
 import type { DB } from "./store.ts";
 import * as views from "./views.ts";
 import { suites, TESTS_FILE, runTests, testsFor } from "./watch.ts";
@@ -54,17 +55,25 @@ export async function importView(repo: string, db: DB, opts: { app?: string; env
   const cov = reqs.length ? coverage(repo, db, { app: opts.app }) : null;
   const found: Found[] = [];
   const fns = (db.prepare("SELECT COUNT(*) AS n FROM functions").get() as { n: number }).n;
-  found.push({ key: "code", title: `${apps.length} app${apps.length === 1 ? "" : "s"}, ${flows.length} flows`, detail: `${apps.map((a: any) => a.name).slice(0, 4).join(", ")} · ${fns} functions`, ok: flows.length > 0, hint: flows.length ? null : "No routes, pages or handlers found: is this the repo's root?" });
+  // the main app first; a folder of small functions as one line ("12 Supabase functions")
+  const screens = (n: string) => (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE app = ? AND kind = 'screen'").get(n) as { n: number }).n;
+  const lines = appLines(apps.map((a: any) => ({ name: a.name, dir: a.dir ?? "", files: a.files ?? 0, functions: a.functions ?? 0 })), screens);
+  found.push({ key: "code", title: `${lines.length} app${lines.length === 1 ? "" : "s"}, ${flows.length} flows`, detail: `${lines.map((l) => l.label).slice(0, 4).join(", ")}${lines.length > 4 ? ", …" : ""} · ${fns} functions`, ok: flows.length > 0, hint: flows.length ? null : "No routes, pages or handlers found: is this the repo's root?" });
 
   const testFiles = (db.prepare("SELECT path FROM files WHERE is_test = 1").all() as { path: string }[]).map((r) => r.path);
   const ss = suites(repo, testFiles);
   const ran = cov?.totals.testsRun ?? null;
+  // which runner, read from the project (test script, dependencies, pytest config, Gradle, Xcode test targets)
+  const runners = testRunners(repo, apps.map((a: any) => a.dir ?? ""));
+  const missing = runners.filter((r) => r.installed === false);
   found.push({
     key: "tests",
     title: `${testFiles.length} test file${testFiles.length === 1 ? "" : "s"}`,
-    detail: ss.length ? `${[...new Set(ss.map((s) => s.kind))].join(", ")}${ran ? ` · last run ${ran.slice(0, 10)}` : " · not run yet"}` : testFiles.some((f) => f.endsWith(".py")) ? "pytest isn't installed here (no .venv)" : testFiles.length ? "vitest isn't installed here" : "none yet",
-    ok: ss.length > 0,
-    hint: ss.length ? null : testFiles.length ? `Install the dependencies, or say how to run them (in Docker, say) in ${TESTS_FILE}` : "Tests the agent writes will prove the criteria",
+    detail: runners.length
+      ? `${runners.map((r) => `${r.name}${r.root !== "." ? ` in ${r.root}` : ""}`).join(", ")}${missing.length ? ` · ${missing.map((r) => r.name).join(", ")} not installed here` : ran ? ` · last run ${ran.slice(0, 10)}` : " · not run yet"}`
+      : ss.length ? `${[...new Set(ss.map((s) => s.kind))].join(", ")}` : testFiles.length ? "runner unknown" : "none yet",
+    ok: ss.length > 0 || runners.some((r) => r.installed !== false),
+    hint: missing.length ? `Install the dependencies (${missing.map((r) => r.how).join("; ")}), or say how to run them in ${TESTS_FILE}` : runners.length || ss.length ? null : testFiles.length ? `Say how to run them in ${TESTS_FILE}` : "Tests the agent writes will prove the criteria",
   });
 
   const shots = loadShots(repo);

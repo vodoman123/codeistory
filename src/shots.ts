@@ -29,6 +29,7 @@ import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DB } from "./store.ts";
+import { devServer } from "./stack.ts";
 import { UserError } from "./store.ts";
 
 export const CONFIG_FILE = "codeistory.shots.json";
@@ -137,8 +138,10 @@ export function starterConfig(repo: string, db: DB): ShotsConfig {
     try {
       pkg = readFileSync(join(repo, dir, "package.json"), "utf8");
     } catch {}
-    const guess = /\bvite\b/.test(pkg) ? 5173 : a.screens === 0 && !pkg ? 8000 : port++;
-    out.apps![a.app] = `http://localhost:${guess}`;
+    // the framework's default or the port its scripts set (Expo 8081, Vite 5173, Next 3000, Django 8000…)
+    const known = devServer(repo, dir);
+    const guess = known ? known.url : `http://localhost:${/\bvite\b/.test(pkg) ? 5173 : a.screens === 0 && !pkg ? 8000 : port++}`;
+    out.apps![a.app] = guess;
   }
   out.skip = [];
   return out;
