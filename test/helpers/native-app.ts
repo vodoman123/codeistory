@@ -76,11 +76,21 @@ struct NoteRow: View {
 struct EmptyBadge: View { var body: some View { Text("empty") } }
 
 struct ShopView: View {
-    var body: some View { Button("Buy") { Store.shared.buy() } }
+    var body: some View {
+        VStack {
+            Text("Changed your mind? Ask for a refund in Settings.")
+            Button("Buy") { Store.shared.buy() }
+        }
+    }
 }
 
 struct SettingsSheet: View {
-    var body: some View { Toggle("Sync", isOn: .constant(true)) }
+    var body: some View {
+        VStack {
+            Toggle("Sync", isOn: .constant(true))
+            Button("Ask for a refund") { Store.shared.refund() }
+        }
+    }
 }
 
 struct TVHomeView: View {
@@ -93,6 +103,8 @@ final class Store {
     func create() { notes.append("") }
     func load() { notes = [] }
     func buy() {}
+    /// Asks the store to give the money back for the last purchase.
+    func refund() {}
 }
 
 func track(_ s: String) {}

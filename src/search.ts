@@ -124,7 +124,14 @@ export function buildSearch(repo: string, db: DB): number {
       for (const f of list) {
         const body = lines.slice(f.start - 1, f.end).join("\n");
         const fact = ff?.functions?.find((x: any) => x.start === f.start && x.name === f.name);
-        const doc = fact?.docLines ? lines.slice(fact.docLines[0] - 1, fact.docLines[1]).join(" ").replace(/\/\*\*?|\*\/|^\s*\*|"""|'''|#/gm, " ") : "";
+        // its doc comment; or for search, the plain comment lines right above it ("// Used for joining and for typed
+        // answers"): they describe it as well, though they don't count as a doc for the gap
+        let doc = fact?.docLines ? lines.slice(fact.docLines[0] - 1, fact.docLines[1]).join(" ").replace(/\/\*\*?|\*\/|^\s*\*|"""|'''|#/gm, " ") : "";
+        if (!doc) {
+          const above: string[] = [];
+          for (let i = f.start - 2; i >= 0 && i >= f.start - 8 && /^\s*(\/\/|#(?!!))/.test(lines[i]); i--) above.unshift(lines[i].replace(/^\s*(\/\/+|#)\s?/, ""));
+          doc = above.join(" ");
+        }
         const short = f.name.split(".").at(-1)!;
         ins.run("fn", f.id, f.path, f.start, `${f.name} ${words(short)} ${words(f.name)}`, (meaning.get(f.id) ?? []).join(" · "), doc, stringsOf(body), codeWords(body), words(f.path));
         rows++;

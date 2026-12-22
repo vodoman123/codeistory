@@ -220,6 +220,20 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
     out.push(...api.slice(0, 200));
   }
 
+  // an HTML page another file names ("phone.html" in a web view, a server's sendFile, an asset): a screen, run
+  // from its scripts' top level
+  // (named by the app's own code: not by test helpers, browser-driving scripts or build scripts)
+  const named: string[] = [];
+  for (const [p, ff] of facts) if (!ff.isTest && !drivesBrowser(ff) && !/\.html?$/i.test(p) && !/(^|\/)(scripts?|tools)\//.test(p)) named.push(...(ff.pageRefs ?? []).map((r) => r.toLowerCase()));
+  for (const [p, ff] of facts) {
+    const base = p.split("/").pop()!;
+    const lp = p.toLowerCase();
+    if (!/\.html?$/i.test(p) || ff.isTest || !named.some((r) => lp === r || lp.endsWith("/" + r))) continue;
+    const name = base.replace(/\.html?$/i, "").replace(/[-_]+/g, " ");
+    const last = Math.max(1, ...ff.functions.map((f) => f.end));
+    out.push({ app: appName(p), kind: "screen", label: `screen ${name.charAt(0).toUpperCase()}${name.slice(1)} (web page)`, path: p, line: 1, targetId: null, span: [1, last], module: true });
+  }
+
   // one screen name in two places (a SwiftUI and a Compose "Room"): say which platform, so a person can pick
   const byLabel = new Map<string, Entry[]>();
   for (const e of out) if (e.kind === "screen" && e.label.startsWith("screen ")) byLabel.set(`${e.app}\t${e.label}`, [...(byLabel.get(`${e.app}\t${e.label}`) ?? []), e]);

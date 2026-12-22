@@ -46,6 +46,9 @@ export interface DeepLink {
 interface Entry {
   app: string;
   kind: string;
+  span_start?: number | null;
+  span_end?: number | null;
+  module?: number;
   label: string;
   path: string;
   target_id: string | null;
@@ -117,7 +120,7 @@ function shows(s: Shot | undefined): DeepLink["shows"] {
 export function resolveLink(repo: string, db: DB, target: string): Omit<DeepLink, "url"> & { hash: string } {
   const t = target.trim();
   if (!t) throw new UserError("say what to link to: a function, an entry point, or words to search for");
-  const entries = db.prepare("SELECT app, kind, label, path, target_id FROM entries").all() as unknown as Entry[];
+  const entries = db.prepare("SELECT app, kind, label, path, target_id, span_start, span_end, module FROM entries").all() as unknown as Entry[];
   const shotBy = new Map(loadShots(repo).map((s) => [shotKey(s.app, s.label, s.path), s]));
   const keyOf = (e: Entry) => chartKey(db, e.app, e.label, e.path);
   const entryOfKey = (key: string) => entries.find((e) => keyOf(e) === key);
@@ -229,6 +232,13 @@ function functionLink(
     return c;
   };
   let best: { e: Entry; via: string[] } | undefined;
+  // a page or script run from its top level (an HTML page's scripts, a bin script) reaches what it defines
+  for (const e of entries) {
+    if (e.module && e.path === fn.path && (e.span_start ?? 1) <= fn.start && (e.span_end ?? Infinity) >= fn.start) {
+      best = { e, via: [`${e.path}::(top level)`, fid] };
+      break;
+    }
+  }
   for (const e of entries) {
     if (!e.target_id) continue;
     const prev = new Map<string, string | null>([[e.target_id, null]]);
@@ -255,6 +265,10 @@ function functionLink(
   }
   const short = (id: string) => id.split("::").at(-1)! + "()";
   if (best?.via.length === 1) return flowLink(keyOf(best.e)); // the function is where this entry starts
+  if (best?.via[0].endsWith("::(top level)")) {
+    const key = keyOf(best.e);
+    return { hash: `go=${encodeURIComponent(key)}&fn=${encodeURIComponent(fid)}`, kind: "flow", opens: `flow "${key.replace(/^entry:[^:]*:/, "")}", which defines ${fid.split("::").at(-1)}()`, shows: shows(shotOf(best.e)), ...(shotCount(shotOf(best.e)) ? { screenshots: shotCount(shotOf(best.e)) } : {}) };
+  }
   if (best) {
     const key = keyOf(best.e);
     return {

@@ -26,6 +26,7 @@ export function stem(w: string): string {
   else if (s.length > 3 && s.endsWith("es") && /(s|x|ch|sh)es$/.test(s)) s = s.slice(0, -2);
   else if (s.length > 3 && s.endsWith("s") && !s.endsWith("ss")) s = s.slice(0, -1);
   if (s.length > 3 && /([^aeiou])\1$/.test(s) && !/(ll|ss)$/.test(s)) s = s.slice(0, -1); // shopp(ing) → shop
+  if (s.length > 4 && s.endsWith("e") && !s.endsWith("ee")) s = s.slice(0, -1); // remove, removing → remov
   return s;
 }
 
@@ -44,7 +45,8 @@ export interface Place {
 }
 
 // how much a match says, by where it is
-const W = { name: 5, meaning: 3, docs: 3, strings: 1.5, place: 1, code: 0.4 } as const;
+// strings weigh little: a UI hint that mentions an action ("Remove them in Players") isn't the code that does it
+const W = { name: 5, meaning: 3, docs: 3, strings: 0.8, place: 1, code: 0.4 } as const;
 
 /** The places that answer a question, best first (scored; at most `limit`). */
 export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
@@ -79,7 +81,8 @@ export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
       for (const [f, set] of Object.entries(fields) as [keyof typeof W, Set<string>][]) if (W[f] > best && set.has(t)) best = W[f];
       if (best) {
         score += best * weight(t);
-        got += weight(t);
+        // a word only in its code or strings answers the question less than one in its name, doc or summary
+        got += weight(t) * Math.min(1, best / W.docs);
         matched.push(t);
       }
     }

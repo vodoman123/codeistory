@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url);
  * Bumped whenever what parseFile returns changes (a new language, entry kind or field), so an upgrade re-parses
  * instead of serving facts cached by the old version.
  */
-export const FACTS_VERSION = "6";
+export const FACTS_VERSION = "8";
 
 export type Lang = "python" | "typescript" | "tsx" | "swift" | "kotlin";
 
@@ -37,7 +37,33 @@ const EXT_TO_LANG: [string, Lang][] = [
   [".swift", "swift"],
   [".kt", "kotlin"],
   [".kts", "kotlin"],
+  [".html", "tsx"], // its inline <script> blocks, read as JavaScript (htmlScripts)
+  [".htm", "tsx"],
 ];
+
+const SCRIPT_TYPES = /^(|text\/javascript|application\/javascript|module|text\/jsx|text\/babel)$/i;
+
+/**
+ * An HTML file's inline scripts as JavaScript, everything else blanked to spaces (newlines kept), so every
+ * function keeps its line in the HTML file. Script types that aren't JavaScript are listed in `skipped`.
+ */
+export function htmlScripts(source: string): { js: string; skipped: string[] } {
+  const out = source.replace(/[^\n]/g, " ").split("");
+  const skipped: string[] = [];
+  for (const m of source.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const attrs = m[1];
+    if (/\bsrc\s*=/.test(attrs)) continue; // loads a file: that file is indexed on its own
+    const type = (/\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1] ?? "").trim();
+    if (!SCRIPT_TYPES.test(type)) {
+      if (!/json|importmap|speculationrules/i.test(type)) skipped.push(`<script type="${type}">`);
+      continue;
+    }
+    const start = m.index! + m[0].indexOf(">") + 1;
+    for (let i = 0; i < m[2].length; i++) out[start + i] = m[2][i];
+  }
+  return { js: out.join(""), skipped };
+}
+
 
 const TEST_PATH = new RegExp(
   String.raw`(^|/)(__tests__|__mocks__|tests?|e2e)/|\.(test|spec)\.[a-z]+$|(^|/)test_[^/]*\.py$|_test\.py$` +
@@ -75,6 +101,8 @@ export interface FileFacts {
   entries: EntryFact[]; // where execution can start in this file (#31)
   bindings: Binding[]; // local names imports introduce, so a flow knows what `db` in db.query() is (#32)
   defaultExport?: { name?: string; start: number; end: number; fetch?: boolean }; // file-route frameworks use it
+  pageRefs?: string[]; // HTML files it names by file name ("phone.html")
+  skippedScripts?: string[]; // in an HTML file: script blocks of types it doesn't read (<script type="text/x-template">)
 }
 
 /** A local name an import introduces: `import { supabase as db } from './lib'` → { name: "db", spec: "./lib", imported: "supabase" }. */
@@ -370,7 +398,7 @@ export function skippedCode(paths: string[]): [string, number][] {
 
 export const isTestPath = (path: string) => TEST_PATH.test(path) || NATIVE_TEST_PATH.test(path);
 
-const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".expo", "vendor", "__pycache__", ".venv", "venv", "Pods", ".build", "DerivedData", ".gradle", "Carthage"]);
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".expo", "vendor", "__pycache__", ".venv", "venv", "Pods", ".build", "DerivedData", ".gradle", "Carthage", "coverage", "htmlcov", "playwright-report", "test-results", "storybook-static", "_site", "public/build"]);
 
 /** Files worth indexing: a supported language, not generated, not vendored. */
 export function isSourcePath(path: string): boolean {
@@ -646,15 +674,23 @@ function pyWalk(root: Node, functions: Fn[], fileCalls: string[], imports: strin
 
 /** The raw syntax tree, for views that need more than the facts (control flow). Caller must `tree.delete()`. */
 export function parseTree(path: string, source: string) {
+  if (/\.html?$/i.test(path)) source = htmlScripts(source).js;
   const lang = langFor(path);
   const parser = lang ? parsers.get(lang) : undefined;
   if (!parser) throw new Error("initParsers() has not run");
   return parser.parse(source);
 }
 
+const extra = (pageRefs: string[], skippedScripts: string[]) => ({ ...(pageRefs.length ? { pageRefs } : {}), ...(skippedScripts.length ? { skippedScripts } : {}) });
+
 export function parseFile(path: string, source: string): FileFacts | null {
   const lang = langFor(path);
   if (!lang) return null;
+  // which HTML pages this file names ("phone.html"): a web view or a server loading it makes the page a screen
+  // (as written: "phone.html" or "shared/phone.html"; "/index.html" is a URL a server answers, not a file name)
+  const pageRefs = [...new Set([...source.matchAll(/["'`]((?:[\w.-]+\/)*[\w-]+\.html?)["'`]/g)].map((m) => m[1]).filter((r) => !r.startsWith("/")))];
+  let skippedScripts: string[] = [];
+  if (/\.html?$/i.test(path)) ({ js: source, skipped: skippedScripts } = htmlScripts(source));
   const parser = parsers.get(lang);
   if (!parser) throw new Error("initParsers() has not run");
   const tree = parser.parse(source);
@@ -676,7 +712,7 @@ export function parseFile(path: string, source: string): FileFacts | null {
   if (aliases.size) {
     const real = (c: string) => aliases.get(c) ?? c;
     for (const fn of functions) fn.calls = fn.calls.map(real);
-    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports, entries, defaultExport, bindings };
+    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts) };
   }
-  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports, entries, defaultExport, bindings };
+  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts) };
 }

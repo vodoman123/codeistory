@@ -167,6 +167,11 @@ export async function build(
   stats.files = facts.size;
   say(`parsed ${stats.parsed}, blamed ${stats.blamed} (rest from cache)`);
 
+  // script blocks in HTML it can't read (<script type="text/x-template">) are skipped code too: say so
+  const scriptTypes = new Map<string, number>();
+  for (const ff of facts.values()) for (const t of ff.skippedScripts ?? []) scriptTypes.set(t, (scriptTypes.get(t) ?? 0) + 1);
+  stats.skipped.push(...[...scriptTypes].sort((a, b) => b[1] - a[1]));
+
   // ---- coverage
   const known = new Set(facts.keys());
   const reports = opts.reports ?? coverage.findReports(repo);
