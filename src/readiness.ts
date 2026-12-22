@@ -19,6 +19,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { e2eFlowSync, type E2E, type Expanded, type FlowStart } from "./e2e.ts";
+import { sharedTree } from "./parse.ts";
 import { flowOf, type Step } from "./flow.ts";
 import type { DB } from "./store.ts";
 
@@ -195,6 +196,82 @@ function catchInfo(s: Extract<Step, { k: "try" }>): { signals: Signal[]; rethrow
   };
   walk(s.catch?.body ?? []);
   return { signals: signalsIn(calls), rethrows };
+}
+
+/**
+ * Whether a throw in function `fid` is caught and logged on every way up to an entry point: each call to it is
+ * inside a try whose catch logs or reports (or rethrows to a caller that does), climbing through the callers in
+ * the index. Returns the first path that reaches the top unlogged, or null when every path is logged.
+ */
+export function unloggedPath(repo: string, db: DB, fid: string, depth = 0, seen = new Set<string>()): string[] | null {
+  if (seen.has(fid)) return null; // a cycle: the other paths decide
+  seen.add(fid);
+  const fn = db.prepare("SELECT id, path, name, short, start, end FROM functions WHERE id = ?").get(fid) as { id: string; path: string; name: string; short: string; start: number; end: number } | undefined;
+  if (!fn) return [];
+  if (db.prepare("SELECT 1 FROM entries WHERE target_id = ?").get(fid) || depth >= 6) return [`${fn.name}()`];
+  const named = (db.prepare("SELECT id, path, name, start, end FROM functions WHERE callees LIKE ?").all(`%"${fid}"%`) as { id: string; path: string; name: string; start: number; end: number }[]).filter((c) => c.id !== fid);
+  // calls from code no named function holds: an inline handler (Deno.serve(async (req) => …)), a script's top level
+  const inFile = (db.prepare("SELECT start, end FROM functions WHERE path = ?").all(fn.path) as { start: number; end: number }[]);
+  const re = new RegExp(`\\b${fn.short.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\(`);
+  const read = (p: string) => {
+    try {
+      return readFileSync(join(repo, p), "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const sites: { path: string; line: number; caller: { id: string; name: string } | null }[] = [];
+  for (const c of named) {
+    const lines = read(c.path).split("\n");
+    for (let i = c.start - 1; i < Math.min(c.end, lines.length); i++) if (re.test(lines[i])) sites.push({ path: c.path, line: i + 1, caller: c });
+  }
+  const own = read(fn.path).split("\n");
+  own.forEach((l, i) => {
+    const line = i + 1;
+    if (!re.test(l) || (line >= fn.start && line <= fn.end)) return;
+    // not inside a named function (those are the callers above), or inside one that only defines inline handlers
+    if (!inFile.some((f) => f.start <= line && f.end >= line)) sites.push({ path: fn.path, line, caller: null });
+  });
+  if (!sites.length) return [`${fn.name}()`]; // nothing calls it that we can see: the top
+  for (const site of sites) {
+    const how = caughtAround(site.path, read(site.path), site.line);
+    if (how === "logged") continue;
+    if (!site.caller) return [`${site.path.split("/").pop()}:${site.line}`, `${fn.name}()`]; // an inline handler: the top
+    const up = unloggedPath(repo, db, site.caller.id, depth + 1, seen);
+    if (up) return [...up, `${fn.name}()`];
+  }
+  return null;
+}
+
+/**
+ * Whether a call on this line is inside a try whose catch logs or reports (a catch that rethrows passes it on to
+ * the next try out), read from the syntax tree: JS/TS, Python, Swift and Kotlin.
+ */
+export function caughtAround(path: string, src: string, line: number): "logged" | "no" {
+  let tree;
+  try {
+    tree = sharedTree(path, src);
+  } catch {
+    return "no";
+  }
+  if (!tree) return "no";
+  const textAt = src.split("\n")[line - 1] ?? "";
+  const col = Math.max(0, textAt.search(/\S/));
+  let n = tree.rootNode.descendantForPosition({ row: line - 1, column: col });
+  for (let child = n, p = n?.parent; p; child = p, p = p.parent) {
+    const t = p.type;
+    if (t !== "try_statement" && t !== "do_statement" && t !== "try_expression") continue;
+    const handlers = p.namedChildren.filter((c) => c && /catch|except/.test(c.type));
+    // the call must be in the try's body, not in a catch or finally
+    if (!child || handlers.some((h) => h!.id === child!.id) || /finally/.test(child.type)) continue;
+    for (const h of handlers) {
+      const calls = [...h!.text.matchAll(/([\w$.]+)\s*\(/g)].map((m) => m[1]);
+      const logs = calls.map(signalOf).some((sg) => !!sg && errorLevel(sg));
+      const rethrows = /\b(throw|raise)\b/.test(h!.text);
+      if (logs && !rethrows) return "logged";
+    }
+  }
+  return "no";
 }
 
 export function failuresOf(flow: E2E, handlers: GlobalHandler[], entryKind: string): Failure[] {

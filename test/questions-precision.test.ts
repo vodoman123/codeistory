@@ -116,3 +116,52 @@ test("question wording, kind by kind", () => {
   assert.match(Q.renderQuestions([]), /^No open questions: the checks found nothing only you can decide\.$/);
   assert.match(Q.renderQuestions([], 20, "The checks behind these questions don't read Swift or Kotlin yet, so they say nothing about 3 Swift files."), /^No open questions in the code the checks read\. The checks .* 3 Swift files\.$/);
 });
+
+test("a throw a caller catches and logs isn't a question; with one caller that doesn't, it names that path", async () => {
+  const r = mkdtempSync(join(tmpdir(), "cis-q2-"));
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  write(r, "package.json", '{"name":"jobs"}');
+  write(r, "functions/sync/index.ts", `async function fetchPage(url: string) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("page failed " + res.status);
+  return res.json();
+}
+Deno.serve(async (req) => {
+  for (const url of ["a", "b"]) {
+    try {
+      await fetchPage(url);
+    } catch (err) {
+      console.error("failed for", url, err);
+    }
+  }
+  return new Response("ok");
+});
+`);
+  write(r, "functions/digest/index.ts", `async function loadFeed(url: string) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("feed failed " + res.status);
+  return res.json();
+}
+async function viaLoggedCaller() {
+  try { return await loadFeed("x"); } catch (e) { console.error(e); return null; }
+}
+async function viaQuietCaller() {
+  return await loadFeed("y");
+}
+Deno.serve(async (req) => {
+  await viaLoggedCaller();
+  await viaQuietCaller();
+  return new Response("ok");
+});
+`);
+  execFileSync("git", ["-C", r, "add", "-A"]);
+  execFileSync("git", ["-C", r, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "init"]);
+  await build(r);
+  const db = connect(r);
+  const qs = Q.questions(r, db).filter((q) => q.kind === "silent");
+  assert.ok(!qs.some((q) => /page failed/.test(q.title)), "fetchPage's only call is inside a try that logs");
+  const feed = qs.find((q) => /feed failed/.test(q.title));
+  assert.ok(feed, "loadFeed is also reached by a caller that doesn't log");
+  assert.match(feed!.detail, /Unlogged on: .*viaQuietCaller\(\) → loadFeed\(\)\./);
+  db.close();
+});

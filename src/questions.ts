@@ -21,7 +21,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { leaks, races } from "./edges.ts";
 import { guardsOf, missingGuards } from "./guards.ts";
-import { globalHandlers, readinessOfFlow } from "./readiness.ts";
+import { globalHandlers, readinessOfFlow, unloggedPath } from "./readiness.ts";
 import { coverage, flowInfo, flowsOfRepo, loadReqs, newReq, saveReq, REQS_DIR, type FlowInfo, type Req, type Verify } from "./reqs.ts";
 import { UserError, type DB } from "./store.ts";
 
@@ -213,14 +213,37 @@ export function questions(repo: string, db: DB, opts: { app?: string; all?: bool
 
   // ---- failures nothing reports
   const handlers = globalHandlers(repo, db);
+  const fnAtLine = db.prepare("SELECT id FROM functions WHERE path = ? AND start <= ? AND end >= ? ORDER BY end - start LIMIT 1");
+  const handledMemo = new Map<string, boolean>();
+  // the way up that nothing logs, when the failure is a few calls deep: "Unlogged on: a() → b() → c()."
+  const unloggedVia = (at: string) => {
+    const m = /^(.+):(\d+)$/.exec(at);
+    const fid = m ? (fnAtLine.get(m[1], Number(m[2]), Number(m[2])) as { id: string } | undefined)?.id : undefined;
+    const p = fid ? unloggedPath(repo, db, fid) : null;
+    return p && p.length > 1 ? ` Unlogged on: ${p.join(" → ")}.` : "";
+  };
+  const unloggedFrom = (at: string) => unloggedVia(at) !== "";
+  const throwHandledAbove = (at: string) => {
+    const m = /^(.+):(\d+)$/.exec(at);
+    const fid = m ? (fnAtLine.get(m[1], Number(m[2]), Number(m[2])) as { id: string } | undefined)?.id : undefined;
+    if (!fid) return false;
+    if (!handledMemo.has(fid)) handledMemo.set(fid, unloggedPath(repo, db, fid) === null);
+    return handledMemo.get(fid)!;
+  };
   const silent = new Map<string, { what: string; flows: Set<string> }>();
   for (const f of flows) {
     const inf = info(f);
     if (!inf) continue;
     for (const x of readinessOfFlow(db, inf.flow, f.kind, handlers).failures) {
+      // logged by a catch on the way the flow view took: other callers may not catch it (a function is expanded only
+      // where it first appears), so the walk up through every caller decides
+      if (x.observed && /^caught and logged/.test(x.observed) && !x.expected && unloggedFrom(x.at)) x.observed = null;
       if (x.observed || x.expected || x.handledLocally) continue;
       // caught by a catch that holds only a comment ("non-fatal: proceed without avatar"): decided in the code
       if (x.swallowedAt && deliberateCatch(repo, x.swallowedAt, files)) continue;
+      // a caller further up catches and logs it, on every way up: not silent (the flow view expands a function
+      // only where it first appears, so its own walk can't see every caller's try)
+      if (!x.swallowedAt && throwHandledAbove(x.at)) continue;
       const s = silent.get(x.at) ?? { what: x.what, flows: new Set<string>() };
       s.flows.add(f.name);
       silent.set(x.at, s);
@@ -233,7 +256,7 @@ export function questions(repo: string, db: DB, opts: { app?: string; all?: bool
       id: qid("silent", at, s.what),
       kind: "silent",
       title: `When this fails, nothing is logged or reported: \`${s.what.slice(0, 80)}\`. Should it be?`,
-      detail: `It can happen in ${names.slice(0, 3).join(", ")}${names.length > 3 ? ", …" : ""}; no log line, error report or framework handler sees it.`,
+      detail: `It can happen in ${names.slice(0, 3).join(", ")}${names.length > 3 ? ", …" : ""}; no log line, error report or framework handler sees it.${unloggedVia(at)}`,
       at: [at],
       code: snippet(repo, at, files),
       flows: names,
