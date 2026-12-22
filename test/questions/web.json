@@ -3,6 +3,7 @@
   { "q": "how does logging in work", "flow": ["POST /login"] },
   { "q": "how do I reset my password", "flow": ["POST /password-reset"] },
   { "q": "how does checkout charge the card", "flow": ["POST /checkout"] },
+  { "q": "how does a shopper check out", "flow": ["POST /checkout"], "why": "an end-to-end script's doc describes the journey; it doesn't do it" },
   { "q": "how are stripe webhooks handled", "flow": ["POST /webhooks/stripe"] },
   { "q": "how does an order get marked as paid", "flow": ["POST /webhooks/stripe"] },
   { "q": "how are products searched", "flow": ["GET /products"] },

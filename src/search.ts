@@ -113,6 +113,10 @@ export function buildSearch(repo: string, db: DB): number {
         facts.set(r.path, JSON.parse(r.facts));
       } catch {}
     }
+    // files that drive the app from outside (a browser, a device, a simulator): end-to-end helpers, marked so a
+    // question about how the app works doesn't land on them
+    const DRIVER = /(^|[\/.])(@playwright\/test|playwright|playwright-core|puppeteer|puppeteer-core|uiautomator2?|appium|selenium|webdriverio|webdriver|detox|maestro)([\/.]|$)/i;
+    const drives = (p: string) => (facts.get(p)?.imports ?? []).some((i: string) => DRIVER.test(i));
     for (const [path, list] of byPath) {
       let lines: string[];
       try {
@@ -133,14 +137,14 @@ export function buildSearch(repo: string, db: DB): number {
           doc = above.join(" ");
         }
         const short = f.name.split(".").at(-1)!;
-        ins.run("fn", f.id, f.path, f.start, `${f.name} ${words(short)} ${words(f.name)}`, (meaning.get(f.id) ?? []).join(" · "), doc, stringsOf(body), codeWords(body), words(f.path));
+        ins.run("fn", f.id, f.path, f.start, `${f.name} ${words(short)} ${words(f.name)}`, (meaning.get(f.id) ?? []).join(" · "), doc, stringsOf(body), codeWords(body), `${words(f.path)}${drives(f.path) ? " drivesui" : ""}`);
         rows++;
         // the branches it takes on a value (kind === "join", case .join:, ROOM ->): steps a question can land on,
         // in a big render() or reducer with no function named for each case
         for (const b of branchesOf(lines, f.start, f.end, f.path)) {
           // name: the words to match; meaning: the step as people read it ("kind is join")
           // (its function's name counts a little, with the path: "the timer's countdown" is the countdown in TimerCard)
-          ins.run("branch", `${f.id}@${b.line}`, f.path, b.line, `${words(b.value)} ${b.subject ? words(b.subject) : ""}`.trim(), b.label, "", "", "", `${words(f.path)} ${words(short)} ${words(f.name)}`);
+          ins.run("branch", `${f.id}@${b.line}`, f.path, b.line, `${words(b.value)} ${b.subject ? words(b.subject) : ""}`.trim(), b.label, "", "", "", `${words(f.path)} ${words(short)} ${words(f.name)}${drives(f.path) ? " drivesui" : ""}`);
           rows++;
         }
         // the controls a view shows, by their words: Toggle("Sync") is where sync is turned on or off

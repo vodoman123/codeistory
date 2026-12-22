@@ -118,6 +118,8 @@ final class Store {
     func buy() {}
     /// Asks the store to give the money back for the last purchase.
     func refund() {}
+    /// Removes a note and, if it was shared, tells the people it was shared with.
+    func removeNote() { notes.removeLast() }
 }
 
 func track(_ s: String) {}

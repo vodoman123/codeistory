@@ -40,6 +40,8 @@ export function isRecordOrFake(path: string, name: string): boolean {
   if (/^(analytics|telemetry|tracking|tracker|events?|metrics)\b/i.test(file.replace(/\.[^.]+$/, "").replace(/[A-Z]/g, (c, i) => (i ? " " + c : c)).toLowerCase())) return true;
   if (/(^|\.)(\w*Analytics\w*|\w*Telemetry\w*|\w*AnalyticsEvent\w*|Tracking\w*)\./.test(name)) return true;
   if (/(^|\/)(debug|fixtures?|mocks?|fakes?|stubs?|__mocks__)\//.test(path)) return true;
+  // end-to-end and test scripts drive the app from outside, like UI tests: they show how to use it, not how it works
+  if (/(^|[-_./])(e2e|test|tests|uitest|smoke|regression|selenium|appium)([-_.]|$)/i.test(file.replace(/\.[^.]+$/, "")) && /(^|\/)(scripts?|tools|bin)\//.test(path)) return true;
   return /(^|\.)(Fake|Mock|Stub|Pretend|Dummy)[A-Z]\w*/.test(name);
 }
 
@@ -59,7 +61,9 @@ export interface Place {
 const W = { name: 5, meaning: 3, docs: 3, strings: 0.8, place: 1, code: 0.4 } as const;
 
 /** The places that answer a question, best first (scored; at most `limit`). */
-const CONSEQUENCE = /\b(?:goes|go|went|comes|come|falls?|sends?|returns?|gets?) back to\b|\b(?:returns? to|so that|until|then|after which|which then)\b/i;
+// where a doc turns from what the code does to what follows or what it depends on: "…goes back to joining",
+// "so that…", and conditions ("…and, if they joined by phone, disconnects that phone")
+const CONSEQUENCE = /\b(?:goes|go|went|comes|come|falls?|sends?|returns?|gets?) back to\b|\b(?:returns? to|so that|until|then|after which|which then|if|when|whenever|whether|after|once|unless|in case)\b/i;
 
 /** The words of a doc that tell what follows from it: after "goes back to", "so that"…, or past its first sentence. */
 function consequenceOf(doc: string | null | undefined): Set<string> {
@@ -142,7 +146,7 @@ export function rankPlaces(db: DB, question: string, limit = 10): Place[] {
     if (/^(?:[^/]+\/)?(scripts?|tools|e2e|bin|fastlane|\.github|docs?|examples?)\//.test(r.path)) score *= 0.4;
     // an analytics event's definition (AnalyticsEvent.playerJoined) or a test helper outside the tests names an
     // action without doing it: below the code that does, and never sure on its own
-    const record = isRecordOrFake(r.path, r.kind === "fn" || r.kind === "branch" ? String(r.ref).split("::").pop() ?? "" : "");
+    const record = isRecordOrFake(r.path, r.kind === "fn" || r.kind === "branch" ? String(r.ref).split("::").pop() ?? "" : "") || fields.place.has("drivesui");
     if (record) score *= 0.15;
     // a word of the question the doc names only as what follows ("their page goes back to the join screen"): the
     // place does something else, with that as a result

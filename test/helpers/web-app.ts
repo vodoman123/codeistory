@@ -162,6 +162,14 @@ export async function makeWebRepo(): Promise<string> {
   write(r, "src/orders.ts", ORDERS);
   write(r, "public/guest.html", GUEST_PAGE);
   write(r, "src/guests.ts", GUESTS);
+  write(r, "scripts/e2e-shop.mjs", `import { chromium } from "playwright";
+/** A shopper adds a product to the cart and checks out with a card. */
+export async function shopperChecksOut(page) {
+  await page.goto("http://localhost:3000/products");
+  await page.click("text=Add to cart");
+  await page.click("text=Check out");
+}
+`);
   execFileSync("git", ["-C", r, "add", "-A"]);
   execFileSync("git", ["-C", r, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "init"]);
   await build(r);
