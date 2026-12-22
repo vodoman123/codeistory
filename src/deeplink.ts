@@ -16,7 +16,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chartKey } from "./chart.ts";
-import { search } from "./search.ts";
+import { rankPlaces } from "./ask.ts";
+import { buildSearch } from "./search.ts";
 import { loadShots, type Shot } from "./shots.ts";
 import { UserError, type DB } from "./store.ts";
 import { isTestPath } from "./parse.ts";
@@ -35,6 +36,11 @@ export interface DeepLink {
   via?: string[];
   /** Ids the target could also mean, when it was ambiguous and the first was taken. */
   alsoMatches?: string[];
+  /** For words: whether the first is clearly the best. When it isn't, `candidates` holds the top choices. */
+  sure?: boolean;
+  candidates?: { url?: string; hash?: string; opens: string; shows: DeepLink["shows"] }[];
+  /** For words: which of them the place matched. */
+  matched?: string[];
 }
 
 interface Entry {
@@ -151,10 +157,22 @@ export function resolveLink(repo: string, db: DB, target: string): Omit<DeepLink
     fid = exact[0];
     if (exact.length > 1) alsoMatches = exact.slice(1, 11);
   } else {
-    const hit = search(db, t, 1)[0];
-    if (!hit) throw new UserError(`nothing in the index matches '${t}'`);
-    if (hit.kind !== "fn") return flowLink(hit.ref);
-    fid = hit.ref;
+    // words: the places that answer them, each opened where it's shown; one destination per flow
+    if (!db.prepare("SELECT 1 FROM search LIMIT 1").get()) buildSearch(repo, db);
+    const places = rankPlaces(db, t, 12);
+    if (!places.length) throw new UserError(`nothing in the index matches '${t}'`);
+    const seen = new Map<string, { link: Omit<DeepLink, "url"> & { hash: string }; score: number }>();
+    for (const p of places) {
+      const link = p.kind === "fn" ? functionLink(db, p.ref, entries, keyOf, shotBy, flowLink) : flowLink(p.ref);
+      const dest = link.hash.replace(/&fn=.*$/, "").replace(/#.*$/, "");
+      if (!seen.has(dest)) seen.set(dest, { link: { ...link, matched: p.matched }, score: p.score });
+      if (seen.size === 4) break;
+    }
+    const ranked = [...seen.values()];
+    const [top, next] = ranked;
+    // sure only when the best is clearly ahead; otherwise the choices are part of the answer
+    const sure = !next || top.score >= next.score * 1.3;
+    return sure ? { ...top.link, sure: true } : { ...top.link, sure: false, candidates: ranked.slice(0, 3).map((r) => ({ hash: r.link.hash, opens: r.link.opens, shows: r.link.shows })) };
   }
   return { ...functionLink(db, fid!, entries, keyOf, shotBy, flowLink), ...(alsoMatches ? { alsoMatches } : {}) };
 }
@@ -253,13 +271,23 @@ function functionLink(
 }
 
 export async function deepLink(repo: string, db: DB, target: string, opts: { build?: boolean } = {}): Promise<DeepLink> {
-  const { hash, ...rest } = resolveLink(repo, db, target);
-  return { url: await pageUrl(repo, db, hash, opts), ...rest };
+  const { hash, candidates, ...rest } = resolveLink(repo, db, target);
+  const url = await pageUrl(repo, db, hash, opts);
+  if (!candidates) return { url, ...rest };
+  const choices = [];
+  for (const c of candidates) choices.push({ url: c.hash === hash ? url : await pageUrl(repo, db, c.hash!, { build: false }), opens: c.opens, shows: c.shows });
+  return { url, ...rest, candidates: choices };
 }
 
 export function renderLink(l: DeepLink): string {
   const out = [l.url, `  opens   ${l.opens}`];
   out.push(`  shows   ${l.shows === "screenshot" ? ((l.screenshots ?? 1) > 1 ? `${l.screenshots} screenshots` : "its screenshot") : l.shows === "response" ? "its live response" : "no screenshot yet (cis shots captures pages and API routes; cis shots --from <folder> uses your UI tests' screenshots)"}`);
+  if (l.candidates?.length) {
+    out.unshift("Not sure which you mean; the closest:");
+    out.splice(1, out.length - 1);
+    l.candidates.forEach((c, i) => out.push(`  ${i + 1}. ${c.opens}${c.shows === "screenshot" ? " (with screenshot)" : ""}`, `     ${c.url}`));
+    return out.join("\n");
+  }
   if (l.alsoMatches?.length) out.push(`  also    ${l.alsoMatches.length} other match${l.alsoMatches.length === 1 ? "" : "es"}: ${l.alsoMatches.slice(0, 3).join(", ")}${l.alsoMatches.length > 3 ? ", …" : ""}`);
   return out.join("\n");
 }

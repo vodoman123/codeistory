@@ -33,7 +33,8 @@ export async function serveMcp(repo: string): Promise<void> {
       instructions:
         "When the person asks how something in this codebase works (a feature, a screen, an endpoint, a function), " +
         "answer from `flow`/`show`, and call `link` for it: put the URL it returns in the answer, saying what it opens. " +
-        "The link opens the page's section on it: the flow, the step highlighted, and its screenshot or live response when one was captured.",
+        "The link opens the page's section on it: the flow, the step highlighted, and its screenshot or live response when one was captured. " +
+        "If `link` returns sure: false with candidates, don't present the first as the answer: pick the one your reading of the code supports, or show the choices and ask which they meant.",
     },
   );
   const db = () => connect(repo);
@@ -159,7 +160,7 @@ export async function serveMcp(repo: string): Promise<void> {
       description:
         "A URL that opens the page at the section showing a function, entry point or feature: its flow with the step highlighted, and the screenshot or live response beside it. " +
         "Give it what the person asked about: a function (name or id), an entry label from `entries`, or a few words (the best search hit is used). " +
-        "A function opens the flow that reaches it. Uses the running `cis serve` if there is one, else the local page. Include the URL when explaining how something works.",
+        "A function opens the flow that reaches it. Uses the running `cis serve` if there is one, else the local page. Include the URL when explaining how something works. For words, `sure` says whether the first is clearly best; when false, `candidates` holds up to 3 choices (each with its url and what it opens).",
       inputSchema: { target: z.string().describe("a function, an entry label, a search ref, or words to search for") },
     },
     guard(async (a: { target: string }) => {

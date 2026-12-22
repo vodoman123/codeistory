@@ -1,0 +1,13 @@
+[
+  { "q": "how does the shop work", "flow": ["screen Shop"] },
+  { "q": "how does buying work", "flow": ["screen Shop"] },
+  { "q": "how is a new note created", "flow": ["screen Home (iOS)", "screen Home (Android)"] },
+  { "q": "how are notes loaded", "flow": ["screen Home (iOS)", "screen Home (Android)"] },
+  { "q": "how does sharing a note work", "flow": ["screen Home (Android)"] },
+  { "q": "how does the settings sheet work", "flow": ["screen Settings sheet"] },
+  { "q": "how do settings work", "flow": ["screen Settings sheet", "screen Settings"] },
+  { "q": "how does the note list work", "flow": ["screen Note list (iOS)", "screen Note list (Android)"] },
+  { "q": "how does the editor work", "flow": ["screen Editor"] },
+  { "q": "what does the TV home screen show", "flow": ["screen TV home"] },
+  { "q": "how does sync get turned on", "flow": ["screen Settings sheet"] }
+]

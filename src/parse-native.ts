@@ -148,6 +148,8 @@ export function nativeWalk(root: Node, lang: NativeLang, functions: Fn[], fileCa
   // node, name prefix, enclosing function, enclosing type's short name, enclosing type is a SwiftUI View,
   // something enclosing is private
   const stack: [Node, string, Fn | null, string | null, boolean, boolean][] = [[root, "", null, null, false, false]];
+  const refs = new Map<Fn, Set<string>>();
+  const first = functions.length;
   while (stack.length) {
     const [node, prefix, current, typeShort, isView, hidden] = stack.pop()!;
     const t = node.type;
@@ -161,6 +163,13 @@ export function nativeWalk(root: Node, lang: NativeLang, functions: Fn[], fileCa
     }
     const call = nativeCallName(node);
     if (call) (current ? current.calls : fileCalls).push(call);
+    // SwiftUI reads its parts as properties, without parentheses: `VStack { header; joinCard }`. A bare name that
+    // is a computed property of the same type is a call to it (resolved after the walk, when members are known).
+    if (current && lang === "swift" && node.type === "simple_identifier" && bareRead(node)) {
+      const set = refs.get(current) ?? new Set<string>();
+      set.add(node.text);
+      refs.set(current, set);
+    }
 
     let nextPrefix = prefix;
     let nextCurrent = current;
@@ -209,6 +218,25 @@ export function nativeWalk(root: Node, lang: NativeLang, functions: Fn[], fileCa
     const children = namedKids(node);
     for (let i = children.length - 1; i >= 0; i--) stack.push([children[i], nextPrefix, nextCurrent, nextType, nextView, nextHidden]);
   }
+  if (refs.size) {
+    // members per type: "RoomScreen." → { joinCard, header, … } (computed properties take no arguments)
+    const props = new Set(functions.slice(first).filter((f) => !f.nested && /\bvar\b/.test(f.signature)).map((f) => f.name));
+    for (const [fn, names] of refs) {
+      const owner = fn.name.slice(0, fn.name.lastIndexOf(".") + 1);
+      if (!owner) continue;
+      for (const n of names) if (props.has(owner + n) && owner + n !== fn.name && !fn.calls.includes(n)) fn.calls.push(n);
+    }
+  }
+}
+
+/** A name read as a value on its own: not a call, a member after a dot, a label, a declaration or an assignment. */
+function bareRead(n: Node): boolean {
+  const p = n.parent;
+  if (!p) return false;
+  if (p.type === "call_expression" && p.namedChildren[0]?.id === n.id) return false; // a call: recorded already
+  if (/navigation_suffix|value_argument_label|pattern|parameter|type_identifier|user_type|enum_entry|directly_assignable|function_declaration|property_declaration|import|key_path|lambda_parameter/.test(p.type)) return false;
+  if (p.type === "navigation_expression" && p.namedChildren[0]?.id !== n.id) return false;
+  return true;
 }
 
 // ---------------------------------------------------------------- entry points

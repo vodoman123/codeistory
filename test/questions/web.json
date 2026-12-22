@@ -1,0 +1,13 @@
+[
+  { "q": "how does sign up work", "flow": ["POST /signup"] },
+  { "q": "how does logging in work", "flow": ["POST /login"] },
+  { "q": "how do I reset my password", "flow": ["POST /password-reset"] },
+  { "q": "how does checkout charge the card", "flow": ["POST /checkout"] },
+  { "q": "how are stripe webhooks handled", "flow": ["POST /webhooks/stripe"] },
+  { "q": "how does an order get marked as paid", "flow": ["POST /webhooks/stripe"] },
+  { "q": "how are products searched", "flow": ["GET /products"] },
+  { "q": "how does adding to the cart work", "flow": ["POST /cart/items"] },
+  { "q": "how is an account deleted", "flow": ["DELETE /account"] },
+  { "q": "how is the welcome email sent", "flow": ["POST /signup"] },
+  { "q": "how are passwords hashed", "flow": ["POST /signup"] }
+]

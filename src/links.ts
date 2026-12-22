@@ -364,7 +364,8 @@ export class LinkIndex {
       // own error()): that's a guess, so leave it unlinked. Repeats within one module are fine.
       return new Set(imported.map((c) => moduleKey(c.path))).size === 1 ? imported : [];
     }
-    return cands.length === 1 ? cands : [];
+    // one candidate, or overloads of one name in one file (Swift and Kotlin overload by parameters)
+    return cands.length === 1 || cands.every((c) => c.path === cands[0].path && c.fn.name.replace(/@\d+$/, "") === cands[0].fn.name.replace(/@\d+$/, "")) ? cands : [];
   }
 
   private setTargets(test: string, next: Set<string>) {

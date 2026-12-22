@@ -172,7 +172,31 @@ export function searchFresh(repo: string, db: DB, query: string, limit = 20): Hi
     buildSearch(repo, db);
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('search_stale', '0')").run();
   }
-  return search(db, query, limit);
+  return search(db, query, limit).map((h) => (h.kind === "fn" ? { ...h, why: lineWhy(repo, db, h, query) ?? h.why } : h));
+}
+
+/** The line of a function that matched (its doc, a string, the code), with the words marked: not a token soup. */
+function lineWhy(repo: string, db: DB, h: Hit, query: string): string | null {
+  const f = db.prepare("SELECT start, end FROM functions WHERE id = ?").get(h.ref) as { start: number; end: number } | undefined;
+  if (!f) return null;
+  let lines: string[];
+  try {
+    lines = readFileSync(join(repo, h.path), "utf8").split("\n");
+  } catch {
+    return null;
+  }
+  const terms = (query.match(/[\p{L}\p{N}_]+/gu) ?? []).map((t) => t.toLowerCase()).filter((t) => t.length > 1);
+  const from = Math.max(0, f.start - 4); // a doc comment just above counts
+  let best: { i: number; n: number } | null = null;
+  for (let i = from; i < Math.min(lines.length, f.end); i++) {
+    const l = lines[i].toLowerCase();
+    const n = terms.filter((t) => l.includes(t)).length;
+    if (n && (!best || n > best.n)) best = { i, n };
+  }
+  if (!best) return null;
+  const text = lines[best.i].trim().slice(0, 140);
+  const marked = terms.reduce((acc, t) => acc.replace(new RegExp(`(${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi"), "[$1]"), text);
+  return `${best.i + 1}: ${marked}`;
 }
 
 export function renderHits(hits: Hit[], query: string): string {
