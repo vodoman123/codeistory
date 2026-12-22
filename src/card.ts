@@ -19,12 +19,18 @@ import { findings as findingsOf, type Finding } from "./infer.ts";
 import { describeStale, staleDocRows } from "./docs.ts";
 import { DEFAULT_LANES, laneOf, laneOfV1, laneReasons, lookRisk, type LaneResult } from "./lanes.ts";
 import * as owners from "./owners.ts";
-import { initParsers, isSourcePath, isTestPath } from "./parse.ts";
+import { initParsers, isSourcePath, isTestPath, type FileFacts } from "./parse.ts";
+import { collectEntries } from "./entries.ts";
+import { linkUiTests } from "./uitests.ts";
+import { loadShots } from "./shots.ts";
 import { FactsCache, wantedChange } from "./replay.ts";
 import { applyStep, gapsOf, snapOf, sourceIds, type FileChange, type Snap, type StepEvent } from "./step.ts";
 import { UserError, connect, type DB } from "./store.ts";
 
 const GAP_TEXT: Record<string, string> = { "no-tests": "no tests", "no-doc": "no doc" };
+
+/** Build, dev and test tooling near the repo root: scripts/, tools/, dev/, bin/, e2e/, .github/, fastlane/. */
+export const isTooling = (path: string) => /^(?:[^/]+\/)?(scripts?|tools|dev|bin|e2e|\.github|fastlane)\//.test(path);
 
 export interface CardItem {
   id: string;
@@ -198,6 +204,20 @@ export async function buildCard(repo: string, range: CardRange, opts: { lanes?: 
 }
 
 /** One card: from the state at `range.base` to `range.head`. Leaves `state` at the head. */
+/** UI tests per function id (a screen's own function, or every function of a page its scripts open). */
+function uiTestsOf(links: LinkIndex, apps: ReturnType<typeof loadWorkspace>["apps"], repo: string): Map<string, string[]> {
+  const facts = new Map<string, FileFacts>();
+  for (const p of links.paths()) {
+    const f = links.facts(p);
+    if (f) facts.set(p, f);
+  }
+  const out = new Map<string, string[]>();
+  for (const t of linkUiTests(facts, collectEntries(apps, facts, links), loadShots(repo))) {
+    for (const id of t.entry.targetId ? [t.entry.targetId] : links.idsOf(t.entry.path)) out.set(id, [...new Set([...(out.get(id) ?? []), t.test])]);
+  }
+  return out;
+}
+
 export function cardStep(state: CardState, range: CardRange, opts: { lanes?: number } = {}): Card {
   const { repo, db, cache, links, snaps } = state;
   // Where the base sits in the change map, so past fixes stop there. Before the first commit there is no past.
@@ -233,12 +253,18 @@ export function cardStep(state: CardState, range: CardRange, opts: { lanes?: num
     changes.push({ path: c.path, from, facts });
   }
 
+  // UI tests run screens from outside, so no call links them: the same linker cis show uses, on the code before
+  // and after the change, so a screen with UI tests is never "no tests" and a removed UI test is a lost test
+  const ws = loadWorkspace(repo, gitlog.listFiles(repo), isSourcePath);
+  const uiBefore = uiTestsOf(links, ws.apps, repo);
   const { events, files } = applyStep(links, snaps, changes, () => ++state.lid);
+  const uiAfter = uiTestsOf(links, ws.apps, repo);
+  const withUi = (snap: Snap | null, ui: Map<string, string[]>) => (snap ? { ...snap, tests: [...new Set([...snap.tests, ...(ui.get(snap.fid) ?? [])])].sort() } : null);
   const items: CardItem[] = [];
   const closed: Card["closed"] = [];
   for (const e of events) {
-    const before = e.kind === "added" ? null : e.before;
-    const after = e.kind === "removed" ? null : e.after;
+    const before = withUi(e.kind === "added" ? null : e.before, uiBefore);
+    const after = withUi(e.kind === "removed" ? null : e.after, uiAfter);
     const now = (after ?? before)!;
     const name = now.fid.split("::")[1].replace(/@\d+$/, "");
     const gapsBefore = before ? gapsOf(before) : [];
@@ -325,14 +351,19 @@ export function cardStep(state: CardState, range: CardRange, opts: { lanes?: num
       return { id: i.id, name: i.name, path: i.path, reason, risk };
     })
     .filter((w) => w.risk > 0)
-    .sort((a, b) => b.risk - a.risk || a.id.localeCompare(b.id))
+    // the product's code first: build, dev and test tooling only when there isn't enough of it to fill the list
+    .sort((a, b) => Number(isTooling(a.path)) - Number(isTooling(b.path)) || b.risk - a.risk || a.id.localeCompare(b.id))
     .slice(0, 3);
 
   items.sort((a, b) => notability(b) - notability(a) || b.lines - a.lines || a.id.localeCompare(b.id));
 
   const fixBeforeReview: Card["fixBeforeReview"] = [];
+  // tooling's gaps only when the change is nothing but tooling; a missing doc is never a reason to hold a review
+  // (it stays in the full list, --all)
+  const onlyTooling = items.every((i) => isTooling(i.path));
   for (const i of items) {
-    for (const g of i.gapsOpened) fixBeforeReview.push({ id: i.id, name: i.name, problem: GAP_TEXT[g] });
+    if (isTooling(i.path) && !onlyTooling) continue;
+    for (const g of i.gapsOpened) if (g !== "no-doc") fixBeforeReview.push({ id: i.id, name: i.name, problem: GAP_TEXT[g] });
     if (i.lostTests.length) fixBeforeReview.push({ id: i.id, name: i.name, problem: `lost tests: ${i.lostTests.join(", ")}` });
     // A function this change edits, whose doc (comment or Markdown) wasn't updated after it (#17).
     if (range.head === null && i.kind !== "removed") {

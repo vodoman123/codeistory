@@ -26,9 +26,10 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DB } from "./store.ts";
+import { devServer } from "./stack.ts";
 import { UserError } from "./store.ts";
 
 export const CONFIG_FILE = "codeistory.shots.json";
@@ -41,6 +42,8 @@ export interface ShotsConfig {
   params?: Record<string, string>;
   requests?: Record<string, { json?: unknown; form?: Record<string, string>; headers?: Record<string, string> }>;
   skip?: string[];
+  /** UI-test screenshots to screens, for names that don't say which screen: { "android-*-room*": "Room" } (glob → screen) */
+  map?: Record<string, string>;
 }
 
 export interface Shot {
@@ -60,6 +63,8 @@ export interface Shot {
   contentType?: string;
   body?: string; // the response, redacted and trimmed
   note?: string; // why it wasn't taken, or what's odd
+  source?: "browser" | "tests"; // taken by cis shots, or imported from UI-test screenshots (cis shots --from)
+  gallery?: { image: string; name: string; at: string; test?: string }[]; // UI-test screenshots of this screen, newest first
   commit?: string; // the commit the app was running from (#69); "-dirty" when the working tree had changes
   signedIn?: boolean; // taken with a session (the screen sends visitors to sign in)
 }
@@ -133,8 +138,10 @@ export function starterConfig(repo: string, db: DB): ShotsConfig {
     try {
       pkg = readFileSync(join(repo, dir, "package.json"), "utf8");
     } catch {}
-    const guess = /\bvite\b/.test(pkg) ? 5173 : a.screens === 0 && !pkg ? 8000 : port++;
-    out.apps![a.app] = `http://localhost:${guess}`;
+    // the framework's default or the port its scripts set (Expo 8081, Vite 5173, Next 3000, Django 8000…)
+    const known = devServer(repo, dir);
+    const guess = known ? known.url : `http://localhost:${/\bvite\b/.test(pkg) ? 5173 : a.screens === 0 && !pkg ? 8000 : port++}`;
+    out.apps![a.app] = guess;
   }
   out.skip = [];
   return out;
@@ -454,7 +461,12 @@ export function saveShots(repo: string, shots: Shot[]) {
     if (!old.commit || old.commit === commit) continue;
     const h = join(dir, "history", old.commit);
     mkdirSync(h, { recursive: true });
-    if (old.image && existsSync(join(dir, old.image))) copyFileSync(join(dir, old.image), join(h, old.image));
+    // images can sit in subfolders (tests/… for UI-test screenshots): keep the same layout under history/
+    for (const img of [old.image, ...(old.gallery ?? []).map((g) => g.image)]) {
+      if (!img || !existsSync(join(dir, img))) continue;
+      mkdirSync(dirname(join(h, img)), { recursive: true });
+      copyFileSync(join(dir, img), join(h, img));
+    }
     const mf = join(h, "manifest.json");
     const kept: Shot[] = existsSync(mf) ? JSON.parse(readFileSync(mf, "utf8")) : [];
     writeFileSync(mf, JSON.stringify([...kept.filter((k) => !(k.app === old.app && k.label === old.label && k.path === old.path)), old], null, 1));

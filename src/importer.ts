@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { claudeBin } from "./builder.ts";
 import { coverage, flowsOfRepo, loadReqs, setStatus } from "./reqs.ts";
 import { loadConfig, loadShots, CONFIG_FILE } from "./shots.ts";
+import { appLines, testRunners } from "./stack.ts";
 import type { DB } from "./store.ts";
 import * as views from "./views.ts";
 import { suites, TESTS_FILE, runTests, testsFor } from "./watch.ts";
@@ -54,26 +55,41 @@ export async function importView(repo: string, db: DB, opts: { app?: string; env
   const cov = reqs.length ? coverage(repo, db, { app: opts.app }) : null;
   const found: Found[] = [];
   const fns = (db.prepare("SELECT COUNT(*) AS n FROM functions").get() as { n: number }).n;
-  found.push({ key: "code", title: `${apps.length} app${apps.length === 1 ? "" : "s"}, ${flows.length} flows`, detail: `${apps.map((a: any) => a.name).slice(0, 4).join(", ")} · ${fns} functions`, ok: flows.length > 0, hint: flows.length ? null : "No routes, pages or handlers found: is this the repo's root?" });
+  // the main app first; a folder of small functions as one line ("12 Supabase functions")
+  const screens = (n: string) => (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE app = ? AND kind = 'screen'").get(n) as { n: number }).n;
+  const lines = appLines(apps.map((a: any) => ({ name: a.name, dir: a.dir ?? "", files: a.files ?? 0, functions: a.functions ?? 0 })), screens);
+  found.push({ key: "code", title: `${lines.length} app${lines.length === 1 ? "" : "s"}, ${flows.length} flows`, detail: `${lines.map((l) => l.label).slice(0, 4).join(", ")}${lines.length > 4 ? ", …" : ""} · ${fns} functions`, ok: flows.length > 0, hint: flows.length ? null : "No routes, pages or handlers found: is this the repo's root?" });
 
   const testFiles = (db.prepare("SELECT path FROM files WHERE is_test = 1").all() as { path: string }[]).map((r) => r.path);
   const ss = suites(repo, testFiles);
   const ran = cov?.totals.testsRun ?? null;
+  // which runner, read from the project (test script, dependencies, pytest config, Gradle, Xcode test targets)
+  const runners = testRunners(repo, apps.map((a: any) => a.dir ?? ""));
+  const missing = runners.filter((r) => r.installed === false);
   found.push({
     key: "tests",
     title: `${testFiles.length} test file${testFiles.length === 1 ? "" : "s"}`,
-    detail: ss.length ? `${[...new Set(ss.map((s) => s.kind))].join(", ")}${ran ? ` · last run ${ran.slice(0, 10)}` : " · not run yet"}` : testFiles.some((f) => f.endsWith(".py")) ? "pytest isn't installed here (no .venv)" : testFiles.length ? "vitest isn't installed here" : "none yet",
-    ok: ss.length > 0,
-    hint: ss.length ? null : testFiles.length ? `Install the dependencies, or say how to run them (in Docker, say) in ${TESTS_FILE}` : "Tests the agent writes will prove the criteria",
+    detail: runners.length
+      ? `${runners.map((r) => `${r.name}${r.root !== "." ? ` in ${r.root}` : ""}`).join(", ")}${missing.length ? ` · ${missing.map((r) => r.name).join(", ")} not installed here` : ran ? ` · last run ${ran.slice(0, 10)}` : " · not run yet"}`
+      : ss.length ? `${[...new Set(ss.map((s) => s.kind))].join(", ")}` : testFiles.length ? "runner unknown" : "none yet",
+    ok: ss.length > 0 || runners.some((r) => r.installed !== false),
+    hint: missing.length ? `Install the dependencies (${missing.map((r) => r.how).join("; ")}), or say how to run them in ${TESTS_FILE}` : runners.length || ss.length ? null : testFiles.length ? `Say how to run them in ${TESTS_FILE}` : "Tests the agent writes will prove the criteria",
   });
 
   const shots = loadShots(repo);
   const cfg = loadConfig(repo);
-  found.push({ key: "captures", title: `${shots.filter((s) => s.kind === "screen").length} pages, ${shots.filter((s) => s.kind === "api").length} responses captured`, detail: cfg ? "from the running app" : "no capture setup yet", ok: shots.length > 0, hint: shots.length ? null : cfg ? "Start the dev server, then Capture" : `cis shots writes ${CONFIG_FILE}` });
+  // a SwiftUI / Compose app can't be screenshotted by a browser: its UI tests' screenshots are the captures
+  const paths = (db.prepare("SELECT path FROM files").all() as { path: string }[]).map((r) => r.path);
+  const native = paths.filter((p) => /\.(swift|kts?)$/.test(p)).length > paths.filter((p) => /\.[jt]sx?$|\.py$/.test(p)).length;
+  if (native) {
+    const fromTests = shots.filter((s) => s.source === "tests");
+    const n = fromTests.reduce((a, s) => a + (s.gallery?.length ?? 0), 0);
+    found.push({ key: "captures", title: fromTests.length ? `${n} screenshot${n === 1 ? "" : "s"} of ${fromTests.length} screen${fromTests.length === 1 ? "" : "s"}` : "No screenshots yet", detail: "from your UI tests (XCUITest, Android tests)", ok: fromTests.length > 0, hint: fromTests.length ? null : "Run cis shots --from <the folder your UI tests save screenshots to>; no dev server needed" });
+  } else found.push({ key: "captures", title: `${shots.filter((s) => s.kind === "screen").length} pages, ${shots.filter((s) => s.kind === "api").length} responses captured`, detail: cfg ? "from the running app" : "no capture setup yet", ok: shots.length > 0, hint: shots.length ? null : cfg ? "Start the dev server, then Capture" : `cis shots writes ${CONFIG_FILE}` });
 
   const urls = Object.entries(cfg?.apps ?? {});
   const up = await Promise.all(urls.map(async ([a, u]) => [a, u, await reachable(u)] as const));
-  found.push({ key: "servers", title: up.some((x) => x[2]) ? `Dev server${up.filter((x) => x[2]).length === 1 ? "" : "s"} running` : "No dev server running", detail: up.length ? up.map(([a, u, ok]) => `${a} ${u}${ok ? "" : " (down)"}`).join(" · ") : "used for screenshots and responses", ok: up.some((x) => x[2]), hint: up.some((x) => x[2]) ? null : "Start it to capture pages; nothing else needs it" });
+  if (!native) found.push({ key: "servers", title: up.some((x) => x[2]) ? `Dev server${up.filter((x) => x[2]).length === 1 ? "" : "s"} running` : "No dev server running", detail: up.length ? up.map(([a, u, ok]) => `${a} ${u}${ok ? "" : " (down)"}`).join(" · ") : "used for screenshots and responses", ok: up.some((x) => x[2]), hint: up.some((x) => x[2]) ? null : "Start it to capture pages; nothing else needs it" });
 
   try {
     const T = await import("./trackers.ts");

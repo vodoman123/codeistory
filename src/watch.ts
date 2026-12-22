@@ -12,12 +12,14 @@
  *                   "before": "docker compose cp backend/app backend:/app/backend/",   optional: e.g. code baked into an image
  *                   "after": "docker compose cp backend:/tmp/junit.xml {junit}" } ] }
  * {files}, {names} and {junit} are filled in shell-quoted: the test files, the test names (joined for pytest -k
- * or vitest -t), and where the JUnit report must end up.
+ * or vitest -t), and where the JUnit report must end up. For Xcode and Gradle: {xcresult} is where a result
+ * bundle must end up (read instead of {junit}), {only-testing} is -only-testing:<target>/<Class>/<method> per test
+ * (the target is the test file's folder), and {gradle-tests} is --tests '*.<Class>.<method>' per test.
  */
 
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, watch as fsWatch, writeFileSync, mkdirSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { existsSync, readFileSync, rmSync, watch as fsWatch, writeFileSync, mkdirSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
 import { appData, type AppData, type State } from "./app.ts";
 import { build } from "./indexer.ts";
 import { loadReqs, readJunit, reqImpact, testRef, testsNaming } from "./reqs.ts";
@@ -108,19 +110,32 @@ export async function runTests(repo: string, db: DB, tests: { file: string; name
     const files = [...new Set(mine.map((t) => relative(join(repo, s.root), join(repo, t.file))))];
     const names = [...new Set(mine.map((t) => t.name))];
     const joined = s.kind === "vitest" ? names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") : s.kind === "pytest" ? names.join(" or ") : names.join(" or ");
-    const fill = (c: string) => c.replace(/\{files\}/g, files.map(q).join(" ")).replace(/\{names\}/g, q(joined)).replace(/\{junit\}/g, q(junit));
+    // Xcode writes a result bundle, not JUnit XML; xcodebuild refuses to overwrite one
+    const xcresult = join(repo, ".codeistory", `recheck-${i}.xcresult`);
+    rmSync(xcresult, { recursive: true, force: true });
+    // -only-testing:<target>/<Class>/<method> (the target is the test file's folder) · --tests '*.Class.method'
+    const onlyTesting = mine.map((t) => { const [cls, m] = splitTest(t.name); return `-only-testing:${q(`${basename(dirname(t.file))}/${cls}${m ? `/${m}` : ""}`)}`; }).join(" ");
+    const gradleTests = mine.map((t) => `--tests ${q(`*${t.name.replace(/`/g, "")}`)}`).join(" ");
+    const fill = (c: string) => c.replace(/\{files\}/g, files.map(q).join(" ")).replace(/\{names\}/g, q(joined)).replace(/\{junit\}/g, q(junit)).replace(/\{xcresult\}/g, q(xcresult)).replace(/\{only-testing\}/g, onlyTesting).replace(/\{gradle-tests\}/g, gradleTests);
     const cwd = join(repo, s.cwd);
     if (s.before) await sh(fill(s.before), cwd);
     const r = await sh(fill(s.run), cwd);
     if (s.after) await sh(fill(s.after), cwd);
-    if (!existsSync(junit)) {
+    const report = existsSync(junit) ? junit : existsSync(xcresult) ? xcresult : null;
+    if (!report) {
       notes.push(`${s.kind} in ${s.root} wrote no report (exit ${r.code}): ${r.out.trim().split("\n").slice(-2).join(" ").slice(0, 200)}`);
       continue;
     }
-    const res = readJunit(repo, [junit], db);
+    const res = readJunit(repo, [report], db);
     ran += res.length;
   }
   return { ran, note: notes.join("; ") || null };
+}
+
+/** "ShopTests.testBuy" → ["ShopTests", "testBuy"]; a bare name is its own class part. */
+function splitTest(name: string): [string, string | null] {
+  const i = name.lastIndexOf(".");
+  return i > 0 ? [name.slice(0, i), name.slice(i + 1)] : [name, null];
 }
 
 /** The tests that prove the criteria of these requirements: named by id, or listed in a criterion's tests:. */

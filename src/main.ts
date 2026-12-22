@@ -8,7 +8,7 @@ import { buildCard, renderCard, resolveRange } from "./card.ts";
 import { e2eFlow, renderE2E, type FlowStart } from "./e2e.ts";
 import { flowOf, renderFlow } from "./flow.ts";
 import { build } from "./indexer.ts";
-import { initParsers } from "./parse.ts";
+import { initParsers, SUPPORTED_LANGUAGES } from "./parse.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect, UserError } from "./store.ts";
@@ -38,6 +38,9 @@ Commands:
   status                           what the index holds
   tui                              the same, by keyboard in the terminal: map, files, functions, flows, card
   view [--app A] [--no-open]       the codebase as a picture: a map of each app and its flows (one local HTML file)
+  link <function|entry|words> [--open]
+                                   a link to the page's section on it: its flow, the step highlighted, and the
+                                   screenshot beside it (the running cis serve, else the local file)
   reqs [app]                       requirements: flows covered by confirmed ones, criteria verified, drift
   reqs draft <app> [--record f]    flows no requirement names, for a model to draft from; --record checks and writes
   reqs import [--dry-run]          sync with the trackers you use (GitHub, Jira, Linear, GitLab, Azure Boards,
@@ -47,7 +50,7 @@ Commands:
   reqs trackers                    which trackers were found, and what's needed to read and write them
   reqs push <id> [--to jira]       create a ticket for a requirement written here
   reqs link [--record f]           imported requirements to link to flows and lines, for a model; --record checks
-  reqs verify [--junit report.xml] test results for criteria; then what a model should judge (code, screens, API)
+  reqs verify [--junit report.xml|Run.xcresult|build/test-results/**/*.xml] test results for criteria; then what a model should judge (code, screens, API)
   reqs verdict --record f          check and store a model's verdicts
   reqs confirm|change|reject <id>  set a requirement's status (confirm records the code it was agreed against)
   reqs new "<title>" [--flow F]    write a proposed requirement
@@ -68,6 +71,8 @@ Commands:
                                    and the code map at /map
   launch [app] [--out dir]         a launch readiness review per app, drafted from the code: verdict, risks with
                                    evidence, journeys with screenshots, how it's run, open questions (md + html)
+  shots --from <folder>            attach screenshots your UI tests saved (XCUITest, Android, Playwright…) to the
+                                   screens they show; names are matched, never guessed (repeatable)
   shots [--init] [--only screens|api] [--app A]
                                    screenshots of every screen (Playwright) and responses of API routes (GET only
                                    unless configured), from a running app; addresses and login in codeistory.shots.json
@@ -130,6 +135,8 @@ export async function main(argv: string[]): Promise<number> {
       since: { type: "string" },
       history: { type: "boolean", default: false },
       "no-open": { type: "boolean", default: false },
+      open: { type: "boolean", default: false },
+      from: { type: "string", multiple: true },
       "no-comment": { type: "boolean", default: false },
       "no-watch": { type: "boolean", default: false },
       window: { type: "string" },
@@ -180,6 +187,12 @@ export async function main(argv: string[]): Promise<number> {
           `Indexed ${stats.functions} functions in ${stats.files} files (${stats.testFiles} test files) in ${stats.seconds}s. ` +
             `Coverage: ${stats.coverageReports.join(", ") || "none"}.`,
         );
+        if (stats.skipped.length) {
+          const n = stats.skipped.reduce((a, [, c]) => a + c, 0);
+          const what = stats.skipped.slice(0, 4).map(([ext, c]) => `${c} ${ext}`).join(", ") + (stats.skipped.length > 4 ? ", …" : "");
+          print(`Skipped ${n} file${n === 1 ? "" : "s"} codeistory can't read yet (${what}): it reads ${SUPPORTED_LANGUAGES}.`);
+          if (n > stats.files) print("Most of this repo's code isn't in the index, so the map, cards and flows leave it out.");
+        }
         const h = stats.history;
         if (!h) print("Change map: not built. `cis index --history` replays every commit (add --since <date> on big repos).");
         else if (!h.commits) print("Change map: up to date.");
@@ -249,7 +262,13 @@ export async function main(argv: string[]): Promise<number> {
       const db = connect(repo);
       const depth = values.depth !== undefined ? Number(values.depth) : undefined;
       // An entry point by its label ("GET /users", "screen /cart"): end to end.
-      const entries = views.entryRows(db, values.app).filter((e) => e.label.toLowerCase() === query.toLowerCase());
+      const entries = views.matchEntries(views.entryRows(db, values.app), query);
+      if (entries.length > 1 && new Set(entries.map((e) => e.label)).size > 1 && !values.all) {
+        // one name, several screens (a SwiftUI and a Compose "Room"): say which, don't pick
+        print(`'${query}' is ${entries.length} screens; pick one:`);
+        for (const e of entries) print(`  cis flow "${e.label}"   ${e.path}:${e.line}`);
+        return 2;
+      }
       if (entries.length) {
         if (new Set(entries.map((e) => e.app)).size > 1 && !values.app) {
           print(`'${query}' is an entry point in ${new Set(entries.map((e) => e.app)).size} apps; pick one with --app:`);
@@ -550,9 +569,13 @@ export async function main(argv: string[]): Promise<number> {
       const Q = await import("./questions.ts");
       const qs = Q.questions(repo, db);
       const cov = reqs.length ? R.coverage(repo, db) : null;
-      print(`Found ${apps.length} app${apps.length === 1 ? "" : "s"}, ${flows.length} flows, ${stats.functions} functions (${stats.testFiles} test files).`);
+      const { appLines, testRunners, runnerText } = await import("./stack.ts");
+      const screensOf = (n: string) => (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE app = ? AND kind = 'screen'").get(n) as { n: number }).n;
+      const lines = appLines((apps as any[]).map((a) => ({ name: a.name, dir: a.dir ?? "", files: a.files ?? 0, functions: a.functions ?? 0 })), screensOf);
+      const runners = testRunners(repo, (apps as any[]).map((a) => a.dir ?? ""));
+      print(`Found ${lines.length} app${lines.length === 1 ? "" : "s"} (${lines.slice(0, 4).map((l) => l.label).join(", ")}${lines.length > 4 ? ", …" : ""}), ${flows.length} flows, ${stats.functions} functions (${stats.testFiles} test files${runners.length ? `, run with ${runnerText(runners)}` : ""}).`);
       print(reqs.length ? `Requirements: ${reqs.length}, covering ${cov!.flows.filter((f) => f.reqs.length).length} of ${flows.length} flows.` : "No requirements yet: /codeistory:reqs in Claude Code drafts them from the code.");
-      if (shots) print(shots[0].toUpperCase() + shots.slice(1) + ".");
+      if (shots) print(shots[0].toUpperCase() + shots.slice(1).replace(/\.+$/, "") + ".");
       print(qs.length ? `${qs.length} question${qs.length === 1 ? "" : "s"} only you can answer: ${[...new Set(qs.map((q) => q.kind))].join(", ")}.` : "No open questions.");
       db.close();
       const { serve } = await import("./serve.ts");
@@ -578,7 +601,7 @@ export async function main(argv: string[]): Promise<number> {
       }
       const qs = Q.questions(repo, db, { app: values.app, all: values.all });
       if (values.json) printJson(qs);
-      else print(Q.renderQuestions(qs, limit ?? 20));
+      else print(Q.renderQuestions(qs, limit ?? 20, Q.uncheckedCode(db)));
       return 0;
     }
     case "watch": {
@@ -626,7 +649,15 @@ export async function main(argv: string[]): Promise<number> {
         print(`Wrote ${p}. Set each app's local address (guessed), and "login" if screens need a session. Then run \`cis shots\` with the app running.`);
         return 0;
       }
-      if (!loadConfig(repo)) throw new UserError(`No ${CONFIG_FILE}: run \`cis shots --init\` first.`);
+      if (values.from?.length) {
+        // screenshots the UI tests already saved: attached to the screens they show
+        const { importShots, renderImport } = await import("./testshots.ts");
+        const r = importShots(repo, db, values.from.map((f) => resolve(f)));
+        if (values.json) printJson(r);
+        else print(renderImport(r));
+        return 0;
+      }
+      if (!loadConfig(repo)) throw new UserError(`No ${CONFIG_FILE}: run \`cis shots --init\` first, or \`cis shots --from <folder>\` to use screenshots your UI tests saved.`);
       const only = values.only === "screens" || values.only === "api" ? values.only : undefined;
       const r = await takeShots(repo, db, { only, app: values.app, allowRemote: values["allow-remote"], progress: values.json ? undefined : (m) => process.stderr.write(`${m}\n`) });
       if (values.json) printJson(r.shots);
@@ -755,6 +786,19 @@ export async function main(argv: string[]): Promise<number> {
       }
       return 0;
     }
+    case "link": {
+      const { deepLink, renderLink } = await import("./deeplink.ts");
+      const target = rest.join(" ");
+      const l = await deepLink(repo, connect(repo), target);
+      if (values.json) printJson(l);
+      else print(renderLink(l));
+      if (values.open) {
+        const { spawn } = await import("node:child_process");
+        const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+        spawn(opener, [l.url], { stdio: "ignore", detached: true }).unref();
+      }
+      return 0;
+    }
     case "action": {
       const { runAction } = await import("./action.ts");
       const r = await runAction(repo, { comment: !values["no-comment"] });
@@ -767,9 +811,15 @@ export async function main(argv: string[]): Promise<number> {
       return await new Promise<number>(() => {}); // stdio server: runs until the client disconnects
     }
     case "apps": {
-      const apps = views.appRows(connect(repo));
+      const db = connect(repo);
+      const apps = views.appRows(db);
       if (values.json) printJson(apps);
-      else print(views.renderApps(apps));
+      else {
+        // the main app first; a folder of small apps (Supabase functions) as one line, like cis import
+        const { appLines } = await import("./stack.ts");
+        const screensOf = (n: string) => (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE app = ? AND kind = 'screen'").get(n) as { n: number }).n;
+        print(views.renderApps(apps, appLines(apps.map((a) => ({ name: a.name, dir: a.dir ?? "", files: a.files, functions: a.functions })), screensOf)));
+      }
       return 0;
     }
     case "history": {

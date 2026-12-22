@@ -89,6 +89,20 @@ export interface EntryRow {
   gaps: string[];
 }
 
+/**
+ * Entries a label names: exactly, or a screen by its bare name ("Players" for "screen Players"), or every
+ * platform's screen of that name ("screen Room" → "screen Room (iOS)" and "screen Room (Android)").
+ */
+export function matchEntries(rows: EntryRow[], query: string): EntryRow[] {
+  const q = query.trim().toLowerCase();
+  const exact = rows.filter((e) => e.label.toLowerCase() === q);
+  if (exact.length) return exact;
+  const withScreen = q.startsWith("screen ") ? q : `screen ${q}`;
+  const screen = rows.filter((e) => e.label.toLowerCase() === withScreen);
+  if (screen.length) return screen;
+  return rows.filter((e) => e.label.toLowerCase().startsWith(`${withScreen} (`));
+}
+
 export function entryRows(db: DB, app?: string): EntryRow[] {
   const name = app ? findApp(db, app).app.name : null;
   const rows = (name ? db.prepare("SELECT * FROM entries WHERE app = ?").all(name) : db.prepare("SELECT * FROM entries").all()) as any[];
@@ -123,8 +137,19 @@ export function renderEntries(rows: EntryRow[], limit = 40): string {
   return out.join("\n");
 }
 
-export function renderApps(apps: AppRow[]): string {
+export function renderApps(apps: AppRow[], lines?: { label: string; names: string[] }[]): string {
   if (!apps.length) return "No apps found (run `cis index`).";
+  // in the order people read them, a folder of small apps folded into one row
+  if (lines) {
+    const byName = new Map(apps.map((a) => [a.name, a]));
+    const folded: AppRow[] = [];
+    for (const l of lines) {
+      const rows = l.names.map((n) => byName.get(n)).filter((a): a is AppRow => !!a);
+      if (rows.length === 1) folded.push(rows[0]);
+      else if (rows.length) folded.push({ ...rows[0], name: l.label, dir: rows[0].dir.slice(0, rows[0].dir.lastIndexOf("/")) || ".", files: rows.reduce((s, a) => s + a.files, 0), functions: rows.reduce((s, a) => s + a.functions, 0), untested: rows.reduce((s, a) => s + a.untested, 0), dependsOn: [] });
+    }
+    apps = folded;
+  }
   const nw = Math.min(Math.max(...apps.map((a) => a.name.length)), 36);
   const dw = Math.min(Math.max(...apps.map((a) => (a.dir || ".").length)), 36);
   const out = [`${"app".padEnd(nw)}  ${"folder".padEnd(dw)}  ${"kind".padEnd(7)}  ${"files".padStart(5)}  ${"fns".padStart(5)}  ${"untested".padStart(8)}  uses`];
@@ -266,6 +291,8 @@ export function functionDetail(db: DB, row: any) {
     exported: !!row.exported,
     hasDoc: !!row.has_doc,
     tests: JSON.parse(row.tests) as string[],
+    // tests that run it from outside: a UI test of its screen, a browser script opening its page
+    uiTests: (db.prepare("SELECT DISTINCT et.test FROM entry_tests et JOIN entries e ON e.app = et.app AND e.label = et.label AND e.path = et.path WHERE e.target_id = ? OR (e.module = 1 AND e.path = ? AND e.path LIKE '%.htm%')").all(row.id, row.path) as { test: string }[]).map((r) => r.test),
     coverage: row.cov_lines === null ? null : { lines: row.cov_lines as number, hit: row.cov_hit as number },
     commits: row.commits as number,
     fixCommits: row.fix_commits as number,
@@ -301,7 +328,7 @@ export function renderFunction(d: FunctionDetail): string {
   ];
   const row = (label: string, value: string) => out.push(`  ${label.padEnd(10)} ${value}`);
   row("signature", d.signature || "—");
-  row("tests", d.tests.length ? d.tests.join(", ") : d.indirectTests.length ? `none of its own; reached from tested ${d.indirectTests.slice(0, 3).map((x) => `${x.via.split("::")[1]}()`).join(", ")}${d.indirectTests.length > 3 ? " …" : ""} (indirect)` : "none found");
+  row("tests", d.tests.length ? d.tests.map((t: string) => (d.uiTests.includes(t) ? `${t} (UI test)` : t)).join(", ") : d.indirectTests.length ? `none of its own; reached from tested ${d.indirectTests.slice(0, 3).map((x) => `${x.via.split("::")[1]}()`).join(", ")}${d.indirectTests.length > 3 ? " …" : ""} (indirect)` : "none found");
   if (!d.coverage) row("coverage", "no report");
   else if (!d.coverage.lines) row("coverage", "no executable lines in report");
   else row("coverage", `${Math.round((100 * d.coverage.hit) / d.coverage.lines)}% of ${d.coverage.lines} lines`);

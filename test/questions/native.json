@@ -1,0 +1,18 @@
+[
+  { "q": "how does the shop work", "flow": ["screen Shop"] },
+  { "q": "how does buying work", "flow": ["screen Shop"] },
+  { "q": "how is a new note created", "flow": ["screen Home (iOS)", "screen Home (Android)"], "why": "AnalyticsEvent.noteCreated names the action without doing it" },
+  { "q": "how are notes loaded", "flow": ["screen Home (iOS)", "screen Home (Android)"] },
+  { "q": "how does sharing a note work", "flow": ["screen Home (Android)"] },
+  { "q": "how does a phone join", "notSure": true, "why": "only joinNames matches ('iPhone' isn't 'phone', and joining names isn't a phone joining): not sure" },
+  { "q": "how is a note shared", "flow": ["screen Home (Android)"], "why": "removeNote's doc mentions sharing only in an if clause" },
+  { "q": "how does the settings sheet work", "flow": ["screen Settings sheet"] },
+  { "q": "how do settings work", "flow": ["screen Settings sheet", "screen Settings"] },
+  { "q": "how does the note list work", "flow": ["screen Note list (iOS)", "screen Note list (Android)"] },
+  { "q": "how does the editor work", "flow": ["screen Editor"] },
+  { "q": "what does the TV home screen show", "flow": ["screen TV home"] },
+  { "q": "how does sync get turned on", "flow": ["screen Settings sheet"], "step": "user toggles “Sync”" },
+  { "q": "what does the timer show during the countdown", "step": "when countdown" },
+  { "q": "what does the app show while syncing", "step": "when syncing" },
+  { "q": "how does asking for a refund work", "flow": ["screen Settings sheet"], "why": "the Shop's hint mentions refunds; the Settings sheet's button asks for one" }
+]

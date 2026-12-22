@@ -142,7 +142,7 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         const Q = await import("./questions.ts");
         const db = connect(repo);
         try {
-          return send(res, 200, "application/json", JSON.stringify({ questions: Q.questions(repo, db, { app }), todos: Q.todos(repo, db), answered: Object.keys(Q.loadDecisions(repo)).length }));
+          return send(res, 200, "application/json", JSON.stringify({ questions: Q.questions(repo, db, { app }), todos: Q.todos(repo, db), answered: Object.keys(Q.loadDecisions(repo)).length, unchecked: Q.uncheckedCode(db) }));
         } finally {
           db.close();
         }
@@ -241,6 +241,8 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
     server.once("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? new UserError(`port ${port} is in use (another cis serve?): pass --port`) : e));
     server.listen(port, "127.0.0.1", ok);
   });
+  // links (`cis link`, the MCP link tool) point at this server while it runs
+  (await import("./deeplink.ts")).recordServe(repo, port);
   const url = `http://127.0.0.1:${port}/${opts.open ? `#${opts.open}` : ""}`;
   process.stderr.write(`codeistory at ${url} (edits write to reqs/; Ctrl-C to stop)\n`);
   if (opts.watch !== false) {

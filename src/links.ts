@@ -18,7 +18,7 @@
 import { posix } from "node:path";
 import type { FileFacts, Fn } from "./parse.ts";
 
-const STRIP_EXT = [".d.ts", ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".py"];
+const STRIP_EXT = [".d.ts", ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".py", ".swift", ".kts", ".kt"];
 
 export function moduleKey(path: string): string {
   for (const ext of STRIP_EXT) {
@@ -331,9 +331,23 @@ export class LinkIndex {
     return undefined;
   }
 
+  /**
+   * A Swift call through a shared Kotlin framework's type (kmp:Framework.Type.method): the Kotlin function
+   * Type.method, when exactly one matches (overloads of it in one file count as one). Otherwise unlinked.
+   */
+  resolveBridged(spec: string): Entry[] {
+    const m = /^kmp:([^.]+)\.(\w+)\.(\w+)$/.exec(spec);
+    if (!m) return [];
+    const [, , type, method] = m;
+    const cands = (this.byShort.get(method) ?? []).filter((c) => /\.kts?$/.test(c.path) && !c.fn.nested && new RegExp(`(^|\\.)${type}\\.${method}(@\\d+)?$`).test(c.fn.name));
+    return cands.length && cands.every((c) => c.path === cands[0].path && c.fn.name.replace(/@\d+$/, "") === cands[0].fn.name.replace(/@\d+$/, "")) ? cands : [];
+  }
+
   resolve(callerPath: string, name: string): Entry[] {
-    // a Python call never runs a TypeScript function (a model class User() isn't the frontend's <User>)
-    const family = (p: string) => (p.endsWith(".py") ? "py" : "js");
+    if (name.startsWith("kmp:")) return this.resolveBridged(name);
+    // a Python call never runs a TypeScript function (a model class User() isn't the frontend's <User>); nor
+    // does Swift run Kotlin, or the reverse
+    const family = (p: string) => (p.endsWith(".py") ? "py" : p.endsWith(".swift") ? "swift" : /\.kts?$/.test(p) ? "kt" : "js");
     let cands = this.byShort.get(name)?.filter((c) => family(c.path) === family(callerPath));
     if (!cands?.length) return [];
     const same = cands.filter((c) => c.path === callerPath);
@@ -363,7 +377,8 @@ export class LinkIndex {
       // own error()): that's a guess, so leave it unlinked. Repeats within one module are fine.
       return new Set(imported.map((c) => moduleKey(c.path))).size === 1 ? imported : [];
     }
-    return cands.length === 1 ? cands : [];
+    // one candidate, or overloads of one name in one file (Swift and Kotlin overload by parameters)
+    return cands.length === 1 || cands.every((c) => c.path === cands[0].path && c.fn.name.replace(/@\d+$/, "") === cands[0].fn.name.replace(/@\d+$/, "")) ? cands : [];
   }
 
   private setTargets(test: string, next: Set<string>) {

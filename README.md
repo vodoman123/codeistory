@@ -20,6 +20,13 @@ readiness. See [Requirements](#requirements) for the loop, and [Roadmap](#roadma
 Needs Node 22.18 or later. No native dependencies: tree-sitter runs as WebAssembly and SQLite is
 built into Node.
 
+Reads **Python, TypeScript, JavaScript, Swift and Kotlin**. `cis index` says how many files of other code it
+skipped (Go, Rust, Java, …), so a repo it can only partly read doesn't look smaller than it is. Swift and
+Kotlin cover iOS, tvOS, macOS and Android apps and Kotlin Multiplatform: a SwiftUI view's `body` and a type's
+initializers answer to the type's name (`HomeView()`, `Room(host:)`), Xcode and Gradle test folders
+(`AppTests/`, `AppUITests/`, `src/test/`, `src/jvmTest/`) count as tests, and a Swift call never links to a
+Kotlin function or the reverse.
+
 ```sh
 npm install
 npm run build      # compiles src/ to dist/
@@ -57,6 +64,20 @@ with any model or script (an API-key path that calls the API directly is #36).
 
 The same MCP server (`cis mcp`) works with any MCP client, and gives coding agents the map before they edit:
 `show`, `history`, `card`, `entries`, `flow`, `map`, `apps`, `status`.
+
+Ask Claude how something works and the answer comes with a **link to the page's section on it**: the flow, the
+step highlighted, and the screenshot or live response beside it. The MCP `link` tool (and `cis link <what>`)
+takes a function, an entry point or a few words. A function opens the flow that reaches it: a chart box citing
+its lines if a model drew one, else the entry whose calls reach it in the fewest steps (preferring entries with a
+screenshot), drilled down to the function's own flow. The link points at a running `cis serve`, else at the
+local page, rebuilt when the index is newer.
+
+```text
+$ cis link "team required"
+file:///…/.codeistory/links/1cb85c185366.html
+  opens   flow "GET /users", which reaches loadUsers() through listUsers()
+  shows   its screenshot
+```
 
 ## On every pull request
 
@@ -309,6 +330,20 @@ that run in a container, goes in `codeistory.tests.json`:
 `{files}` and `{names}` are the test files (relative to `root`) and test names to run, and `{junit}` is where the
 JUnit report must end up. `--no-watch` turns it off.
 
+An iOS or Android app names its runners the same way. `{only-testing}` becomes Xcode's
+`-only-testing:<target>/<Class>/<method>` for each test (the target is the test file's folder), `{xcresult}` is where
+the result bundle must end up (read like a JUnit report), and `{gradle-tests}` becomes Gradle's
+`--tests '*.<Class>.<method>'`; Gradle's JUnit XML files can be concatenated into `{junit}`:
+
+```json
+{ "suites": [
+  { "root": ".", "match": "AppUITests/",
+    "run": "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' {only-testing} -resultBundlePath {xcresult} -quiet" },
+  { "root": "engine", "match": "engine/src/jvmTest/",
+    "run": "./gradlew :engine:jvmTest {gradle-tests} --quiet", "cwd": ".",
+    "after": "cat engine/build/test-results/jvmTest/*.xml > {junit}" } ] }
+```
+
 ### Bringing in an existing project
 
 `cis import` maps a project you already have, then asks only what the code can't settle, instead of asking you to confirm every drafted requirement:
@@ -428,6 +463,30 @@ guessed; add how to log in if pages need a session:
 On the full-stack FastAPI template: all 8 pages captured (4 signed in), all 6 GET routes answered, with ids
 filled from list responses.
 
+**Screenshots your UI tests already saved** (XCUITest, Android/Compose tests, Playwright, Maestro): no browser
+or dev server needed, which is the only way for a SwiftUI or Compose app.
+
+```sh
+cis shots --from build/screenshots              # a folder of PNG/JPEG files, searched recursively
+cis shots --from build/UITests.xcresult         # an Xcode result bundle: XCUITest attachments, each with its test
+```
+
+Each file is attached to the screen it shows, the newest copy of a name first, copied (never moved) into
+`.codeistory/shots`; the screen's section shows them beside its flow, with the test that took each one. Matching
+never guesses: a file attaches when its name starts with one screen's name after platform words and numbers
+(`shop_locked.png` → Shop, `android-1-room.png` → Room), or, when the name says nothing, when its folder or the
+XCTest class that took it does (`ShopTests` → Shop). A clear platform word (ios, iphone, ipad, tvos, android)
+keeps it to that platform's screens; "phone" or "web" doesn't count, since it could be another surface. The rest
+is listed in groups, with the line that attaches each group:
+
+```json
+{ "map": { "M~Mobile~Room~*": "Room", "android-tv-*-home*": "Home tv", "home-2*": "Home @ android" } }
+```
+
+(`@ <path part>` picks between screens of one name on two platforms.) Test results come the same way:
+`cis reqs verify --junit` takes an `.xcresult` for XCTest pass/fail, and Gradle's JUnit XML
+(`build/test-results/**/*.xml`) as it is, so criteria linked to Swift or Kotlin tests become verified or failing.
+
 ### Drill down, and search
 
 When a model has drawn them (`/codeistory:index-ai`), the Overview leads with the app's **main journey**: the
@@ -439,7 +498,8 @@ The search box (and `cis search <words>`, and the MCP `search` tool) finds code 
 means, ranked: function names split into words (`getUserByEmail` is "get user by email"), the words in its code,
 its string literals (error messages, log lines, SQL), its doc comment, and what models wrote about it (its
 summary and the chart boxes that cite it). Words match by prefix and stem ("passwords" finds "password"). A hit
-on a chart box opens that chart at the right level with the box highlighted; a function opens its file.
+on a chart box opens that chart at the right level with the box highlighted; a function opens its file. The
+address always names what's open (`#go=<flow or step>`, `#fn=<function>`), so any view can be copied and shared.
 
 ### How a function runs
 
@@ -463,7 +523,8 @@ serveStatic()                           src/middleware/serve-static/index.ts:38
 ```
 
 if/else-if chains, switch and match cases, loops, try/catch/finally, early returns and throws, and the calls
-on each path, for TypeScript, JavaScript and Python. A function that returns a function (middleware, hooks)
+on each path, for TypeScript, JavaScript, Python, Swift (`guard`, `switch`, `do`/`catch`) and Kotlin (`when`,
+expression bodies). A function that returns a function (middleware, hooks)
 shows the returned function's flow. Conditions are shown as written; plain-language labels come from the
 AI layer (#37). End-to-end flows across functions, from an entry point, are next (#31, #32).
 
@@ -551,9 +612,9 @@ model's what-if pass.
 | Kind | Found from |
 |---|---|
 | routes | `app.get('/x', handler)` and friends (Express, Hono, Fastify, Koa, `app.on(method, path)`), Next.js `route.ts` exports, `pages/api`, FastAPI and Flask decorators |
-| screens | Next.js `page.tsx`, the `pages/` directory, Expo Router files (layouts excluded) |
-| handlers | `serve()` / `Deno.serve()` / `Bun.serve()`, an exported AWS Lambda `handler`, Workers' `export default { fetch }` |
-| CLIs | package.json `bin`, Python console scripts, `if __name__ == "__main__"`, Click/Typer commands |
+| screens | Next.js `page.tsx`, the `pages/` directory, Expo Router files (layouts excluded), a Swift `@main` app, Android activities |
+| handlers | `serve()` / `Deno.serve()` / `Bun.serve()`, an exported AWS Lambda `handler`, Workers' `export default { fetch }`, Android services and receivers |
+| CLIs | package.json `bin`, Python console scripts, `if __name__ == "__main__"`, Click/Typer commands, Kotlin `fun main` |
 | jobs | `cron.schedule(...)`, Celery-style task decorators |
 | API | for a library with none of the above: its exported functions |
 

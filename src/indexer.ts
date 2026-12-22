@@ -19,7 +19,9 @@ import { findStaleDocs, saveStaleDocs } from "./docs.ts";
 import { collectEntries } from "./entries.ts";
 import { LinkIndex } from "./links.ts";
 import * as owners from "./owners.ts";
-import { initParsers, isSourcePath, parseFile, type FileFacts } from "./parse.ts";
+import { linkUiTests } from "./uitests.ts";
+import { loadShots } from "./shots.ts";
+import { FACTS_VERSION, initParsers, isSourcePath, parseFile, skippedCode, type FileFacts } from "./parse.ts";
 import { replay, type ReplayStats } from "./replay.ts";
 import { UserError, connect, setMeta } from "./store.ts";
 
@@ -35,6 +37,7 @@ export interface IndexStats {
   coverageReports: string[];
   seconds: number;
   history: ReplayStats | null; // null when no change map was built or updated
+  skipped: [string, number][]; // files of code in languages it can't read, by extension: [[".go", 120]]
   shared?: { imported: number; known: number; stale: number; rejected: number }; // codeistory-ai.jsonl
 }
 
@@ -85,8 +88,14 @@ export async function build(
   const repo = gitlog.repoRoot(repoArg);
   await initParsers();
   const db = connect(repo, true);
-  const stats: IndexStats = { files: 0, parsed: 0, blamed: 0, functions: 0, testFiles: 0, coverageReports: [], seconds: 0, history: null };
+  const stats: IndexStats = { files: 0, parsed: 0, blamed: 0, functions: 0, testFiles: 0, coverageReports: [], seconds: 0, history: null, skipped: [] };
 
+  // facts cached by an older parser are re-parsed (a new codeistory may read more of the same file)
+  const factsVersion = (db.prepare("SELECT value FROM meta WHERE key = 'facts_version'").get() as { value: string } | undefined)?.value;
+  if (factsVersion !== FACTS_VERSION) {
+    db.exec("DELETE FROM file_cache; DELETE FROM blob_facts;");
+    db.prepare("INSERT OR REPLACE INTO meta VALUES ('facts_version', ?)").run(FACTS_VERSION);
+  }
   const allFiles = gitlog.listFiles(repo);
   const ws = loadWorkspace(repo, allFiles, isSourcePath);
   let inScope = (_p: string) => true;
@@ -97,6 +106,7 @@ export async function build(
   }
   const paths = allFiles.filter((p) => isSourcePath(p) && inScope(p));
   say(`${paths.length} source files`);
+  stats.skipped = skippedCode(allFiles.filter(inScope));
   const { commits, byPath } = gitlog.fileHistory(repo);
   say(`${commits.size} commits in history`);
   const cached = new Map((db.prepare("SELECT * FROM file_cache").all() as unknown as CacheRow[]).map((r) => [r.path, r]));
@@ -158,6 +168,11 @@ export async function build(
   for (const gone of cached.keys()) if (!facts.has(gone)) drop.run(gone);
   stats.files = facts.size;
   say(`parsed ${stats.parsed}, blamed ${stats.blamed} (rest from cache)`);
+
+  // script blocks in HTML it can't read (<script type="text/x-template">) are skipped code too: say so
+  const scriptTypes = new Map<string, number>();
+  for (const ff of facts.values()) for (const t of ff.skippedScripts ?? []) scriptTypes.set(t, (scriptTypes.get(t) ?? 0) + 1);
+  stats.skipped.push(...[...scriptTypes].sort((a, b) => b[1] - a[1]));
 
   // ---- coverage
   const known = new Set(facts.keys());
@@ -303,13 +318,33 @@ export async function build(
   const allEntries = collectEntries(ws.apps, facts, links);
   const urls = entryUrls(repo, facts, links, allEntries);
   for (const e of allEntries) {
-    e.url = urls.get(e) ?? null;
+    e.url = urls.get(e) ?? e.url ?? null; // a screen keeps the nav route it was presented under
     insEntry.run(e.app, e.kind, e.label, e.path, e.line, e.targetId, e.span?.[0] ?? null, e.span?.[1] ?? null, e.module ? 1 : 0, e.url);
   }
   // tests that reach entry points from outside (HTTP, a browser, a tRPC client): #53
   db.exec("DELETE FROM entry_tests");
   const insEntryTest = db.prepare("INSERT INTO entry_tests VALUES (?,?,?,?)");
   for (const t of linkHttpTests(repo, facts, allEntries)) insEntryTest.run(t.app, t.label, t.path, t.test);
+  // UI tests and browser scripts: they run a screen or page from outside, so no call links them (#R-06)
+  const ui = linkUiTests(facts, allEntries, loadShots(repo));
+  const uiByFn = new Map<string, Set<string>>();
+  const seenUi = new Set<string>();
+  for (const t of ui) {
+    const k = `${t.entry.app}\t${t.entry.label}\t${t.entry.path}\t${t.test}`;
+    if (!seenUi.has(k)) insEntryTest.run(t.entry.app, t.entry.label, t.entry.path, t.test);
+    seenUi.add(k);
+    // the screen's own function, or every function of a page its scripts run, is tested by it
+    const ids = t.entry.targetId ? [t.entry.targetId] : (db.prepare("SELECT id FROM functions WHERE path = ?").all(t.entry.path) as { id: string }[]).map((r) => r.id);
+    for (const id of ids) uiByFn.set(id, (uiByFn.get(id) ?? new Set()).add(t.test));
+  }
+  const getFn = db.prepare("SELECT tests, gaps FROM functions WHERE id = ?");
+  const setFn = db.prepare("UPDATE functions SET tests = ?, gaps = ? WHERE id = ?");
+  for (const [id, tests] of uiByFn) {
+    const row = getFn.get(id) as { tests: string; gaps: string } | undefined;
+    if (!row) continue;
+    const all = [...new Set([...JSON.parse(row.tests), ...tests])].sort();
+    setFn.run(JSON.stringify(all), JSON.stringify((JSON.parse(row.gaps) as string[]).filter((g) => g !== "no-tests")), id);
+  }
 
   // ---- apps (#29)
   db.exec("DELETE FROM apps");

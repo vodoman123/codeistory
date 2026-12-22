@@ -22,7 +22,18 @@ export interface Entry {
   span: [number, number] | null; // the handler's lines when it's inline (or the whole module for scripts)
   module: boolean; // the entry runs a file's top level (a bin script)
   url?: string | null; // "GET /api/v1/items/{id}": the label with the prefixes its router is mounted under (#59)
+  platforms?: string[] | null; // a Swift screen: the Apple platforms it's shown on (from #if os() guards); null: all
 }
+
+/** The platforms a line of a Swift file builds for: the innermost #if os() block around it; null outside any. */
+export function guardAt(ff: FileFacts | undefined, line: number): string[] | null {
+  let best: [number, number, string[]] | null = null;
+  for (const g of ff?.guards ?? []) if (g[0] <= line && g[1] >= line && (!best || g[1] - g[0] < best[1] - best[0])) best = g;
+  return best ? best[2] : null;
+}
+
+const meet = (a: string[] | null, b: string[] | null) => (a === null ? b : b === null ? a : a.filter((x) => b.includes(x)));
+const join = (a: string[] | null, b: string[] | null) => (a === null || b === null ? null : [...new Set([...a, ...b])]);
 
 const HTTP_VERBS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const NOT_SCREENS = /(^|\/)(_layout|layout|loading|error|not-found|template|default|global-error|\+html|\+not-found|_app|_document|_error|middleware)\.[jt]sx?$/;
@@ -44,6 +55,20 @@ export function remixUrl(rel: string): string | null {
     .filter((s) => !s.startsWith("_"))
     .map((s) => (s === "$" ? "*" : s.startsWith("$") ? `:${s.slice(1)}` : s.replace(/_$/, "").replace(/^\((.+)\)$/, "$1?")));
   return "/" + parts.join("/");
+}
+
+/** The platform a screen's file is for, as people say it. */
+export function platformOf(path: string): string {
+  if (/\.kts?$/.test(path)) return /(^|\/)android(\/|$)|androidMain/i.test(path) ? "Android" : "Kotlin";
+  if (/\.swift$/.test(path)) return /tvos/i.test(path) ? "tvOS" : /macos/i.test(path) ? "macOS" : "iOS";
+  return /\.[jt]sx$/.test(path) ? "web" : path.split("/")[0];
+}
+
+/** A view type as a screen's name: HomeView → Home, PlayersSheet → Players sheet, TVScreenView → TV screen. */
+export function screenName(type: string): string {
+  const base = type.replace(/(View|Screen)$/, "") || type;
+  const words = base.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").split(" ");
+  return words.map((w, i) => (i && !/^[A-Z0-9]+$/.test(w) ? w.toLowerCase() : w)).join(" ");
 }
 
 /** "app/(tabs)/event/[id].tsx" → "/event/[id]"; "app/index.tsx" → "/". */
@@ -80,12 +105,33 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
     return null;
   };
   const appName = (path: string) => appOf(apps, path)?.name ?? "";
+  // SwiftUI views and Compose screens are found where they're presented (a sheet, a switch over routes, a nav
+  // destination) and listed where they're defined, once, however many places present them
+  const screens = new Map<string, Entry>();
+  const sites = new Map<string, { path: string; line: number }[]>(); // where each screen is presented
 
+  // a script that drives a browser (Playwright, Puppeteer) is a test helper: its servers and routes are fakes
+  const drivesBrowser = (ff: FileFacts) => ff.imports.some((i) => /(^|\/)(@playwright\/test|playwright|playwright-core|puppeteer|puppeteer-core)(\/|$)/.test(i));
   for (const [path, ff] of facts) {
-    if (ff.isTest) continue;
+    if (ff.isTest || drivesBrowser(ff)) continue;
     const app = appName(path);
     // 1. What the code registers.
     for (const e of ff.entries ?? []) {
+      if (e.present) {
+        const hits = links.resolve(path, e.present).filter((h) => h.fn.kind === "component" && !h.fn.nested);
+        if (hits.length !== 1) continue; // not a view of this repo's, or ambiguous: never guessed
+        const h = hits[0];
+        sites.set(h.id, [...(sites.get(h.id) ?? []), { path, line: e.line }]);
+        const seen = screens.get(h.id);
+        if (seen) {
+          if (e.route && !seen.url) seen.url = e.route;
+          continue;
+        }
+        const s: Entry = { app: appName(h.path), kind: "screen", label: `screen ${screenName(e.present)}`, path: h.path, line: h.fn.start, targetId: h.id, span: null, module: false, url: e.route ?? null };
+        screens.set(h.id, s);
+        out.push(s);
+        continue;
+      }
       out.push({ app, kind: e.kind, label: e.label, path, line: e.line, targetId: e.block ? null : idAt(path, e.target, e.span), span: e.span ?? null, module: !!e.block });
     }
     // 2. What file routing implies.
@@ -172,6 +218,9 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
   // 5. A library with no entries: its exported API, most-called first.
   for (const a of apps) {
     if (out.some((e) => e.app === a.name)) continue;
+    // code shared inside the repo (supabase/functions/_shared, a package the apps depend on) is reached through
+    // the apps' own flows; it isn't an API anyone calls from outside
+    if (/(^|\/)_[^/]*$/.test(a.dir) || apps.some((o) => o !== a && o.dependsOn.includes(a.name))) continue;
     const api: Entry[] = [];
     for (const [path, ff] of facts) {
       if (ff.isTest || appOf(apps, path) !== a) continue;
@@ -182,6 +231,60 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
       });
     }
     out.push(...api.slice(0, 200));
+  }
+
+  // an HTML page another file names ("phone.html" in a web view, a server's sendFile, an asset): a screen, run
+  // from its scripts' top level
+  // (named by the app's own code: not by test helpers, browser-driving scripts or build scripts)
+  const named: string[] = [];
+  for (const [p, ff] of facts) if (!ff.isTest && !drivesBrowser(ff) && !/\.html?$/i.test(p) && !/(^|\/)(scripts?|tools)\//.test(p)) named.push(...(ff.pageRefs ?? []).map((r) => r.toLowerCase()));
+  for (const [p, ff] of facts) {
+    const base = p.split("/").pop()!;
+    const lp = p.toLowerCase();
+    if (!/\.html?$/i.test(p) || ff.isTest || !named.some((r) => lp === r || lp.endsWith("/" + r))) continue;
+    const name = base.replace(/\.html?$/i, "").replace(/[-_]+/g, " ");
+    const last = Math.max(1, ...ff.functions.map((f) => f.end));
+    out.push({ app: appName(p), kind: "screen", label: `screen ${name.charAt(0).toUpperCase()}${name.slice(1)} (web page)`, path: p, line: 1, targetId: null, span: [1, last], module: true });
+  }
+
+  // Swift screens' platforms: their own #if os() guard, met with where they're presented (a site's guard, met with
+  // the platforms of the screen that site is in), until nothing changes: the app's tvOS branch shows Home, Home
+  // presents Players, so Players is tvOS
+  const swiftScreens = [...screens.entries()].filter(([, e]) => e.path.endsWith(".swift"));
+  for (const [id, e] of swiftScreens) e.platforms = guardAt(facts.get(e.path), e.line);
+  const screenAt = (path: string, line: number) => {
+    for (const [id, e] of swiftScreens) {
+      const f = links.facts(e.path)?.functions.find((x) => links.idsOf(e.path)[links.facts(e.path)!.functions.indexOf(x)] === id);
+      if (e.path === path && f && f.start <= line && f.end >= line) return e;
+    }
+    return null;
+  };
+  for (let round = 0; round < 8; round++) {
+    let changed = false;
+    for (const [id, e] of swiftScreens) {
+      let from: string[] | null | undefined;
+      for (const s of sites.get(id) ?? []) {
+        const there = meet(guardAt(facts.get(s.path), s.line), screenAt(s.path, s.line)?.platforms ?? null);
+        from = from === undefined ? there : join(from, there);
+      }
+      const next = from === undefined ? e.platforms ?? null : meet(guardAt(facts.get(e.path), e.line), from);
+      if (JSON.stringify(next) !== JSON.stringify(e.platforms ?? null)) {
+        e.platforms = next;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  // one screen name in two places (a SwiftUI and a Compose "Room"): say which platform, so a person can pick
+  const byLabel = new Map<string, Entry[]>();
+  for (const e of out) if (e.kind === "screen" && e.label.startsWith("screen ")) byLabel.set(`${e.app}\t${e.label}`, [...(byLabel.get(`${e.app}\t${e.label}`) ?? []), e]);
+  for (const same of byLabel.values()) {
+    if (new Set(same.map((e) => e.path)).size < 2) continue;
+    for (const e of same) e.label = `${e.label} (${e.platforms?.length === 1 ? e.platforms[0] : platformOf(e.path)})`;
+    const still = new Map<string, Entry[]>();
+    for (const e of same) still.set(e.label, [...(still.get(e.label) ?? []), e]);
+    for (const dup of still.values()) if (dup.length > 1) for (const e of dup) e.label = `${e.label.slice(0, -1)}, ${e.path.split("/").pop()})`;
   }
 
   const order = { route: 0, screen: 1, procedure: 2, handler: 3, job: 4, cli: 5, tool: 6, api: 7 };

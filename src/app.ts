@@ -99,13 +99,20 @@ function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion 
     if (e.kind === "test") {
       const m = /^(.+?)( passed| failed| skipped| \(no result yet\))(.*)$/.exec(e.text);
       proof.push({ kind: "test", name: m ? m[1] : e.text, ok: e.ok, at: e.at, note: m ? (m[2] + m[3]).trim() : undefined });
+      // the screenshots this UI test took of the requirement's screens (XCUITest attachments), beside its result
+      const testName = (m ? m[1] : e.text).split("::").pop()!.replace(/\(\)$/, "");
+      for (const sh of shots) for (const g of sh.gallery ?? []) {
+        if (g.test && testName.endsWith(g.test.replace("/", ".").replace(/\(\)$/, ""))) proof.push({ kind: "screen", image: g.image, url: g.name, title: `Taken by ${g.test}`, ok: e.ok ?? true });
+      }
     } else if (e.kind === "model") proof.push({ kind: "model", text: e.text, ok: e.ok, at: e.at });
     else if (e.kind === "metric" || e.kind === "alert") proof.push({ kind: e.kind, text: e.text, ok: e.ok, at: e.at });
   }
   // what the running app showed or answered, beside the criteria that are about it
   if (c.verify === "screen" || c.verify === "api") {
     for (const s of shots) {
-      if (s.kind === "screen" && s.image) proof.push({ kind: "screen", image: s.image, url: s.url, title: s.title, ok: s.ok });
+      // a UI test's screenshot: its name and the test that took it, not where the bundle was
+      if (s.kind === "screen" && s.source === "tests" && s.gallery?.length) proof.push({ kind: "screen", image: s.gallery[0].image, url: s.gallery[0].name, title: s.gallery[0].test ? `Taken by ${s.gallery[0].test}` : undefined, ok: s.ok });
+      else if (s.kind === "screen" && s.image) proof.push({ kind: "screen", image: s.image, url: s.url, title: s.title, ok: s.ok });
       if (s.kind === "api") proof.push({ kind: "response", url: s.url, status: s.status, body: s.body, ok: s.ok });
     }
   }
@@ -124,7 +131,7 @@ function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion 
     why = `proved by ${ran.filter((e) => e.ok).map((e) => (e.kind === "test" ? "a test" : e.kind === "capture" ? "the running app" : e.kind)).filter((x, i, a) => a.indexOf(x) === i).join(" and ") || "a check"}`;
   } else {
     state = "progress";
-    why = modelOnly ? "a model's reading says it holds; nothing codeistory ran proves it yet" : stale ? "re-checking: the code changed since the test last ran" : reworded ? "reworded: its test hasn't run since" : c.verify === "test" ? "no test proves it yet" : c.verify === "screen" || c.verify === "api" ? "nothing captured from the running app yet" : "not checked yet";
+    why = modelOnly ? "a model's reading says it holds; nothing codeistory ran proves it yet" : stale ? "re-checking: the code changed since the test last ran" : reworded ? "reworded: its test hasn't run since" : c.verify === "test" ? "no test proves it yet" : c.verify === "screen" && shots.some((x) => x.source === "tests") ? "UI-test screenshots to judge: a model's reading (/codeistory:reqs) or yours" : c.verify === "screen" || c.verify === "api" ? "nothing captured from the running app yet" : "not checked yet";
   }
   return { id: c.id, text: c.text, verify: c.verify, state, why, proof };
 }

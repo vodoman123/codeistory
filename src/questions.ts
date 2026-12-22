@@ -21,7 +21,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { leaks, races } from "./edges.ts";
 import { guardsOf, missingGuards } from "./guards.ts";
-import { globalHandlers, readinessOfFlow } from "./readiness.ts";
+import { globalHandlers, readinessOfFlow, unloggedPath } from "./readiness.ts";
 import { coverage, flowInfo, flowsOfRepo, loadReqs, newReq, saveReq, REQS_DIR, type FlowInfo, type Req, type Verify } from "./reqs.ts";
 import { UserError, type DB } from "./store.ts";
 
@@ -100,6 +100,45 @@ const guardWords = (g: string) =>
           ? `the ${g.slice(6)}() check`
           : g;
 
+/** A catch near this line whose block is only a comment: the swallow is a written decision, not an oversight. */
+export function deliberateCatch(repo: string, at: string, files: Map<string, string[]>): boolean {
+  const m = /^(.+):(\d+)$/.exec(at);
+  if (!m) return false;
+  if (!files.has(m[1])) {
+    try {
+      files.set(m[1], readFileSync(join(repo, m[1]), "utf8").split("\n"));
+    } catch {
+      return false;
+    }
+  }
+  const text = files.get(m[1])!.slice(Math.max(0, Number(m[2]) - 2), Number(m[2]) + 6).join("\n");
+  const c = /\bcatch\b[^{]*\{([^{}]*)\}/.exec(text) ?? /\bexcept\b[^:\n]*:\s*\n?\s*((?:#[^\n]*\n?\s*)+)pass\b/.exec(text);
+  if (!c) return false;
+  const body = c[1].trim();
+  return body.length > 0 && body.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*/g, "").trim() === "";
+}
+
+/** "LoginScreen.signInWithGoogle: googleLoading stays on if openAuthSessionAsync fails. Fix it?" */
+export function leakTitle(repo: string, l: { name: string; key: string; what: string; path: string; exit: string; exitLine: number }, files: Map<string, string[]>): string {
+  // the state, as the code names it: setGoogleLoading → googleLoading; this.busy → this.busy
+  const subject = /^set[A-Z]/.test(l.key) ? l.key.charAt(3).toLowerCase() + l.key.slice(4) : l.key;
+  const state = / is left (on|off|set|open|held|running|locked)\b/.exec(l.what)?.[1] ?? "set";
+  const stays = state === "set" ? "stays set" : `stays ${state}`;
+  let why = l.exit === "throw" ? "it throws" : l.exit === "return" ? "it returns early" : "the call it waits on fails";
+  if (l.exit === "await-fails") {
+    if (!files.has(l.path)) {
+      try {
+        files.set(l.path, readFileSync(join(repo, l.path), "utf8").split("\n"));
+      } catch {}
+    }
+    const line = files.get(l.path)?.[l.exitLine - 1] ?? "";
+    const full = /\bawait\s+(?:new\s+)?([\w$.]+)\s*\(/.exec(line)?.[1];
+    if (full && /^Promise\.(all|race|any)$/.test(full)) why = "one of the calls it waits on fails";
+    else if (full) why = `${full.split(".").pop()} fails`;
+  }
+  return `${l.name}: ${subject} ${stays} if ${why}. Fix it?`;
+}
+
 /** Every open question for the repo (or one app), most consequential first. */
 export function questions(repo: string, db: DB, opts: { app?: string; all?: boolean } = {}): Question[] {
   const decided = loadDecisions(repo);
@@ -174,12 +213,37 @@ export function questions(repo: string, db: DB, opts: { app?: string; all?: bool
 
   // ---- failures nothing reports
   const handlers = globalHandlers(repo, db);
+  const fnAtLine = db.prepare("SELECT id FROM functions WHERE path = ? AND start <= ? AND end >= ? ORDER BY end - start LIMIT 1");
+  const handledMemo = new Map<string, boolean>();
+  // the way up that nothing logs, when the failure is a few calls deep: "Unlogged on: a() → b() → c()."
+  const unloggedVia = (at: string) => {
+    const m = /^(.+):(\d+)$/.exec(at);
+    const fid = m ? (fnAtLine.get(m[1], Number(m[2]), Number(m[2])) as { id: string } | undefined)?.id : undefined;
+    const p = fid ? unloggedPath(repo, db, fid) : null;
+    return p && p.length > 1 ? ` Unlogged on: ${p.join(" → ")}.` : "";
+  };
+  const unloggedFrom = (at: string) => unloggedVia(at) !== "";
+  const throwHandledAbove = (at: string) => {
+    const m = /^(.+):(\d+)$/.exec(at);
+    const fid = m ? (fnAtLine.get(m[1], Number(m[2]), Number(m[2])) as { id: string } | undefined)?.id : undefined;
+    if (!fid) return false;
+    if (!handledMemo.has(fid)) handledMemo.set(fid, unloggedPath(repo, db, fid) === null);
+    return handledMemo.get(fid)!;
+  };
   const silent = new Map<string, { what: string; flows: Set<string> }>();
   for (const f of flows) {
     const inf = info(f);
     if (!inf) continue;
     for (const x of readinessOfFlow(db, inf.flow, f.kind, handlers).failures) {
+      // logged by a catch on the way the flow view took: other callers may not catch it (a function is expanded only
+      // where it first appears), so the walk up through every caller decides
+      if (x.observed && /^caught and logged/.test(x.observed) && !x.expected && unloggedFrom(x.at)) x.observed = null;
       if (x.observed || x.expected || x.handledLocally) continue;
+      // caught by a catch that holds only a comment ("non-fatal: proceed without avatar"): decided in the code
+      if (x.swallowedAt && deliberateCatch(repo, x.swallowedAt, files)) continue;
+      // a caller further up catches and logs it, on every way up: not silent (the flow view expands a function
+      // only where it first appears, so its own walk can't see every caller's try)
+      if (!x.swallowedAt && throwHandledAbove(x.at)) continue;
       const s = silent.get(x.at) ?? { what: x.what, flows: new Set<string>() };
       s.flows.add(f.name);
       silent.set(x.at, s);
@@ -192,7 +256,7 @@ export function questions(repo: string, db: DB, opts: { app?: string; all?: bool
       id: qid("silent", at, s.what),
       kind: "silent",
       title: `When this fails, nothing is logged or reported: \`${s.what.slice(0, 80)}\`. Should it be?`,
-      detail: `It can happen in ${names.slice(0, 3).join(", ")}${names.length > 3 ? ", …" : ""}; no log line, error report or framework handler sees it.`,
+      detail: `It can happen in ${names.slice(0, 3).join(", ")}${names.length > 3 ? ", …" : ""}; no log line, error report or framework handler sees it.${unloggedVia(at)}`,
       at: [at],
       code: snippet(repo, at, files),
       flows: names,
@@ -213,7 +277,7 @@ export function questions(repo: string, db: DB, opts: { app?: string; all?: bool
     push({
       id: qid("leak", l.path, l.name, l.key),
       kind: "leak",
-      title: `${l.name}: ${l.what} stays set if it ${l.exit === "await-fails" ? "fails while waiting" : l.exit === "throw" ? "throws" : "returns early"}. Fix it?`,
+      title: leakTitle(repo, l, files),
       detail: `Set at line ${l.setLine}; undone on other paths, but not when it leaves at line ${l.exitLine}.`,
       at: [`${l.path}:${l.setLine}`, `${l.path}:${l.exitLine}`],
       code: snippet(repo, `${l.path}:${l.setLine}`, files, 1, 5),
@@ -360,14 +424,27 @@ export function todos(repo: string, db: DB): Todo[] {
   return out.sort((a, b) => Number(a.done) - Number(b.done));
 }
 
-export function renderQuestions(qs: Question[], limit = 20): string {
-  if (!qs.length) return "No open questions: every finding has an answer.";
+/**
+ * Code the question checks don't read yet (they look for failures nothing reports, state left set, missing guards
+ * and races in TypeScript, JavaScript and Python), so "no questions" says nothing about it.
+ */
+export function uncheckedCode(db: DB): string | null {
+  const paths = (db.prepare("SELECT path FROM files WHERE is_test = 0").all() as { path: string }[]).map((r) => r.path);
+  const swift = paths.filter((p) => p.endsWith(".swift")).length;
+  const kotlin = paths.filter((p) => /\.kts?$/.test(p)).length;
+  const parts = [swift && `${swift} Swift`, kotlin && `${kotlin} Kotlin`].filter(Boolean);
+  return parts.length ? `The checks behind these questions don't read Swift or Kotlin yet, so they say nothing about ${parts.join(" and ")} file${swift + kotlin === 1 ? "" : "s"}.` : null;
+}
+
+export function renderQuestions(qs: Question[], limit = 20, unchecked: string | null = null): string {
+  if (!qs.length) return unchecked ? `No open questions in the code the checks read. ${unchecked}` : "No open questions: the checks found nothing only you can decide.";
   const out = [`${qs.length} question${qs.length === 1 ? "" : "s"} only you can answer:`, ""];
   for (const q of qs.slice(0, limit)) {
     out.push(`[${q.id}] ${q.title}`, `    ${q.detail}`, `    ${q.at.join(", ")}`, `    ${q.choices.map((c) => `${c.id}: ${c.label}`).join("  ·  ")}`, "");
   }
   if (qs.length > limit) out.push(`… ${qs.length - limit} more`);
   out.push("Answer: cis questions answer <id> <choice> [--note \"…\"], or in the page (cis serve).");
+  if (unchecked) out.push(unchecked);
   return out.join("\n");
 }
 

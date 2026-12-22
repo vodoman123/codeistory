@@ -17,7 +17,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { flowOf, type Step } from "./flow.ts";
-import { parseTree } from "./parse.ts";
+import { sharedTree } from "./parse.ts";
 import type { DB } from "./store.ts";
 
 export interface Leak {
@@ -131,7 +131,33 @@ function apply(ctx: Ctx, st: State, lineNo: number, opts: { awaitExits: boolean 
     }
   }
   // an awaited call can fail: control jumps to the nearest catch, or out of the function
-  if (opts.awaitExits && !ctx.inCatch && st.open.size && /\bawait\b/.test(text)) throwFrom(ctx, st, lineNo, "await-fails");
+  if (opts.awaitExits && !ctx.inCatch && st.open.size && /\bawait\b/.test(text) && awaitCanThrow(ctx.lines, lineNo)) throwFrom(ctx, st, lineNo, "await-fails");
+}
+
+// calls that resolve instead of rejecting: TanStack Query's refetch and cache calls (unless throwOnError)
+const RESOLVES = /^(refetch\w*|invalidateQueries|refetchQueries|resetQueries|cancelQueries|prefetchQuery|setQueryData)$/;
+
+/**
+ * Whether the awaited statement on this line can throw. Not when it reports failure in its result
+ * (`const { data, error } = await supabase…`: the call returns the error), not Promise.allSettled, and not when
+ * everything it awaits resolves regardless (refetch()).
+ */
+export function awaitCanThrow(lines: string[], lineNo: number): boolean {
+  // the statement: this line, and the next ones until its brackets close
+  let stmt = "";
+  let depth = 0;
+  for (let i = lineNo - 1; i < Math.min(lines.length, lineNo + 15); i++) {
+    stmt += lines[i] + "\n";
+    for (const ch of lines[i]) depth += "([{".includes(ch) ? 1 : ")]}".includes(ch) ? -1 : 0;
+    if (depth <= 0 && i >= lineNo - 1) break;
+  }
+  if (/\{[^}]*\berror\b[^}]*\}\s*=\s*await\b/.test(stmt)) return false;
+  if (/\bawait\s+Promise\.allSettled\b/.test(stmt)) return false;
+  // supabase-js resolves with { data, error } instead of throwing, network failures included
+  if (/\bawait\s+supabase\s*\./.test(stmt)) return false;
+  const awaited = stmt.slice(stmt.search(/\bawait\b/) + 5);
+  const calls = [...awaited.matchAll(/([\w$.]+)\s*\(/g)].map((m) => m[1].split(".").pop()!).filter((c) => !/^(Promise|all|race|any)$/.test(c));
+  return !(calls.length > 0 && calls.every((c) => RESOLVES.test(c)));
 }
 
 function throwFrom(ctx: Ctx, st: State, line: number, kind: Leak["exit"]) {
@@ -215,14 +241,14 @@ function walk(ctx: Ctx, steps: Step[], st: State | null): State | null {
   return st;
 }
 
-const FN_TYPES = new Set(["arrow_function", "function_expression", "function", "function_declaration", "generator_function", "generator_function_declaration", "method_definition", "function_definition", "lambda"]);
+const FN_TYPES = new Set(["arrow_function", "function_expression", "function", "function_declaration", "generator_function", "generator_function_declaration", "method_definition", "function_definition", "lambda", "init_declaration", "secondary_constructor", "anonymous_initializer", "lambda_literal"]);
 
 /** Lines inside functions nested in this one (after their first line): they run later, or elsewhere. */
 function nestedLines(path: string, source: string, start: number, end: number): Set<number> {
   const out = new Set<number>();
   let tree;
   try {
-    tree = parseTree(path, source);
+    tree = sharedTree(path, source);
   } catch {
     return out;
   }
@@ -241,7 +267,6 @@ function nestedLines(path: string, source: string, start: number, end: number): 
   };
   if (!tree) return out;
   walk(tree.rootNode, 0);
-  tree.delete?.();
   return out;
 }
 

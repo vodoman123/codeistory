@@ -45,8 +45,20 @@ a:hover { text-decoration: underline; }
 .empty { color: var(--muted); padding: 40px 24px; text-align: center; }
 
 /* top bar */
-header { display: flex; align-items: center; gap: 18px; padding: 0 20px; height: 58px; flex: none; border-bottom: 1px solid var(--line); background: var(--panel); position: relative; z-index: 10; }
-.brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+/* the app's top bar (same as cis serve's /), then the code map's sections */
+.logo-link { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; color: var(--ink); text-decoration: none; white-space: nowrap; }
+.logo { width: 20px; height: 20px; border-radius: 6px; background: var(--ink); position: relative; flex: none; }
+.logo:after { content: ""; position: absolute; left: 5px; top: 5px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--panel); border-right-color: transparent; transform: rotate(-45deg); }
+.appnav { display: flex; gap: 2px; flex: none; }
+.appnav a { font-size: 13.5px; color: var(--muted); padding: 6px 10px; border-radius: 6px; text-decoration: none; white-space: nowrap; }
+.appnav a.on { color: var(--ink); background: var(--soft); font-weight: 600; }
+body:not(.served) .appnav .srv { display: none; }
+body:not(.served) .logo-link { pointer-events: none; }
+.subnav { display: flex; align-items: center; gap: 14px; padding: 0 20px; height: 46px; flex: none; border-bottom: 1px solid var(--line); background: var(--panel); }
+.subnav .tabs button { white-space: nowrap; }
+header { display: flex; align-items: center; gap: 18px; padding: 0 20px; height: 52px; flex: none; border-bottom: 1px solid var(--line); background: var(--panel); position: relative; z-index: 10; }
+.brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; overflow: hidden; }
+.brand h1, .brand .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
 .brand .meta { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 .appsel { font: inherit; font-size: 14px; color: var(--ink); background: var(--soft); border: 1px solid transparent; border-radius: 8px; padding: 6px 10px; max-width: 260px; cursor: pointer; }
@@ -161,6 +173,8 @@ h2.section { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; 
 .rail .card { overflow: hidden; }
 .rail h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0; padding: 12px 16px 8px; font-weight: 650; display: flex; justify-content: space-between; align-items: center; }
 .rail .in { padding: 0 16px 14px; font-size: 14px; }
+.shot .strip { display: flex; gap: 6px; padding: 8px 16px 0; overflow-x: auto; }
+.shot .strip img { width: 56px; height: 56px; object-fit: cover; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; flex: none; }
 .shot img { width: 100%; display: block; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); cursor: zoom-in; }
 .shot .cap { padding: 10px 16px 12px; font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 .shot pre, pre.code { margin: 0; max-height: 320px; overflow: auto; font: 12px/1.45 var(--mono); background: var(--soft); padding: 12px 14px; white-space: pre-wrap; word-break: break-word; }
@@ -328,7 +342,24 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
 </head>
 <body>
 <header>
+  <a class="logo-link" href="/#inbox" aria-label="codeistory"><span class="logo"></span>codeistory</a>
   <div class="brand"><h1 id="repo"></h1><span class="meta" id="meta"></span></div>
+  <!-- the same navigation as the app (cis serve); the static page shows only the code map -->
+  <nav class="appnav" id="appnav">
+    <a href="/#inbox" class="srv">Inbox</a>
+    <a href="/#reqs" class="srv">Requirements</a>
+    <a href="/#import" class="srv">Import</a>
+    <a class="on">Code map</a>
+  </nav>
+  <span class="spacer"></span>
+  <div class="search">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+    <input type="search" id="q" placeholder="Search the code: what it does, names, messages" aria-label="Search the code" autocomplete="off">
+    <kbd>/</kbd>
+    <div class="results" id="results" role="listbox"></div>
+  </div>
+</header>
+<div class="subnav">
   <select id="app" class="appsel" aria-label="App"></select>
   <nav class="tabs" role="tablist">
     <button role="tab" id="tab-overview" aria-selected="true">Overview</button>
@@ -337,14 +368,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     <button role="tab" id="tab-flows" aria-selected="false">How it works</button>
     <button role="tab" id="tab-files" aria-selected="false">Files</button>
   </nav>
-  <span class="spacer"></span>
-  <div class="search">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
-    <input type="search" id="q" placeholder="Search: what it does, names, error messages" aria-label="Search the code" autocomplete="off">
-    <kbd>/</kbd>
-    <div class="results" id="results" role="listbox"></div>
-  </div>
-</header>
+</div>
 <main>
   <section class="view on" id="view-overview"><div class="scroll" id="overview"></div></section>
   <section class="view" id="view-reqs"><div class="scroll" id="reqsview"></div></section>
@@ -427,6 +451,17 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   // screen's path. The code name stays underneath.
   function titleOf(f) {
     var e = f.entry, k = e.kind, lab = e.label;
+    // a SwiftUI or Compose screen is already named for people: "Players sheet (iOS)"
+    if (k === "screen" && /^screen [^/]/.test(lab)) return lab.replace(/^screen /, "");
+    // where a native app starts, by its type's name: "App: Party Night", "Android: Main activity"
+    var human = function (t) { return t.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2"); };
+    var start = /^(app|activity|application|service|receiver) (\w+)$/.exec(lab);
+    if (start) {
+      var nm = start[2];
+      if (start[1] === "app") return "App: " + human(nm.replace(/App$/, "") || nm);
+      if (start[1] === "activity") { var a2 = human(nm); return "Android: " + a2.charAt(0) + a2.slice(1).toLowerCase(); }
+      return "Android " + start[1] + ": " + human(nm.replace(/(App|Application)$/, "") || nm);
+    }
     if (k === "screen") { var p = lab.replace(/^screen\s+/, ""); return p === "/" ? "Home page" : cap(words(p.split("/").filter(function (x) { return x && x.charAt(0) !== ":" && x.charAt(0) !== "["; }).join(" ")) || p) + " page"; }
     if (k === "procedure" || k === "tool" || k === "cli" || k === "job") return cap(words(lab.replace(/^(mutation|query|subscription|tool|cli|job|cron)\s+/, "").split(/[\s.]/).pop()));
     if (k === "route" && f.root && f.root.fid && f.root.name && !/^(anonymous|handler|default|<anonymous>)$/.test(f.root.name)) return cap(words(f.root.name.split(".").pop()));
@@ -488,7 +523,46 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     ["overview", "questions", "reqs", "flows", "files"].forEach(function (x) { $("tab-" + x).setAttribute("aria-selected", x === t); $("view-" + x).classList.toggle("on", x === t); });
     if (t === "overview") drawOverview(); else if (t === "questions") drawQuestions(); else if (t === "reqs") drawReqs(); else if (t === "flows") { drawEntries(); drawFlow(); } else drawFiles();
   }
-  function openFlow(i) { state.flow = i; state.fview = "auto"; state.sstack = []; state.stack = []; state.hl = null; state.pick = null; setTab("flows"); $("flowscroll").scrollTop = 0; }
+  function openFlow(i) { state.flow = i; state.fview = "auto"; state.sstack = []; state.stack = []; state.hl = null; state.pick = null; setTab("flows"); $("flowscroll").scrollTop = 0; var f = app().flows[i]; if (f && f.key) linkHash("go=" + encodeURIComponent(f.key)); }
+  // The address names what's open (#go=<flow or step>, #fn=<function>), so any view can be copied and shared,
+  // and cis link and the MCP link tool can point straight at it.
+  function linkHash(h) { try { history.replaceState(null, "", "#" + h); } catch (e) {} }
+  function subFlowOf(root, fid) {
+    var hit = null;
+    (function walk(x) {
+      if (!x || hit) return;
+      if (x.fid === fid) { hit = x; return; }
+      (function steps(ss) { (ss || []).forEach(function (s) { (s.targets || []).forEach(function (t) { if (t.flow) walk(t.flow); }); [s.then, s["else"], s.body, s["finally"], s["catch"] && s["catch"].body].forEach(function (b) { if (b) steps(b); }); (s.cases || []).forEach(function (c) { steps(c.body); }); }); })(x.steps);
+    })(root);
+    return hit;
+  }
+  /** Open what the address names; false when it names nothing. */
+  function fromHash() {
+    var q = {};
+    location.hash.replace(/^#/, "").split("&").forEach(function (kv) { var i = kv.indexOf("="); if (i > 0) { try { q[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); } catch (e) {} } });
+    if (q.go) {
+      go({ k: q.go.indexOf("#") >= 0 ? "box" : "entry", ref: q.go });
+      var f = state.tab === "flows" && app().flows[state.flow];
+      if (q.fn && f && f.root && f.root.fid !== q.fn) {
+        // a function this entry reaches: its own flow, inside the entry's page (the screenshot stays beside it)
+        var sub = subFlowOf(f.root, q.fn);
+        if (sub) { state.fview = "chart"; state.stack = [{ name: sub.name + "()", flow: sub }]; state.stackFor = state.app + ":" + state.flow; drawFlow(); }
+      }
+      // a step inside it (a branch, a control): marked, and brought into view
+      if (q.line && state.tab === "flows") {
+        state.hlLine = Number(q.line); state.fview = "chart"; drawFlow();
+        setTimeout(function () { var x = document.querySelector("svg.chart .n.hl"); if (x) x.scrollIntoView({ block: "center" }); }, 40);
+      }
+      linkHash(location.hash.replace(/^#/, ""));
+      return state.tab === "flows";
+    }
+    if (q.fn) {
+      var path = q.fn.split("::")[0];
+      go({ k: "fn", path: path, name: q.fn.split("::")[1] });
+      return state.tab === "files";
+    }
+    return false;
+  }
   function flowIndexOf(step) {
     var a = app(), hit = -1;
     a.flows.forEach(function (fl, i) { if (hit < 0 && fl.entry.label === step.entry && (!step.path || fl.entry.path === step.path)) hit = i; });
@@ -817,10 +891,28 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     c.appendChild(h);
     if (!s) {
       var verb = (codeName(f).match(/^([A-Z]+) /) || [])[1];
+      // a SwiftUI or Compose screen: its pictures come from its UI tests, not a browser
+      if (/\.(swift|kts?)$/.test(f.entry.path)) { c.appendChild(el("div", "in muted", "No screenshot yet. The ones your UI tests save attach with cis shots --from <folder or .xcresult>.")); return c; }
       c.appendChild(el("div", "in muted", f.entry.kind === "route" && verb && verb !== "GET" ? verb + " changes data, so cis shots only calls it when codeistory.shots.json lists it under \"requests\" with a body." : f.entry.kind === "screen" || f.entry.kind === "route" ? "Not captured yet. With the app running, cis shots saves a screenshot of each page and the response of each API route." : "Screenshots are taken of pages and API routes."));
       return c;
     }
-    h.appendChild(el("span", "pill " + (s.ok ? "good" : s.status === null ? "" : "bad"), s.status === null ? "not taken" : String(s.status) + (s.ms != null ? " · " + s.ms + "ms" : "")));
+    var tests = s.source === "tests", gal = s.gallery || [];
+    h.appendChild(el("span", "pill " + (tests || s.ok ? "good" : s.status === null ? "" : "bad"), tests ? "from UI tests" : s.status === null ? "not taken" : String(s.status) + (s.ms != null ? " · " + s.ms + "ms" : "")));
+    if (tests && gal.length) {
+      // the screenshots the UI tests saved of this screen: the newest large, the others as a strip to switch
+      var big = el("img"), capt = el("div", "cap");
+      var show = function (g) { big.src = g.image; big.alt = g.name; capt.innerHTML = ""; capt.appendChild(el("span", "mono", g.name)); capt.appendChild(el("span", null, "Saved " + String(g.at || "").slice(0, 16).replace("T", " "))); if (g.test) capt.appendChild(el("span", null, "Taken by " + g.test)); };
+      big.onclick = function () { $("lightbox").querySelector("img").src = big.src; $("lightbox").classList.add("on"); };
+      c.appendChild(big); show(gal[0]);
+      if (gal.length > 1) {
+        var strip = el("div", "strip");
+        gal.forEach(function (g) { var t = el("img"); t.src = g.image; t.alt = g.name; t.title = g.name; t.loading = "lazy"; t.onclick = function () { show(g); }; strip.appendChild(t); });
+        c.appendChild(strip);
+      }
+      c.appendChild(capt);
+      c.appendChild(el("div", "cap muted", gal.length + " screenshot" + (gal.length === 1 ? "" : "s") + " from " + s.url));
+      return c;
+    }
     if (s.image) {
       var img = el("img"); img.src = s.image; img.alt = "Screenshot of " + titleOf(f);
       img.onclick = function () { $("lightbox").querySelector("img").src = s.image; $("lightbox").classList.add("on"); };
@@ -891,7 +983,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     }
     var s = f.shot;
     var verb2 = (codeName(f).match(/^([A-Z]+) /) || [])[1];
-    st.appendChild(statCard("Live check", !s && f.entry.kind === "route" && verb2 && verb2 !== "GET" ? "Not called" : !s ? "Not captured" : s.status === null ? "Not taken" : s.ok ? (s.kind === "screen" ? "Page loads" : "Answers " + s.status) : "Failed (" + (s.status || "no response") + ")", !s && f.entry.kind === "route" && verb2 && verb2 !== "GET" ? "changes data: only called when configured" : !s ? "cis shots, with the app running" : s.note || (s.console && s.console.length ? s.console.length + " console errors" : s.ms != null ? s.ms + "ms" : ""), !s ? null : s.ok && !(s.console && s.console.length) ? "good" : s.ok ? "warn" : "bad"));
+    st.appendChild(statCard("Live check", !s && f.entry.kind === "route" && verb2 && verb2 !== "GET" ? "Not called" : !s ? "Not captured" : s.source === "tests" ? (s.gallery || []).length + " screenshot" + ((s.gallery || []).length === 1 ? "" : "s") : s.status === null ? "Not taken" : s.ok ? (s.kind === "screen" ? "Page loads" : "Answers " + s.status) : "Failed (" + (s.status || "no response") + ")", !s && f.entry.kind === "route" && verb2 && verb2 !== "GET" ? "changes data: only called when configured" : !s ? "cis shots, with the app running" : s.note || (s.console && s.console.length ? s.console.length + " console errors" : s.ms != null ? s.ms + "ms" : ""), !s ? null : s.ok && !(s.console && s.console.length) ? "good" : s.ok ? "warn" : "bad"));
     return st;
   }
   function drawJourney() {
@@ -1301,7 +1393,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     els.forEach(function (e) {
       if (e.t === "tag") { svg.appendChild(sv("text", { x: e.x, y: e.y, "class": "yn " + e.cls }, e.text)); return; }
       if (e.t !== "box" && e.t !== "dia" && e.t !== "end" && e.t !== "start") return;
-      var g = sv("g", { "class": "n " + e.t + (e.bad ? " bad" : "") + (e.done ? " done" : "") + (e.bound ? " b-" + e.bound : "") + (e.open ? " opens" : "") + (e.ai ? " ai" : "") + (e.step && e.step.npath && state.hl && state.hl === e.step.npath ? " hl" : "") });
+      var g = sv("g", { "class": "n " + e.t + (e.bad ? " bad" : "") + (e.done ? " done" : "") + (e.bound ? " b-" + e.bound : "") + (e.open ? " opens" : "") + (e.ai ? " ai" : "") + ((e.step && e.step.npath && state.hl && state.hl === e.step.npath) || (e.step && state.hlLine && (e.step.line === state.hlLine || (e.step.lines && e.step.lines.indexOf(state.hlLine) >= 0))) ? " hl" : "") });
       var cx = e.x + e.w / 2;
       if (e.t === "dia") g.appendChild(sv("polygon", { points: [[cx, e.y], [e.x + e.w, e.y + e.h / 2], [cx, e.y + e.h], [e.x, e.y + e.h / 2]].map(function (q) { return q.join(","); }).join(" ") }));
       else g.appendChild(sv("rect", { x: e.x, y: e.y, width: e.w, height: e.h, rx: e.t === "end" || e.t === "start" ? Math.min(e.h / 2, 18) : 7 }));
@@ -1340,7 +1432,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   var KIND_WORDS = { guard: "Missing check", race: "Two at once", silent: "Silent failure", leak: "Left set", untested: "Nothing proves it", unspecified: "Nothing describes it" };
   function loadQuestions(then) {
     fetch("/api/questions").then(function (r) { return r.json(); }).then(function (j) {
-      QS.list = j.questions || []; QS.todos = j.todos || []; QS.answered = j.answered || 0;
+      QS.list = j.questions || []; QS.todos = j.todos || []; QS.answered = j.answered || 0; QS.unchecked = j.unchecked || null;
       if (QS.cur >= QS.list.length) QS.cur = 0;
       $("qcount").textContent = QS.list.length ? String(QS.list.length) : "";
       if (then) then();
@@ -1362,7 +1454,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     var q = QS.list[QS.cur];
     if (!q) {
       var done = el("div", "card qcard");
-      add(done, el("h2", null, total ? "Every question has an answer." : "No questions: the checks found nothing only you can decide."), el("div", "why", "New ones appear when the code changes. Your answers are in reqs/decisions.json and the requirements they changed."));
+      add(done, el("h2", null, total ? "Every question has an answer." : "No questions: the checks found nothing only you can decide."), el("div", "why", (QS.unchecked ? QS.unchecked + " " : "") + "New ones appear when the code changes. Your answers are in reqs/decisions.json and the requirements they changed."));
       w.appendChild(done);
     } else {
       var card = el("div", "card qcard");
@@ -1419,6 +1511,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   // What people agreed the code should do, on the flows it governs, with the evidence that it does. Served by
   // cis serve, the page can confirm, change, reject and add requirements: edits are written to reqs/*.md.
   var SERVED = !!window.CIS_SERVE;
+  if (SERVED) document.body.classList.add("served");
   var RQ = D.reqs;
   var STATUS_WORDS = { inferred: ["Drafted from code", "warn"], proposed: ["Proposed", ""], confirmed: ["Confirmed", "good"], changed: ["Changed: code must follow", "warn"], rejected: ["Not intended", "bad"] };
   var STATE_MARK = { verified: ["✓", "good"], failing: ["✗", "bad"], unverified: ["·", ""] };
@@ -1859,6 +1952,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
           state.sstack = stack;
         }
         setTab("flows");
+        linkHash("go=" + encodeURIComponent(npath ? key + "#" + npath : key));
         setTimeout(function () { var x = document.querySelector("svg.chart .n.hl"); if (x) x.scrollIntoView({ block: "center" }); }, 30);
         return;
       }
@@ -1869,6 +1963,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
       state.app = aj; $("app").value = aj; state.sel = r.path;
       var dir = rel(r.path).split("/"); dir.pop(); state.folder = dir.join("/");
       setTab("files"); showFile(file);
+      if (r.name) linkHash("fn=" + encodeURIComponent(r.path + "::" + r.name));
       return;
     }
   }
@@ -1897,9 +1992,11 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
   // served: the clarify step is a tab, and opens first while it has questions (cis import)
   if (SERVED) {
     $("tab-questions").hidden = false;
-    loadQuestions(function () { setTab(/questions/.test(location.hash) || (QS.list.length && /import/.test(location.hash)) ? "questions" : state.tab || "overview"); });
+    loadQuestions(function () { if (linked) return; setTab(/questions/.test(location.hash) || (QS.list.length && /import/.test(location.hash)) ? "questions" : state.tab || "overview"); });
   }
-  setTab("overview");
+  var linked = fromHash();
+  if (!linked) setTab("overview");
+  window.addEventListener("hashchange", function () { linked = fromHash() || linked; });
 })();
 </script>
 </body>

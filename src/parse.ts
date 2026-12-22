@@ -8,11 +8,21 @@
 
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { Language, Parser, type Node } from "web-tree-sitter";
+import { nativeEntries, nativeWalk } from "./parse-native.ts";
 
 const require = createRequire(import.meta.url);
 
-export type Lang = "python" | "typescript" | "tsx";
+/**
+ * Bumped whenever what parseFile returns changes (a new language, entry kind or field), so an upgrade re-parses
+ * instead of serving facts cached by the old version.
+ */
+export const FACTS_VERSION = "11";
+
+export type Lang = "python" | "typescript" | "tsx" | "swift" | "kotlin";
+
+const isNative = (lang: Lang): lang is "swift" | "kotlin" => lang === "swift" || lang === "kotlin";
 
 const EXT_TO_LANG: [string, Lang][] = [
   [".py", "python"],
@@ -24,13 +34,45 @@ const EXT_TO_LANG: [string, Lang][] = [
   [".jsx", "tsx"],
   [".mjs", "tsx"],
   [".cjs", "tsx"],
+  [".swift", "swift"],
+  [".kt", "kotlin"],
+  [".kts", "kotlin"],
+  [".html", "tsx"], // its inline <script> blocks, read as JavaScript (htmlScripts)
+  [".htm", "tsx"],
 ];
+
+const SCRIPT_TYPES = /^(|text\/javascript|application\/javascript|module|text\/jsx|text\/babel)$/i;
+
+/**
+ * An HTML file's inline scripts as JavaScript, everything else blanked to spaces (newlines kept), so every
+ * function keeps its line in the HTML file. Script types that aren't JavaScript are listed in `skipped`.
+ */
+export function htmlScripts(source: string): { js: string; skipped: string[] } {
+  const out = source.replace(/[^\n]/g, " ").split("");
+  const skipped: string[] = [];
+  for (const m of source.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const attrs = m[1];
+    if (/\bsrc\s*=/.test(attrs)) continue; // loads a file: that file is indexed on its own
+    const type = (/\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1] ?? "").trim();
+    if (!SCRIPT_TYPES.test(type)) {
+      if (!/json|importmap|speculationrules/i.test(type)) skipped.push(`<script type="${type}">`);
+      continue;
+    }
+    const start = m.index! + m[0].indexOf(">") + 1;
+    for (let i = 0; i < m[2].length; i++) out[start + i] = m[2][i];
+  }
+  return { js: out.join(""), skipped };
+}
+
 
 const TEST_PATH = new RegExp(
   String.raw`(^|/)(__tests__|__mocks__|tests?|e2e)/|\.(test|spec)\.[a-z]+$|(^|/)test_[^/]*\.py$|_test\.py$` +
     String.raw`|(^|/)(test-?helpers?|test-?utils|setup-?tests|jest\.setup|conftest)\.[a-z]+$`,
   "i",
 );
+// Xcode and Gradle name test folders and files with a capital T: AppTests/, AppUITests/, src/jvmTest/,
+// RoomTests.swift, ShopTest.kt. Case matters here, or "latest/" would count.
+const NATIVE_TEST_PATH = /(^|\/)\w*Tests?\/|(^|\/)\w+Tests?\.(swift|kt)$/;
 
 export interface Fn {
   name: string; // qualified: Class.method or outer.inner
@@ -59,6 +101,9 @@ export interface FileFacts {
   entries: EntryFact[]; // where execution can start in this file (#31)
   bindings: Binding[]; // local names imports introduce, so a flow knows what `db` in db.query() is (#32)
   defaultExport?: { name?: string; start: number; end: number; fetch?: boolean }; // file-route frameworks use it
+  pageRefs?: string[]; // HTML files it names by file name ("phone.html")
+  guards?: [number, number, string[]][]; // Swift: lines inside #if os(…) blocks and the platforms they build for
+  skippedScripts?: string[]; // in an HTML file: script blocks of types it doesn't read (<script type="text/x-template">)
 }
 
 /** A local name an import introduces: `import { supabase as db } from './lib'` → { name: "db", spec: "./lib", imported: "supabase" }. */
@@ -144,6 +189,8 @@ export interface EntryFact {
   target?: string; // a function name to resolve, when the handler is named
   span?: [number, number]; // the handler's lines, when it's written inline
   block?: boolean; // the span is a block of statements (a command's `case`), not a function
+  present?: string; // a SwiftUI view or Compose screen presented here (a switch case, a sheet, a nav route), by type name
+  route?: string; // the navigation route it's presented under, when it has one: composable("settings") { … }
 }
 
 // `switch (cmd)` with string cases is a command dispatcher: each case is a subcommand.
@@ -201,7 +248,9 @@ function findEntries(root: Node, lang: Lang): { entries: EntryFact[]; defaultExp
         // app.get('/x', handler) · router.post('/x', mw, handler) · app.on('GET', '/x', handler)
         if (fn?.type === "member_expression") {
           const method = text(field(fn, "property"));
-          if (ROUTE_METHODS.has(method) && args.length >= 2 && isPathLiteral(args[0])) {
+          // page.route("**/*", …) is Playwright or Puppeteer intercepting requests in a test or script, not a server route
+          const intercept = /^(page|context|browserContext|ctx|frame|browser|p)$/i.test(text(field(fn, "object"))) || /^['"`]\*\*/.test(args[0]?.text ?? "");
+          if (ROUTE_METHODS.has(method) && args.length >= 2 && isPathLiteral(args[0]) && !intercept) {
             entries.push({ kind: "route", label: `${method === "del" ? "DELETE" : method.toUpperCase()} ${unquote(args[0].text)}`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
           } else if (method === "on" && args.length >= 3 && args[0].type === "string" && isPathLiteral(args[1])) {
             entries.push({ kind: "route", label: `${unquote(args[0].text).toUpperCase()} ${unquote(args[1].text)}`, line: n.startPosition.row + 1, ...handlerOf(args.at(-1)) });
@@ -332,9 +381,25 @@ export function langFor(path: string): Lang | null {
   return null;
 }
 
-export const isTestPath = (path: string) => TEST_PATH.test(path);
+/** Code in languages codeistory can't read yet, by extension, so `cis index` can say what it left out. */
+const OTHER_CODE = new Set([".go", ".rs", ".java", ".scala", ".rb", ".php", ".cs", ".fs", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".dart", ".ex", ".exs", ".erl", ".lua", ".clj", ".hs", ".ml", ".zig", ".vue", ".svelte", ".r", ".jl", ".groovy"]);
 
-const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".expo", "vendor", "__pycache__", ".venv", "venv", "Pods"]);
+export const SUPPORTED_LANGUAGES = "Python, TypeScript, JavaScript, Swift and Kotlin";
+
+/** Files of code it skipped, by extension, most first: [[".go", 120], [".rs", 4]]. Vendored and generated folders don't count. */
+export function skippedCode(paths: string[]): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const p of paths) {
+    const ext = /\.[A-Za-z0-9]+$/.exec(p)?.[0].toLowerCase();
+    if (!ext || !OTHER_CODE.has(ext) || p.split("/").slice(0, -1).some((d) => SKIP_DIRS.has(d))) continue;
+    counts.set(ext, (counts.get(ext) ?? 0) + 1);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+export const isTestPath = (path: string) => TEST_PATH.test(path) || NATIVE_TEST_PATH.test(path);
+
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".expo", "vendor", "__pycache__", ".venv", "venv", "Pods", ".build", "DerivedData", ".gradle", "Carthage", "coverage", "htmlcov", "playwright-report", "test-results", "storybook-static", "_site", "public/build"]);
 
 /** Files worth indexing: a supported language, not generated, not vendored. */
 export function isSourcePath(path: string): boolean {
@@ -352,10 +417,13 @@ export async function initParsers(): Promise<void> {
     python: "tree-sitter-python/tree-sitter-python.wasm",
     typescript: "tree-sitter-typescript/tree-sitter-typescript.wasm",
     tsx: "tree-sitter-typescript/tree-sitter-tsx.wasm",
+    // tree-sitter-swift's npm package has no WebAssembly build, so the release's build is kept in grammars/
+    swift: fileURLToPath(new URL("../grammars/tree-sitter-swift.wasm", import.meta.url)),
+    kotlin: "@tree-sitter-grammars/tree-sitter-kotlin/tree-sitter-kotlin.wasm",
   };
   for (const [lang, file] of Object.entries(files) as [Lang, string][]) {
     const p = new Parser();
-    p.setLanguage(await Language.load(require.resolve(file)));
+    p.setLanguage(await Language.load(file.startsWith("/") || /^[A-Za-z]:[\\/]/.test(file) ? file : require.resolve(file)));
     parsers.set(lang, p);
   }
 }
@@ -605,17 +673,108 @@ function pyWalk(root: Node, functions: Fn[], fileCalls: string[], imports: strin
   }
 }
 
+// Recent trees, by file and content: views ask for one function's flow at a time, and a file has many functions.
+// Freed (WASM memory isn't collected) when they fall out.
+const trees = new Map<string, ReturnType<Parser["parse"]>>();
+const TREES_MAX = 48;
+
+/** A syntax tree shared between callers: never `delete()` it, the cache does. */
+export function sharedTree(path: string, source: string) {
+  const key = `${path}\0${source.length}\0${createHash("sha1").update(source).digest("hex")}`;
+  const hit = trees.get(key);
+  if (hit) {
+    trees.delete(key);
+    trees.set(key, hit); // most recent last
+    return hit;
+  }
+  const tree = parseTree(path, source);
+  if (trees.size >= TREES_MAX) {
+    const [k, old] = trees.entries().next().value!;
+    trees.delete(k);
+    old?.delete();
+  }
+  trees.set(key, tree);
+  return tree;
+}
+
 /** The raw syntax tree, for views that need more than the facts (control flow). Caller must `tree.delete()`. */
 export function parseTree(path: string, source: string) {
+  if (/\.html?$/i.test(path)) source = htmlScripts(source).js;
   const lang = langFor(path);
   const parser = lang ? parsers.get(lang) : undefined;
   if (!parser) throw new Error("initParsers() has not run");
   return parser.parse(source);
 }
 
+const extra = (pageRefs: string[], skippedScripts: string[], guards: [number, number, string[]][] = []) => ({ ...(pageRefs.length ? { pageRefs } : {}), ...(skippedScripts.length ? { skippedScripts } : {}), ...(guards.length ? { guards } : {}) });
+
+const APPLE = ["iOS", "tvOS", "macOS", "watchOS", "visionOS"];
+
+/**
+ * Swift's #if os(iOS) / #elseif / #else / #endif blocks as line ranges and the platforms each builds for
+ * (os(iOS) || os(tvOS), !os(tvOS), and nesting understood). Lines outside any os() block aren't listed.
+ */
+export function osGuards(source: string): [number, number, string[]][] {
+  const out: [number, number, string[]][] = [];
+  const stack: { start: number; allowed: Set<string> | null; taken: Set<string>; os: boolean }[] = [];
+  const parseCond = (c: string): Set<string> | null => {
+    if (!/\bos\(/.test(c)) return null; // a condition about something else (DEBUG, canImport): not a platform
+    const ors = c.split("||").map((part) => {
+      const neg = /!\s*os\(/.test(part);
+      const names = [...part.matchAll(/os\((\w+)\)/g)].map((m) => m[1]);
+      return neg ? APPLE.filter((p) => !names.includes(p)) : names;
+    });
+    return new Set(ors.flat().map((p) => (p === "OSX" ? "macOS" : p)));
+  };
+  const lines = source.split("\n");
+  const current = () => {
+    let s: string[] | null = null;
+    for (const f of stack) if (f.allowed) s = s ? (s as string[]).filter((x: string) => f.allowed!.has(x)) : [...f.allowed];
+    return s ? new Set<string>(s) : null;
+  };
+  const close = (end: number) => {
+    const f = stack[stack.length - 1];
+    if (f?.os) {
+      const s = current();
+      if (s && end >= f.start) out.push([f.start, end, [...s]]);
+    }
+  };
+  lines.forEach((l, i) => {
+    const t = l.trim();
+    const m = /^#(if|elseif)\s+(.*)$/.exec(t);
+    if (m && m[1] === "if") {
+      const a = parseCond(m[2]);
+      stack.push({ start: i + 2, allowed: a, taken: new Set(a ?? []), os: !!a });
+    } else if (m && m[1] === "elseif" && stack.length) {
+      close(i);
+      const f = stack[stack.length - 1];
+      const a = parseCond(m[2]);
+      f.allowed = a ? new Set([...a].filter((p) => !f.taken.has(p))) : null;
+      for (const p of a ?? []) f.taken.add(p);
+      f.os = f.os || !!a;
+      f.start = i + 2;
+    } else if (t.startsWith("#else") && stack.length) {
+      close(i);
+      const f = stack[stack.length - 1];
+      f.allowed = f.os ? new Set(APPLE.filter((p) => !f.taken.has(p))) : null;
+      f.start = i + 2;
+    } else if (t.startsWith("#endif") && stack.length) {
+      close(i);
+      stack.pop();
+    }
+  });
+  return out;
+}
+
 export function parseFile(path: string, source: string): FileFacts | null {
   const lang = langFor(path);
   if (!lang) return null;
+  // which HTML pages this file names ("phone.html"): a web view or a server loading it makes the page a screen
+  // (as written: "phone.html" or "shared/phone.html"; "/index.html" is a URL a server answers, not a file name)
+  const pageRefs = [...new Set([...source.matchAll(/["'`]((?:[\w.-]+\/)*[\w-]+\.html?)["'`]/g)].map((m) => m[1]).filter((r) => !r.startsWith("/")))];
+  let skippedScripts: string[] = [];
+  if (/\.html?$/i.test(path)) ({ js: source, skipped: skippedScripts } = htmlScripts(source));
+  const guards = lang === "swift" ? osGuards(source) : [];
   const parser = parsers.get(lang);
   if (!parser) throw new Error("initParsers() has not run");
   const tree = parser.parse(source);
@@ -626,16 +785,18 @@ export function parseFile(path: string, source: string): FileFacts | null {
   const aliases = new Map<string, string>();
   const reexports: string[] = [];
   if (lang === "python") pyWalk(tree.rootNode, functions, fileCalls, imports, aliases);
+  else if (isNative(lang)) nativeWalk(tree.rootNode, lang, functions, fileCalls, imports, aliases);
   else tsWalk(tree.rootNode, functions, fileCalls, imports, aliases, reexports);
   // A package's __init__.py is its barrel: `from .client import Client` makes Client importable from the package.
   if (lang === "python" && /(^|\/)__init__\.py$/.test(path)) reexports.push(...imports);
-  const { entries, defaultExport } = findEntries(tree.rootNode, lang);
-  const bindings = importBindings(tree.rootNode, lang);
+  const { entries, defaultExport } = isNative(lang) ? { entries: nativeEntries(tree.rootNode, lang), defaultExport: undefined } : findEntries(tree.rootNode, lang);
+  // Swift imports name whole modules and Kotlin's name packages, not files: no per-name bindings
+  const bindings = isNative(lang) ? [] : importBindings(tree.rootNode, lang);
   tree.delete(); // WASM memory isn't garbage-collected
   if (aliases.size) {
     const real = (c: string) => aliases.get(c) ?? c;
     for (const fn of functions) fn.calls = fn.calls.map(real);
-    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports, entries, defaultExport, bindings };
+    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts, guards) };
   }
-  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports, entries, defaultExport, bindings };
+  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts, guards) };
 }

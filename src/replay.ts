@@ -36,6 +36,13 @@ export interface ReplayStats {
 
 type Stored = Omit<FileFacts, "path" | "isTest">;
 
+/** Everything parseFile found except where and whether it's a test (those come from the path): page references,
+ *  #if os() guards and skipped scripts included, so history and cards see what the index sees. */
+const storedOf = (ff: FileFacts): Stored => {
+  const { path: _p, isTest: _t, ...rest } = ff;
+  return rest;
+};
+
 /** Parse results by blob, in memory and in the database, so a file version is parsed once. */
 export class FactsCache {
   /**
@@ -141,7 +148,7 @@ export class FactsCache {
       let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [], reexports: [], entries: [], bindings: [] };
       if (data && data.length <= MAX_BLOB_BYTES) {
         const ff = parseFile(path, data.toString("utf8"));
-        if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports, reexports: ff.reexports, entries: ff.entries, defaultExport: ff.defaultExport, bindings: ff.bindings };
+        if (ff) stored = storedOf(ff);
         this.parsed++;
       }
       this.remember(key, stored);
@@ -163,7 +170,7 @@ export class FactsCache {
     let stored: Stored = { lang: langFor(path)!, functions: [], fileCalls: [], imports: [], reexports: [], entries: [], bindings: [] };
     if (data.length <= MAX_BLOB_BYTES) {
       const ff = parseFile(path, data.toString("utf8"));
-      if (ff) stored = { lang: ff.lang, functions: ff.functions, fileCalls: ff.fileCalls, imports: ff.imports, reexports: ff.reexports, entries: ff.entries, defaultExport: ff.defaultExport, bindings: ff.bindings };
+      if (ff) stored = storedOf(ff);
       this.parsed++;
     }
     this.remember(key, stored);

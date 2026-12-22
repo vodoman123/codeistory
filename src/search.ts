@@ -113,6 +113,10 @@ export function buildSearch(repo: string, db: DB): number {
         facts.set(r.path, JSON.parse(r.facts));
       } catch {}
     }
+    // files that drive the app from outside (a browser, a device, a simulator): end-to-end helpers, marked so a
+    // question about how the app works doesn't land on them
+    const DRIVER = /(^|[\/.])(@playwright\/test|playwright|playwright-core|puppeteer|puppeteer-core|uiautomator2?|appium|selenium|webdriverio|webdriver|detox|maestro)([\/.]|$)/i;
+    const drives = (p: string) => (facts.get(p)?.imports ?? []).some((i: string) => DRIVER.test(i));
     for (const [path, list] of byPath) {
       let lines: string[];
       try {
@@ -124,10 +128,30 @@ export function buildSearch(repo: string, db: DB): number {
       for (const f of list) {
         const body = lines.slice(f.start - 1, f.end).join("\n");
         const fact = ff?.functions?.find((x: any) => x.start === f.start && x.name === f.name);
-        const doc = fact?.docLines ? lines.slice(fact.docLines[0] - 1, fact.docLines[1]).join(" ").replace(/\/\*\*?|\*\/|^\s*\*|"""|'''|#/gm, " ") : "";
+        // its doc comment; or for search, the plain comment lines right above it ("// Used for joining and for typed
+        // answers"): they describe it as well, though they don't count as a doc for the gap
+        let doc = fact?.docLines ? lines.slice(fact.docLines[0] - 1, fact.docLines[1]).join(" ").replace(/\/\*\*?|\*\/|^\s*\*|"""|'''|#/gm, " ") : "";
+        if (!doc) {
+          const above: string[] = [];
+          for (let i = f.start - 2; i >= 0 && i >= f.start - 8 && /^\s*(\/\/|#(?!!))/.test(lines[i]); i--) above.unshift(lines[i].replace(/^\s*(\/\/+|#)\s?/, ""));
+          doc = above.join(" ");
+        }
         const short = f.name.split(".").at(-1)!;
-        ins.run("fn", f.id, f.path, f.start, `${f.name} ${words(short)} ${words(f.name)}`, (meaning.get(f.id) ?? []).join(" · "), doc, stringsOf(body), codeWords(body), words(f.path));
+        ins.run("fn", f.id, f.path, f.start, `${f.name} ${words(short)} ${words(f.name)}`, (meaning.get(f.id) ?? []).join(" · "), doc, stringsOf(body), codeWords(body), `${words(f.path)}${drives(f.path) ? " drivesui" : ""}`);
         rows++;
+        // the branches it takes on a value (kind === "join", case .join:, ROOM ->): steps a question can land on,
+        // in a big render() or reducer with no function named for each case
+        for (const b of branchesOf(lines, f.start, f.end, f.path)) {
+          // name: the words to match; meaning: the step as people read it ("kind is join")
+          // (its function's name counts a little, with the path: "the timer's countdown" is the countdown in TimerCard)
+          ins.run("branch", `${f.id}@${b.line}`, f.path, b.line, `${words(b.value)} ${b.subject ? words(b.subject) : ""}`.trim(), b.label, "", "", "", `${words(f.path)} ${words(short)} ${words(f.name)}${drives(f.path) ? " drivesui" : ""}`);
+          rows++;
+        }
+        // the controls a view shows, by their words: Toggle("Sync") is where sync is turned on or off
+        for (const c of controlsOf(lines, f.start, f.end)) {
+          ins.run("branch", `${f.id}@${c.line}`, f.path, c.line, `${words(c.label)} ${c.does}`, `user ${c.verb} “${c.label}”`, "", "", "", `${words(f.path)} ${words(short)} ${words(f.name)}`);
+          rows++;
+        }
       }
     }
     db.exec("COMMIT");
@@ -138,8 +162,65 @@ export function buildSearch(repo: string, db: DB): number {
   return rows;
 }
 
+// A line that branches: if / else if / switch case / when entry / ternary / match
+const BRANCHY = /\b(if|case|when|elif|switch|guard)\b|->|\?\s*[^?]|=>/;
+const VALUE_PATTERNS: RegExp[] = [
+  /([\w.$]+)\s*(?:===?)\s*(['"`])([\w][\w -]{1,38})\2/g, // s.kind === "join" (not !==: that's every other case)
+  /(['"`])([\w][\w -]{1,38})\1\s*(?:===?)\s*([\w.$]+)/g, // "join" === s.kind
+  /\bcase\s+(['"`])([\w][\w -]{1,38})\1/g, // case "join":
+  /\bcase\s+(?:let\s+)?\.(\w+)/g, // Swift: case .join
+  /([\w.]+)\s*==\s*\.(\w+)\b/g, // Swift: step == .join
+  /^\s*((?:[\w]+\.)*[A-Z][A-Z0-9_]{1,40})(?:\s*,\s*(?:[\w]+\.)*[A-Z][A-Z0-9_]+)*\s*->/g, // Kotlin: ROOM -> / Step.ROOM ->
+  /([\w.]+)\s*==\s*((?:[\w]+\.)*[A-Z][A-Z0-9_]{1,40})\b/g, // Kotlin: step == Step.ROOM
+];
+
+const CONTROLS: [RegExp, string, string][] = [
+  [/\b(Toggle|Switch)\s*\(\s*"([^"]{2,40})"/g, "toggles", "toggle switch turn on off enable disable"],
+  [/\bPicker\s*\(\s*"([^"]{2,40})"/g, "picks", "pick choose select"],
+  [/\b(?:Slider|Stepper)\s*\(\s*"([^"]{2,40})"/g, "adjusts", "adjust change set"],
+  [/\b(?:TextField|SecureField|OutlinedTextField)\s*\(\s*"([^"]{2,40})"/g, "types into", "type enter write input"],
+];
+
+/** Controls with a label in a view's lines (a toggle, a picker, a slider, a text field): steps a question can land on. */
+export function controlsOf(lines: string[], start: number, end: number): { line: number; label: string; verb: string; does: string }[] {
+  const out: { line: number; label: string; verb: string; does: string }[] = [];
+  for (let i = start - 1; i < Math.min(end, lines.length); i++) {
+    for (const [re, verb, does] of CONTROLS) for (const m of lines[i].matchAll(re)) out.push({ line: i + 1, label: m[m.length - 1], verb, does });
+  }
+  return out.slice(0, 20);
+}
+
+/** The branches in a function's lines that compare a value to a literal or an enum case, once per value. */
+export function branchesOf(lines: string[], start: number, end: number, path: string): { line: number; value: string; subject: string | null; label: string }[] {
+  const out: { line: number; value: string; subject: string | null; label: string }[] = [];
+  const seen = new Set<string>();
+  for (let i = start - 1; i < Math.min(end, lines.length); i++) {
+    const l = lines[i];
+    if (!BRANCHY.test(l)) continue;
+    for (const [k, re] of VALUE_PATTERNS.entries()) {
+      for (const m of l.matchAll(re)) {
+        let subject: string | null = null;
+        let value: string;
+        if (k === 0) [subject, value] = [m[1], m[3]];
+        else if (k === 1) [value, subject] = [m[2], m[3]];
+        else if (k === 2) value = m[2];
+        else if (k === 3) value = m[1];
+        else if (k === 5) value = m[1].split(".").pop()!;
+        else [subject, value] = [m[1], m[2].split(".").pop()!];
+        if (/^(true|false|null|nil|none|undefined|object|string|number|function|boolean|GET|POST|OK)$/i.test(value)) continue;
+        const v = value.toLowerCase();
+        if (seen.has(v)) continue;
+        seen.add(v);
+        const subj = subject?.split(".").pop() ?? null;
+        out.push({ line: i + 1, value, subject: subj, label: `${subj ? `${subj} is ` : "when "}${/^[A-Z0-9_]+$/.test(value) ? value.toLowerCase() : value}` });
+      }
+    }
+  }
+  return out.slice(0, 40);
+}
+
 export interface Hit {
-  kind: "fn" | "entry" | "box";
+  kind: "fn" | "entry" | "box" | "branch";
   ref: string;
   path: string;
   line: number;
@@ -172,7 +253,31 @@ export function searchFresh(repo: string, db: DB, query: string, limit = 20): Hi
     buildSearch(repo, db);
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('search_stale', '0')").run();
   }
-  return search(db, query, limit);
+  return search(db, query, limit).map((h) => (h.kind === "fn" ? { ...h, why: lineWhy(repo, db, h, query) ?? h.why } : h));
+}
+
+/** The line of a function that matched (its doc, a string, the code), with the words marked: not a token soup. */
+function lineWhy(repo: string, db: DB, h: Hit, query: string): string | null {
+  const f = db.prepare("SELECT start, end FROM functions WHERE id = ?").get(h.ref) as { start: number; end: number } | undefined;
+  if (!f) return null;
+  let lines: string[];
+  try {
+    lines = readFileSync(join(repo, h.path), "utf8").split("\n");
+  } catch {
+    return null;
+  }
+  const terms = (query.match(/[\p{L}\p{N}_]+/gu) ?? []).map((t) => t.toLowerCase()).filter((t) => t.length > 1);
+  const from = Math.max(0, f.start - 4); // a doc comment just above counts
+  let best: { i: number; n: number } | null = null;
+  for (let i = from; i < Math.min(lines.length, f.end); i++) {
+    const l = lines[i].toLowerCase();
+    const n = terms.filter((t) => l.includes(t)).length;
+    if (n && (!best || n > best.n)) best = { i, n };
+  }
+  if (!best) return null;
+  const text = lines[best.i].trim().slice(0, 140);
+  const marked = terms.reduce((acc, t) => acc.replace(new RegExp(`(${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi"), "[$1]"), text);
+  return `${best.i + 1}: ${marked}`;
 }
 
 export function renderHits(hits: Hit[], query: string): string {

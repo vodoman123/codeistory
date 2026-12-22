@@ -39,6 +39,7 @@ import { current } from "./infer.ts";
 import { loadMonitors } from "./monitors.ts";
 import { globalHandlers, readinessOfFlow } from "./readiness.ts";
 import { loadShots, SHOTS_DIR, type Shot } from "./shots.ts";
+import { bundleResults } from "./xcresult.ts";
 import { UserError, type DB } from "./store.ts";
 import * as views from "./views.ts";
 
@@ -350,7 +351,10 @@ export function testRef(repo: string, ref: string): TestRef | null {
     return null;
   }
   const lines = t.split("\n");
-  const i = lines.findIndex((l) => new RegExp(`^\\s*(async\\s+)?def\\s+${name.replace(/[^\w]/g, "")}\\b|\\b(it|test)\\(\\s*['"\`]${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}['"\`]`).test(l));
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Swift and Kotlin name a test method by its class: ShopTests.testBuy → func testBuy() / fun `buys a pack`()
+  const method = /\.(swift|kts?)$/.test(file) ? name.split(".").pop()! : name;
+  const i = lines.findIndex((l) => new RegExp(`^\\s*(async\\s+)?def\\s+${name.replace(/[^\w]/g, "")}\\b|\\b(it|test)\\(\\s*['"\`]${esc(name)}['"\`]|\\b(func|fun)\\s+\`?${esc(method)}\`?\\s*\\(`).test(l));
   return i >= 0 ? { file, line: i + 1, name, keys: [] } : null;
 }
 const testExists = (repo: string, ref: string) => !!testRef(repo, ref);
@@ -370,6 +374,11 @@ function codeHash(db: DB): string {
 export function readJunit(repo: string, paths: string[], db?: DB): TestResult[] {
   const out: TestResult[] = [];
   for (const p of paths) {
+    if (/\.xcresult\/?$/.test(p)) {
+      // an Xcode result bundle: each XCTest's result, named "<Suite> <test>" like a JUnit classname + name
+      out.push(...bundleResults(p));
+      continue;
+    }
     const x = readFileSync(p, "utf8");
     for (const m of x.matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
       const attr = (k: string) => new RegExp(`\\b${k}="([^"]*)"`).exec(m[1])?.[1] ?? null;
@@ -520,7 +529,9 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
       const key = `${r.id}/${c.id}`;
       const named = c.tests.map((ref) => testRef(repo, ref)).filter((x): x is TestRef => !!x);
       for (const t of [...tests.filter((t) => t.keys.includes(key) || t.keys.includes(r.id)), ...named.filter((n) => !tests.some((t) => t.file === n.file && t.name === n.name && (t.keys.includes(key) || t.keys.includes(r.id))))]) {
-        const res = results?.results.find((x) => x.name.split(/[\s.:]+/).includes(t.name) || x.name.endsWith(t.name));
+        // "ShopTests.testAskToBuy" (how Swift and Kotlin name a test method) is "ShopTests testAskToBuy" in results
+        const dotted = (n: string) => n.replace(/[\s:]+/g, ".");
+        const res = results?.results.find((x) => x.name.split(/[\s.:]+/).includes(t.name) || x.name.endsWith(t.name) || dotted(x.name).endsWith(dotted(t.name)));
         const old = !!res && staleFor(res.run, flowPaths);
         const edit = edits[key];
         const reworded = !!res && !!edit && edit.text === c.text.trim() && (results!.runs[res.run]?.at ?? "") < edit.at;
@@ -532,7 +543,8 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
         const cites = JSON.parse(v.citations) as Verdict["citations"];
         ev.push({ kind: "model", text: `${v.verdict === "pass" ? "Holds" : "Doesn't hold"}: ${v.reason}`, at: cites[0] ? `${cites[0].path}:${cites[0].start}` : undefined, ok: v.verdict === "pass" });
       }
-      if (c.verify === "screen" || c.verify === "api") for (const s of reqShots) ev.push({ kind: "capture", text: `${s.url}: ${s.status ?? "not taken"}${s.note ? ` (${s.note})` : ""}`, ok: s.status === null ? null : s.ok });
+      // a UI test's screenshot shows the screen but doesn't judge it: a model's reading (or a person) says whether it holds
+      if (c.verify === "screen" || c.verify === "api") for (const s of reqShots) ev.push(s.source === "tests" ? { kind: "capture", text: `${(s.gallery ?? []).length} UI-test screenshot${(s.gallery ?? []).length === 1 ? "" : "s"} of ${s.label.replace(/^screen /, "")} (to judge: /codeistory:reqs)`, ok: null } : { kind: "capture", text: `${s.url}: ${s.status ?? "not taken"}${s.note ? ` (${s.note})` : ""}`, ok: s.status === null ? null : s.ok });
       if (c.verify === "metric") {
         metricsSetup();
         const want = r.metric ?? /`([\w.:-]+)`/.exec(c.text)?.[1] ?? null;
@@ -683,6 +695,7 @@ export function draftWork(repo: string, db: DB, app: string, limit = 12) {
   const flows = flowsOfRepo(db).filter((f) => f.app === a.name && !named.has(f.name) && !named.has(f.label));
   const files = new Map<string, string[]>();
   const journey = current(db, "journey", `app:${a.name}`, repo);
+  const shotList = loadShots(repo);
   const items = flows.slice(0, limit).map((f) => {
     const inf = flowInfo(repo, db, f.entry, files);
     const chart = current(db, "chart", chartKey(db, f.app, f.label, f.path), repo);
@@ -693,6 +706,10 @@ export function draftWork(repo: string, db: DB, app: string, limit = 12) {
       chart: chart ? JSON.parse(chart.text) : null,
       flow: inf ? renderE2E(inf.flow).split("\n").slice(0, 80).join("\n") : null,
       code: inf ? inf.fns.slice(0, 4).map((fn) => `# ${fn.path}:${fn.start}-${fn.end}\n${numbered(repo, fn.path, fn.start, Math.min(fn.end, fn.start + 70), files)}`).join("\n\n") : null,
+      // tests that run this screen or page from outside (UI tests, browser scripts), and the screenshots its UI
+      // tests took: evidence a criterion can cite (tests: path::Class.method; verify: screen)
+      uiTests: (db.prepare("SELECT DISTINCT test FROM entry_tests WHERE app = ? AND label = ? AND path = ?").all(f.app, f.label, f.path) as { test: string }[]).map((r) => r.test),
+      screenshots: shotList.filter((s) => s.app === f.app && s.label === f.label && s.path === f.path).flatMap((s) => (s.gallery ?? []).map((g) => ({ file: join(SHOTS_DIR, g.image), name: g.name, test: g.test ?? null }))).slice(0, 12),
     };
   });
   return { app: a.name, instructions: DRAFT_INSTRUCTIONS, journey: journey ? JSON.parse(journey.text) : null, items, remaining: Math.max(0, flows.length - items.length) };
