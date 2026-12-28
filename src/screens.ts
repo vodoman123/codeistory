@@ -10,7 +10,7 @@
 
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { loadScreenAnswers, recordScreen, type ScreenAnswer } from "./agreed.ts";
+import { loadScreenAnswers, recordScreen, type Answered, type Ask, type ScreenAnswer } from "./agreed.ts";
 import { appFiles, leftOut, OUT_DIR, what, type BeforeAfter, type Compared, type Verdict } from "./beforeafter.ts";
 import { changeRange } from "./card.ts";
 import * as gitlog from "./gitlog.ts";
@@ -25,6 +25,8 @@ export interface ScreenItem {
   subject: string; // "web /cart": what the answer is about
   verdict: Verdict;
   what: string; // "4.1% of it changed"
+  gone: string[]; // what it said before and doesn't now
+  came: string[];
   before: string | null; // file names in .codeistory/before-after
   after: string | null;
   box: { x: number; y: number; width: number; height: number } | null; // where it changed
@@ -35,7 +37,8 @@ export interface ScreenItem {
   state: "open" | "agreed" | "sent back";
   by: string | null;
   at: string | null;
-  note: string | null; // what was said the last time it was sent back
+  note: string | null; // what was said when it was sent back
+  asks: string[]; // asked of it before, and nobody has said it's done
 }
 export interface Screens {
   /** ready: of the code as it is. stale: it changed since. none: not taken for this branch. unset: no way to run the app is known. */
@@ -44,7 +47,7 @@ export interface Screens {
   items: ScreenItem[]; // what changed: nobody asked first, then what still needs an answer
   unread: { screen: string; called: string | null; what: string }[]; // couldn't be compared
   same: string[];
-  refused: string[]; // subjects that look here just as they did when a person sent them back, whether or not this change touches them
+  refused: { subject: string; note: string }[]; // asked for, and it still looks as it did then, whether or not this change touches it
   leftOut: string; // which of those have a part that moves by itself, and wasn't compared
   only: string[] | null; // when just some screens were asked for
   opened: boolean;
@@ -131,7 +134,7 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
     items: items.sort((a, b) => rank(a) - rank(b)),
     unread: res.screens.filter((s) => s.verdict === "couldn't compare").map((s) => ({ screen: s.screen, called: called(s.screen), what: what(s) })),
     same: res.screens.filter((s) => s.verdict === "same").map((s) => called(s.screen) ?? s.screen),
-    refused: [...answers.values()].filter((a) => a.decision === "sent back" && !putRight(res, a)).map((a) => a.subject),
+    refused: [...answers].flatMap(([subject, a]) => a.asks.filter((x) => !putRight(res, subject, x)).map((x) => ({ subject, note: x.note }))),
     leftOut: leftOut(res.screens.filter((s) => s.verdict === "same" && s.moves).map((s) => called(s.screen) ?? s.screen)),
     only: res.only ?? null,
     opened: res.opened,
@@ -142,19 +145,19 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
 }
 
 /** Whether a refused screen was looked at here, and comes out as something else. */
-function putRight(res: BeforeAfter, a: ScreenAnswer): boolean {
-  const s = res.screens.find((x) => (res.app ? `${res.app} ${x.screen}` : x.screen) === a.subject);
+function putRight(res: BeforeAfter, subject: string, a: Ask): boolean {
+  const s = res.screens.find((x) => (res.app ? `${res.app} ${x.screen}` : x.screen) === subject);
   if (!s) return !res.only; // gone from the app; when only some were asked for, it wasn't looked at
-  return s.verdict === "removed" ? a.after !== null : !!s.print && s.verdict !== "couldn't compare" && a.after !== s.print && a.after !== s.like;
+  return s.verdict === "removed" ? a.seen !== null : !!s.print && s.verdict !== "couldn't compare" && a.seen !== s.print && a.seen !== s.like;
 }
 
-function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<string, ScreenAnswer & { said: string | null }>, called: Called): ScreenItem {
+function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<string, Answered<ScreenAnswer>>, called: Called): ScreenItem {
   const subject = res.app ? `${res.app} ${s.screen}` : s.screen;
   const flow = `screen ${s.screen.split(STATE)[0]}`; // a requirement names the screen, not each state of it
   const covering = reqs.filter((r) => r.flows.some((f) => f.name === flow));
   const asked = askers(covering, s.verdict === "new", [flow]);
   const print = s.verdict === "removed" ? null : (s.print ?? null);
-  const a = answers.get(subject);
+  const { last: a, asks } = answers.get(subject) ?? { last: null, asks: [] };
   // the same picture, or one that differs only in what moves by itself
   const holds = !!a && (a.after === print || (a.after !== null && a.after === s.like));
   return {
@@ -163,6 +166,8 @@ function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<stri
     subject,
     verdict: s.verdict,
     what: what(s),
+    gone: s.gone ?? [],
+    came: s.came ?? [],
     before: s.before && basename(s.before),
     after: s.verdict === "removed" ? null : s.after && basename(s.after),
     box: s.verdict === "changed" ? s.box : null,
@@ -179,12 +184,13 @@ function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<stri
     state: holds ? a!.decision : "open",
     by: holds ? a!.by : null,
     at: holds ? a!.at : null,
-    note: holds && a!.decision === "agreed" ? null : (a?.said ?? null),
+    note: holds && a!.decision === "sent back" ? (a!.note ?? null) : null,
+    asks: asks.map((x) => x.note).filter((n) => !holds || a!.decision === "agreed" || n !== a!.note),
   };
 }
 
 /** What a person says about one screen, as it was on the page (`print`). */
-export function decideScreen(repo: string, db: DB, b: { subject: string; print: string | null; decision: string; note?: string }): ScreenItem {
+export function decideScreen(repo: string, db: DB, b: { subject: string; print: string | null; decision: string; note?: string; met?: string[] }): ScreenItem {
   if (b.decision !== "agreed" && b.decision !== "sent back") throw new UserError("decision is agreed or sent back");
   const note = (b.note ?? "").trim();
   if (b.decision === "sent back" && !note) throw new UserError("say what's wrong: it's the agent's next instruction");
@@ -193,7 +199,7 @@ export function decideScreen(repo: string, db: DB, b: { subject: string; print: 
   if (s.state !== "ready") throw new UserError(`${s.why} Take the pictures again first.`);
   const item = s.items.find((x) => x.subject === b.subject);
   if (!item || item.print !== (b.print ?? null)) throw new UserError("This screen changed since you opened the page: reload it and look again.");
-  recordScreen(repo, { subject: item.subject, for: item.asked, before: item.before ? (load(repo)!.screens.find((x) => x.screen === item.screen)?.printBefore ?? null) : null, after: item.print, decision: b.decision, ...(note ? { note } : {}) }, item.after ? join(repo, OUT_DIR, item.after) : null);
+  recordScreen(repo, { subject: item.subject, for: item.asked, before: item.before ? (load(repo)!.screens.find((x) => x.screen === item.screen)?.printBefore ?? null) : null, after: item.print, decision: b.decision, ...(note ? { note } : {}), ...(b.decision === "agreed" && (item.asks.length || item.note) ? { met: (b.met ?? []).filter((n) => item.asks.includes(n)) } : {}) }, item.after ? join(repo, OUT_DIR, item.after) : null);
   return read().items.find((x) => x.subject === b.subject)!;
 }
 

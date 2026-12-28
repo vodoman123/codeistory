@@ -53,7 +53,7 @@ test("change: API differences are listed by who asked, and answered; a refusal i
   await s.index();
   assert.throws(() => answer(list, "agreed"), /code changed since/);
   const again = await view();
-  assert.deepEqual(again.api.items.map((i) => [i.endpoint, i.state, i.note]), [["GET /items", "open", "Keep size"], ["DELETE /items/:id", "agreed", null]]);
+  assert.deepEqual(again.api.items.map((i) => [i.endpoint, i.state, i.asks]), [["GET /items", "open", ["Keep size"]], ["DELETE /items/:id", "agreed", []]]);
   assert.throws(() => answer(list, "agreed"), /changed since you opened/);
   assert.deepEqual(work(), [["GET /items: Keep size", true]]);
 });

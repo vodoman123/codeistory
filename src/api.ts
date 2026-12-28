@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadApiAnswers, recordApi, type ApiAnswer } from "./agreed.ts";
+import { loadApiAnswers, recordApi, type Answered, type ApiAnswer } from "./agreed.ts";
 import { appOf, loadWorkspace } from "./apps.ts";
 import { appFiles } from "./beforeafter.ts";
 import { changeRange } from "./card.ts";
@@ -425,7 +425,8 @@ export interface ApiItem extends ApiDiff {
   why: string;
   state: "open" | "agreed" | "sent back";
   by: string | null;
-  note: string | null;
+  note: string | null; // what was said when it was sent back
+  asks: string[]; // asked of it before, and nobody has said it's done
 }
 export interface Apis {
   /** ready: of the code as it is. old: it changed since, or it hasn't been read. */
@@ -487,13 +488,13 @@ export function apisOf(repo: string, reqs: Covers[]): Apis {
   return { ...none, ...k.reading, items: k.reading.items.map((d) => itemOf(d, reqs, answers)).sort((x, y) => rank(x) - rank(y)) };
 }
 
-function itemOf(d: ApiDiff, reqs: Covers[], answers: Map<string, ApiAnswer & { said: string | null }>): ApiItem {
+function itemOf(d: ApiDiff, reqs: Covers[], answers: Map<string, Answered<ApiAnswer>>): ApiItem {
   const subject = d.app ? `${d.app} ${d.endpoint}` : d.endpoint;
   const of = (made: string[]) => createHash("sha256").update(JSON.stringify([d.verdict, ...d.changes.map((c) => c.text).sort(), ...made])).digest("hex").slice(0, 16);
   const print = of(d.made ? [d.made] : []);
   const covering = reqs.filter((r) => r.flows.some((f) => d.names.includes(f.name)));
   const asked = askers(covering, d.verdict === "new", d.names);
-  const a = answers.get(subject);
+  const { last: a, asks } = answers.get(subject) ?? { last: null, asks: [] };
   // an answer from before a new endpoint's contract was part of it: agreeing is asked for again, but what was sent back
   // isn't put right by that
   const holds = a?.after === print || (a?.decision === "sent back" && !!d.made && a.after === of([]));
@@ -506,12 +507,13 @@ function itemOf(d: ApiDiff, reqs: Covers[], answers: Map<string, ApiAnswer & { s
     why: asked.length ? partOf(asked) : covering.length ? `${ids} cover${covering.length === 1 ? "s" : ""} this endpoint, and ${covering.length === 1 ? "its" : "their"} words didn't change` : "No requirement covers this endpoint",
     state: holds ? a!.decision : "open",
     by: holds ? a!.by : null,
-    note: holds && a!.decision === "agreed" ? null : (a?.said ?? null),
+    note: holds && a!.decision === "sent back" ? (a!.note ?? null) : null,
+    asks: asks.map((x) => x.note).filter((n) => !holds || a!.decision === "agreed" || n !== a!.note),
   };
 }
 
 /** What a person says about one endpoint's differences, as they were on the page (`print`). */
-export function decideApi(repo: string, db: DB, b: { subject: string; print: string | null; decision: string; note?: string }): ApiItem {
+export function decideApi(repo: string, db: DB, b: { subject: string; print: string | null; decision: string; note?: string; met?: string[] }): ApiItem {
   if (b.decision !== "agreed" && b.decision !== "sent back") throw new UserError("decision is agreed or sent back");
   const note = (b.note ?? "").trim();
   if (b.decision === "sent back" && !note) throw new UserError("say what's wrong: it's the agent's next instruction");
@@ -520,6 +522,6 @@ export function decideApi(repo: string, db: DB, b: { subject: string; print: str
   if (s.state !== "ready") throw new UserError("The code changed since the API was read: reload the page and look again.");
   const item = s.items.find((x) => x.subject === b.subject);
   if (!item || item.print !== b.print) throw new UserError("This endpoint changed since you opened the page: reload it and look again.");
-  recordApi(repo, { subject: item.subject, for: item.asked, changes: [...item.changes.map((c) => c.text), ...(item.shape ?? [])], after: item.print, decision: b.decision, ...(note ? { note } : {}) });
+  recordApi(repo, { subject: item.subject, for: item.asked, changes: [...item.changes.map((c) => c.text), ...(item.shape ?? [])], after: item.print, decision: b.decision, ...(note ? { note } : {}), ...(b.decision === "agreed" && (item.asks.length || item.note) ? { met: (b.met ?? []).filter((n) => item.asks.includes(n)) } : {}) });
   return read().items.find((x) => x.subject === b.subject)!;
 }

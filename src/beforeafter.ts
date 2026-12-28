@@ -48,6 +48,8 @@ export interface Compared {
   notes: string[];
   print?: string; // fingerprints of the two pictures
   printBefore?: string;
+  gone?: string[]; // what the screen said before and doesn't now, line by line
+  came?: string[]; // and the other way round
   like?: string; // the last answered picture, when this one differs only in what moves by itself
 }
 export interface BeforeAfter {
@@ -71,6 +73,21 @@ export interface Taken {
   again?: string | null;
   status?: number | null; // what the page answered
   note?: string;
+  words?: string[]; // what it says
+  wordsAgain?: string[];
+}
+
+/** The lines on one screen and not on the other, leaving out what differs each time a screen is opened. */
+export function linesOnly(there: Taken, here: Taken): string[] {
+  const left = new Map<string, number>();
+  for (const l of here.words ?? []) left.set(l, (left.get(l) ?? 0) + 1);
+  const steady = there.wordsAgain && new Set(there.wordsAgain);
+  const also = new Set(here.wordsAgain ?? []);
+  return (there.words ?? []).filter((l) => {
+    const n = left.get(l) ?? 0;
+    if (n) left.set(l, n - 1);
+    return !n && (!steady || steady.has(l)) && !(also.has(l) && !(here.words ?? []).includes(l));
+  });
 }
 
 // words, notes, tests and our own files don't change what the app looks like
@@ -280,11 +297,12 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
         });
         const from = join(side, SHOTS_DIR);
         const first = join(side, ".codeistory", "first");
+        let again: Shot[] = [];
         if (shots.length) {
           cpSync(from, first, { recursive: true });
-          await take();
+          again = await take();
         }
-        taken.push(shots.map((s) => ({ screen: shotName(s), file: s.image ? join(first, s.image) : null, again: s.image ? join(from, s.image) : null, status: s.status, note: s.note ?? (s.console?.length && i ? `errors in the console: ${s.console[0]}` : undefined) })));
+        taken.push(shots.map((s) => ({ words: s.words, wordsAgain: again.find((x) => shotName(x) === shotName(s))?.words, screen: shotName(s), file: s.image ? join(first, s.image) : null, again: s.image ? join(from, s.image) : null, status: s.status, note: s.note ?? (s.console?.length && i ? `errors in the console: ${s.console[0]}` : undefined) })));
       } finally {
         await server.stop();
       }
@@ -373,7 +391,7 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
         c.verdict = d.pixels >= 20 ? "changed" : "same"; // fewer is a stray edge, not something a person would see
         [c.share, c.box] = [d.share, d.box];
         // answered already? The same screen can come out a little different when part of it moves
-        const said = answers.get(of.app ? `${of.app} ${screen}` : screen)?.after;
+        const said = answers.get(of.app ? `${of.app} ${screen}` : screen)?.last?.after;
         const kept = said ? keptPicture(repo, said, extname(c.after)) : null;
         if (kept && c.verdict === "changed" && existsSync(kept)) {
           const p = readPng(readFileSync(kept));
@@ -386,6 +404,7 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
       c.picture = join(out, `${slug}.png`);
       writeFileSync(c.picture, writePng(sideBySide(pb, pa, c.verdict === "changed" ? c.box : null)));
     }
+    if (c.verdict === "changed" && a?.words && b?.words) [c.gone, c.came] = [linesOnly(b, a), linesOnly(a, b)];
     if (c.before) c.printBefore = print(c.before);
     if (c.after) c.print = print(c.after);
     return c;
@@ -428,10 +447,16 @@ export function what(s: Compared): string {
   return [s.verdict === "changed" ? `${pct} of it changed` : s.verdict, ...(s.moves ? ["part of it moves by itself and wasn't counted"] : []), ...s.notes].join("; ");
 }
 
+/** What a changed screen says no longer, and what it says now, each in a line. */
+export function saysNow(s: { gone?: string[]; came?: string[] }): string[] {
+  const list = (ls: string[]) => ls.slice(0, 12).map((l) => `“${l.length > 100 ? `${l.slice(0, 99)}…` : l}”`).join(", ") + (ls.length > 12 ? ` and ${ls.length - 12} more` : "");
+  return [...(s.gone?.length ? [`No longer says ${list(s.gone)}`] : []), ...(s.came?.length ? [`Now says ${list(s.came)}`] : [])];
+}
+
 export function renderBeforeAfter(r: BeforeAfter): string {
   const out = [`Before: ${r.from}. After: ${r.to}.`, ""];
   const shown = r.screens.filter((s) => s.verdict !== "same");
-  for (const s of shown) out.push(`  ${s.screen}  ${what(s)}`, ...(s.picture ? [`    ${s.picture}`] : [s.before, s.after].filter(Boolean).map((f) => `    ${f}`)));
+  for (const s of shown) out.push(`  ${s.screen}  ${what(s)}`, ...saysNow(s).map((l) => `    ${l}`), ...(s.picture ? [`    ${s.picture}`] : [s.before, s.after].filter(Boolean).map((f) => `    ${f}`)));
   const same = r.screens.length - shown.length;
   const opened = r.opened ? " when opened" : "";
   if (!shown.length) out.push(`All ${same} screens look the same${opened}.`);

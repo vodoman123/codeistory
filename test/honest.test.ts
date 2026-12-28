@@ -185,6 +185,7 @@ test("proved: a test edited to fit the code has to pass as the main branch has i
   assert.match(readFileSync(join(s.dir, "test/items.test.js"), "utf8"), /200\);/, "the working tree is as it was");
   const d = await s.using((db) => appData(s.dir, db));
   assert.equal(d.reqs[0].state, "broken");
+  assert.match(d.reqs[0].criteria[0].because!, /^The test that proved this on main fails with this change, and the test was changed so that it passes\. It stopped at: /);
   // a person looks, and agrees to the test as it is now
   s.using((db) => R.setStatus(s.dir, db, "R-001", "confirmed"));
   assert.equal(s.a1().state, "verified", s.a1().says);

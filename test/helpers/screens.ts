@@ -43,19 +43,19 @@ export async function change() {
   s.git("commit", "-qm", "screens");
   s.git("checkout", "-qb", "x");
   /** Stand in for running the app: each screen is a flat grey, before and after. */
-  const shoot = (greys: Record<string, [number | null, number | null]>, only?: string[]) => {
+  const shoot = (greys: Record<string, [number | null, number | null]>, only?: string[], words: Record<string, [string[], string[]]> = {}) => {
     const side = (i: 0 | 1) =>
       Object.entries(greys).filter(([, g]) => g[i] !== null).map(([screen, g]) => {
         const file = join(s.dir, ".codeistory", `t${screen.replace(/\W/g, "_")}${i}.png`);
         writeFileSync(file, writePng({ width: 20, height: 20, data: Buffer.alloc(1600, g[i]!) }));
-        return { screen, file, status: 200 };
+        return { screen, file, status: 200, words: words[screen]?.[i] };
       });
     return report(s.dir, resolveRange(s.dir), [side(0), side(1)], { start: "npm start" }, [], Date.now(), { app: "shop", only });
   };
   const view = () => s.using((db) => changeView(s.dir, db));
-  const decide = async (screen: string, decision: "agreed" | "sent back", note?: string) => {
+  const decide = async (screen: string, decision: "agreed" | "sent back", note?: string, met?: string[]) => {
     const item = (await view()).screens.items.find((x) => x.screen === screen)!;
-    return s.using((db) => decideScreen(s.dir, db, { subject: item.subject, print: item.print, decision, note }));
+    return s.using((db) => decideScreen(s.dir, db, { subject: item.subject, print: item.print, decision, note, met }));
   };
   const asked = async () => (await view()).screens.items.map((x) => [x.screen, x.asked.join(), x.state]);
   return { ...s, shoot, view, decide, asked };
