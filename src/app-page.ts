@@ -935,7 +935,7 @@ main{flex:1;min-height:0;display:flex}
   }
   function screenCard(s, stale) {
     var b = el("div", "chg"), h = el("div", "chg-h");
-    add(h, el("b", null, s.screen), el("span", "tag2", s.verdict === "new" ? "New screen" : s.verdict === "removed" ? "Removed" : "Changed"), el("span", "cwhy", s.verdict === "changed" ? s.what : s.what.replace(/^(new|removed)(; )?/, ""))); b.appendChild(h);
+    add(h, el("b", null, s.called || s.screen), s.called ? el("code", "muted", s.screen) : null, el("span", "tag2", s.verdict === "new" ? "New screen" : s.verdict === "removed" ? "Removed" : "Changed"), el("span", "cwhy", s.verdict === "changed" ? s.what : s.what.replace(/^(new|removed)(; )?/, ""))); b.appendChild(h);
     if (!s.asked.length) b.appendChild(el("div", "cwhy", s.why + "."));
     if (s.asked.length > 1) b.appendChild(el("div", "cwhy", s.why + "."));
     var ver = "?v=" + encodeURIComponent(s.print || s.screen);
@@ -946,7 +946,7 @@ main{flex:1;min-height:0;display:flex}
       var col = add(el("div"), s.verdict === "new" ? null : el("div", "ba-l", i ? "After" : "Before")); ba.appendChild(col);
       if (!f) { col.appendChild(el("div", "muted", s.verdict === "new" && !i ? "Not there before." : s.verdict === "removed" && i ? "Gone." : "No picture.")); return; }
       var c = el("button", "crop"), g = el("img"), src = "/before-after/" + encodeURIComponent(f) + ver;
-      c.title = "See the whole screen"; g.alt = s.screen + (i ? " after" : " before");
+      c.title = "See the whole screen"; g.alt = (s.called || s.screen) + (i ? " after" : " before");
       g.onload = function () { if (s.box) closeUp(c, g, s.box); };
       g.src = src; c.onclick = function () { zoom(s.verdict === "new" ? src : whole || src); }; col.appendChild(add(c, g));
     });
@@ -954,7 +954,7 @@ main{flex:1;min-height:0;display:flex}
     if (s.note) b.appendChild(el("div", "saidwas", (s.state === "sent back" ? "" : "You asked before for: ") + "“" + s.note + "”"));
     if (stale) return b;
     function say(decision, done) { return function (note) { return answered(api("/api/change/screen", { subject: s.subject, print: s.print, decision: decision, note: note }), done); }; }
-    b.appendChild(answerRow("s " + s.subject + s.print, s.state, s.by, say("agreed", "Agreed to " + s.screen), say("sent back", "Sent back to the agent")));
+    b.appendChild(answerRow("s " + s.subject + s.print, s.state, s.by, say("agreed", "Agreed to " + (s.called || s.screen)), say("sent back", "Sent back to the agent")));
     return b;
   }
   function usesOf(us, most) {
@@ -1074,7 +1074,7 @@ main{flex:1;min-height:0;display:flex}
         A.items.filter(function (i) { return i.asked[0] === b.id; }).forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); });
       });
       var lost = A.unread.filter(function (u) { return u.touched; });
-      if (S.unread.length || lost.length) { section("Couldn't be compared"); lost.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", "ep", u.endpoint)), el("div", "muted", "Its code changed. " + u.why))); }); S.unread.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", null, u.screen)), el("div", "muted", u.what))); }); }
+      if (S.unread.length || lost.length) { section("Couldn't be compared"); lost.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", "ep", u.endpoint)), el("div", "muted", "Its code changed. " + u.why))); }); S.unread.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", null, u.called || u.screen)), el("div", "muted", u.what))); }); }
       if (v.todos.length) { section("To do", "What was sent back or decided, until the code shows it's done."); v.todos.forEach(function (x) { w.appendChild(todoRow(x)); }); }
       if (S.same.length) w.appendChild(el("div", "folded", (S.items.length || S.unread.length ? "" : "All ") + S.same.length + " screen" + (S.same.length === 1 ? " looks" : "s look") + " the same" + (S.opened ? " when opened" : "") + ": " + S.same.join(", ") + "." + (S.leftOut ? " " + S.leftOut : "") + (S.opened ? " Anything that only shows after a click or a tap wasn't looked at." : "")));
       if (A.state === "old") w.appendChild(el("p", "live", "Reading what the API answers"));

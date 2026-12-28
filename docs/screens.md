@@ -78,14 +78,16 @@ guessed; add how to log in if pages need a session:
 - `"$NAME"` reads an environment variable, so the config holds no secrets. Only local addresses are contacted
   unless `--allow-remote`. Everything stays in `.codeistory/shots` (ignored by git).
 
-A screen people use on a phone, or one that looks different depending on what's in it, can say so under `screens`:
+What people call a screen, one used on a phone, and one that looks different depending on what's in it go under `screens`:
 
 ```json
-{ "screens": { "/orders/[id]": { "size": "phone", "states": { "refused": { "id": "7" }, "paid": { "id": "9" } } } } }
+{ "screens": { "/orders/[id]": { "name": "The order", "size": "phone", "states": { "refused": { "id": "7" }, "just paid": { "id": "9", "?thanks": "1" } } } } }
 ```
 
+`name` is what This change calls it, with the address beside it: whoever agrees to a screen shouldn't have to read `[id]`.
+
 `size` is `"phone"` (390 by 844) or a width and height such as `"820x1180"`; without it a screen is 1280 by 800. Each
-state is a name and the `params` that show it. It gets its own picture, in `cis shots` and before and after, where it's
+state is a name and the `params` that show it; one that starts with `?` is added to the end of the address. It gets its own picture, in `cis shots` and before and after, where it's
 called `/orders/[id] · refused` and takes its own answer. A requirement still names just the screen.
 
 On the full-stack FastAPI template: all 8 pages captured (4 signed in), all 6 GET routes answered, with ids

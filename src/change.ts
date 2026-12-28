@@ -144,10 +144,12 @@ export function apiLine(a: Apis): string {
 }
 const where = (u: { path: string; line: number; screen: string | null }) => `${u.screen ? `the ${u.screen} screen, ` : ""}${u.path}:${u.line}`;
 
+const named = (s: { screen: string; called: string | null }) => (s.called ? `${s.called} (${s.screen})` : s.screen);
+
 export function renderChange(v: ChangeView): string {
   const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   const screen = (i: ScreenItem) => {
-    return `  ${mark(i.state)} ${i.screen}  ${i.what}; ${said(i)}`;
+    return `  ${mark(i.state)} ${named(i)}  ${i.what}; ${said(i)}`;
   };
   const said = (i: { state: string; by: string | null; note: string | null }) => (i.state === "agreed" ? `agreed by ${i.by}` : i.state === "sent back" ? `sent back by ${i.by}: ${i.note}` : `waiting for an answer${i.note ? ` (sent back before: ${i.note})` : ""}`);
   const mark = (s: string) => (s === "agreed" ? "✓" : s === "sent back" ? "✗" : "·");
@@ -169,7 +171,7 @@ export function renderChange(v: ChangeView): string {
   }
   for (const b of v.built) out.push("", `${b.id} ${b.title}  (agreed before, built here; ${b.proved} of ${b.of} proved)`, ...v.screens.items.filter((i) => i.asked[0] === b.id).map(screen), ...v.api.items.filter((i) => i.asked[0] === b.id).flatMap(api));
   const lost = v.api.unread.filter((u) => u.touched);
-  if (v.screens.unread.length || lost.length) out.push("", "Couldn't be compared", ...v.screens.unread.map((u) => `  ${u.screen}  ${u.what}`), ...lost.map((u) => `  ${u.endpoint}  its code changed. ${u.why}`));
+  if (v.screens.unread.length || lost.length) out.push("", "Couldn't be compared", ...v.screens.unread.map((u) => `  ${named(u)}  ${u.what}`), ...lost.map((u) => `  ${u.endpoint}  its code changed. ${u.why}`));
   const line = [screensLine(v.screens), apiLine(v.api)].filter(Boolean).join("\n");
   if (line) out.push("", line);
   if (v.todos.length) out.push("", "To do", ...v.todos.map((t) => `  · ${t.text}  ${t.ticket ? `${t.ticket.key} ${t.ticket.status}` : `[${t.id}]`}`));

@@ -96,18 +96,18 @@ test("shots: a screen at phone size, and each of its states with a picture and a
     "node_modules/playwright/package.json": '{"name":"playwright","type":"module"}',
     // stands in for a browser: writes down what it was asked to open, and how big its window was
     "node_modules/playwright/index.mjs": `import { writeFileSync } from "node:fs";
-const page = (c) => { let at = ""; return { on() {}, async goto(u) { at = u; return { status: () => 200 }; }, async waitForLoadState() {}, url: () => at, title: async () => "", async screenshot({ path }) { writeFileSync(path, c.viewport.width + "x" + c.viewport.height + " " + new URL(at).pathname); } }; };
+const page = (c) => { let at = ""; return { on() {}, async goto(u) { at = u; return { status: () => 200 }; }, async waitForLoadState() {}, url: () => at, title: async () => "", async screenshot({ path }) { writeFileSync(path, c.viewport.width + "x" + c.viewport.height + " " + new URL(at).pathname + new URL(at).search); } }; };
 export const chromium = { launch: async () => ({ newContext: async (c) => ({ newPage: async () => page(c), close: async () => {} }), close: async () => {} }) };`,
   });
   await build(r);
   const db = connect(r);
-  const config = (size: string) => writeFileSync(join(r, "codeistory.shots.json"), JSON.stringify({ apps: { web: "http://localhost:1" }, params: { id: "1" }, screens: { "/orders/[id]": { size, states: { refused: { id: "7" } } } } }));
+  const config = (size: string) => writeFileSync(join(r, "codeistory.shots.json"), JSON.stringify({ apps: { web: "http://localhost:1" }, params: { id: "1" }, screens: { "/orders/[id]": { size, states: { refused: { id: "7" }, paid: { id: "9", "?thanks": "a b" } } } } }));
   config("phone");
   const { shots } = await takeShots(r, db, { only: "screens" });
   const seen = (image: string) => readFileSync(join(r, SHOTS_DIR, image), "utf8");
-  assert.deepEqual(shots.map((s) => [shotName(s), seen(s.image!)]), [["/", "1280x800 /"], ["/orders/[id]", "390x844 /orders/1"], ["/orders/[id] · refused", "390x844 /orders/7"]]);
+  assert.deepEqual(shots.map((s) => [shotName(s), seen(s.image!)]), [["/", "1280x800 /"], ["/orders/[id]", "390x844 /orders/1"], ["/orders/[id] · refused", "390x844 /orders/7"], ["/orders/[id] · paid", "390x844 /orders/9?thanks=a%20b"]]);
   const kept = loadShots(r);
-  assert.deepEqual(kept.map((s) => [s.label, s.gallery?.map((g) => [g.name, seen(g.image)])]), [["screen /", undefined], ["screen /orders/[id]", [["refused", "390x844 /orders/7"]]]], "one picture stands for the screen; its states are beside it");
+  assert.deepEqual(kept.map((s) => [s.label, s.gallery?.map((g) => [g.name, seen(g.image)])]), [["screen /", undefined], ["screen /orders/[id]", [["refused", "390x844 /orders/7"], ["paid", "390x844 /orders/9?thanks=a%20b"]]]], "one picture stands for the screen; its states are beside it");
   config("small");
   await assert.rejects(takeShots(r, db, { only: "screens" }), /size of \/orders\/\[id\] is "phone" or a width and height/);
   db.close();

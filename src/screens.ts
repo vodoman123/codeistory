@@ -21,6 +21,7 @@ import { UserError, type DB } from "./store.ts";
 
 export interface ScreenItem {
   screen: string;
+  called: string | null; // "the client's page", when the repo says what people call it
   subject: string; // "web /cart": what the answer is about
   verdict: Verdict;
   what: string; // "4.1% of it changed"
@@ -41,7 +42,7 @@ export interface Screens {
   state: "ready" | "stale" | "none" | "unset";
   why: string;
   items: ScreenItem[]; // what changed: nobody asked first, then what still needs an answer
-  unread: { screen: string; what: string }[]; // couldn't be compared
+  unread: { screen: string; called: string | null; what: string }[]; // couldn't be compared
   same: string[];
   refused: string[]; // subjects that look here just as they did when a person sent them back, whether or not this change touches them
   leftOut: string; // which of those have a part that moves by itself, and wasn't compared
@@ -90,11 +91,19 @@ function load(repo: string): BeforeAfter | null {
   }
 }
 
+type Called = (screen: string) => string | null;
 export function screensOf(repo: string, reqs: Covers[]): Screens {
   const none: Screens = { state: "none", why: "", items: [], unread: [], same: [], refused: [], leftOut: "", only: null, opened: true, notes: [], at: null, touched: 0 };
   let how;
+  let called: Called = () => null;
   try {
-    how = loadConfig(repo)?.compare;
+    const cfg = loadConfig(repo);
+    how = cfg?.compare;
+    called = (screen) => {
+      const [route, state] = screen.split(STATE);
+      const name = cfg?.screens?.[route]?.name?.trim();
+      return name ? name + (state ? `, ${state}` : "") : null;
+    };
   } catch {} // a config that can't be read says nothing
   const res = load(repo);
   let base: string;
@@ -114,16 +123,16 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
   const answers = loadScreenAnswers(repo);
   const items = res.screens
     .filter((s) => s.verdict === "changed" || s.verdict === "new" || s.verdict === "removed")
-    .map((s) => itemOf(res, s, reqs, answers));
+    .map((s) => itemOf(res, s, reqs, answers, called));
   const rank = (i: ScreenItem) => (i.state === "open" ? 0 : 2) + (i.asked.length ? 1 : 0);
   return {
     state: moved ? "stale" : "ready",
     why: moved ? `Taken before ${moved} changed.` : "",
     items: items.sort((a, b) => rank(a) - rank(b)),
-    unread: res.screens.filter((s) => s.verdict === "couldn't compare").map((s) => ({ screen: s.screen, what: what(s) })),
-    same: res.screens.filter((s) => s.verdict === "same").map((s) => s.screen),
+    unread: res.screens.filter((s) => s.verdict === "couldn't compare").map((s) => ({ screen: s.screen, called: called(s.screen), what: what(s) })),
+    same: res.screens.filter((s) => s.verdict === "same").map((s) => called(s.screen) ?? s.screen),
     refused: [...answers.values()].filter((a) => a.decision === "sent back" && !putRight(res, a)).map((a) => a.subject),
-    leftOut: leftOut(res.screens.filter((s) => s.verdict === "same" && s.moves).map((s) => s.screen)),
+    leftOut: leftOut(res.screens.filter((s) => s.verdict === "same" && s.moves).map((s) => called(s.screen) ?? s.screen)),
     only: res.only ?? null,
     opened: res.opened,
     notes: res.notes,
@@ -139,7 +148,7 @@ function putRight(res: BeforeAfter, a: ScreenAnswer): boolean {
   return s.verdict === "removed" ? a.after !== null : !!s.print && s.verdict !== "couldn't compare" && a.after !== s.print && a.after !== s.like;
 }
 
-function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<string, ScreenAnswer & { said: string | null }>): ScreenItem {
+function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<string, ScreenAnswer & { said: string | null }>, called: Called): ScreenItem {
   const subject = res.app ? `${res.app} ${s.screen}` : s.screen;
   const flow = `screen ${s.screen.split(STATE)[0]}`; // a requirement names the screen, not each state of it
   const covering = reqs.filter((r) => r.flows.some((f) => f.name === flow));
@@ -150,6 +159,7 @@ function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<stri
   const holds = !!a && (a.after === print || (a.after !== null && a.after === s.like));
   return {
     screen: s.screen,
+    called: called(s.screen),
     subject,
     verdict: s.verdict,
     what: what(s),

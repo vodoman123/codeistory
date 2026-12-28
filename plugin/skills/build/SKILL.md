@@ -36,7 +36,9 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
    person's decision. For a criterion whose words did change, the test has to change too: until it does, a pass is about
    the old words and doesn't count.
 3. List every screen and endpoint you add for the requirement under `flows:` in its file (`screen /cancel`,
-   `POST /api/cancel`), as `entries` names them. Without that, the page says nobody asked for them.
+   `POST /api/cancel`), as `entries` names them. Without that, the page says nobody asked for them. When the repo has a
+   `codeistory.shots.json`, give each new screen a name there in the person's words
+   (`"screens": { "/cancel": { "name": "Cancel a booking" } }`), and a state for each way the change can look.
 4. For `screen` criteria, keep the page's text and controls matching the criterion's words.
 5. For `metric` criteria, emit the metric the requirement names where the outcome completes.
 
