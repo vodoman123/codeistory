@@ -14,6 +14,7 @@ import { settle } from "./reviewed.ts";
 import { coversOf, screensOf, type ScreenItem, type Screens } from "./screens.ts";
 import type { DB } from "./store.ts";
 import { branchTickets } from "./tickets.ts";
+import { elsewhere, elsewhereLine, type Elsewhere } from "./elsewhere.ts";
 import { changedValues, valueLine, type ChangedValue } from "./values.ts";
 import { loadReqs } from "./reqs.ts";
 
@@ -23,7 +24,7 @@ export interface ChangeView {
   sentBack: number; // answered "not this", and not put right yet
   /** The tickets this branch names, or its changed requirements came from. null: this repo doesn't use any. */
   tickets: { key: string; title: string | null; url: string | null; reqs: string[] }[] | null;
-  words: (AcceptView & { agreed: boolean })[];
+  words: (AcceptView & { agreed: boolean; elsewhere: (Elsewhere & { line: string })[] })[]; // elsewhere: other branches that change it too
   built: { id: string; title: string; proved: number; of: number }[]; // agreed before, and built here: something below is theirs
   broken: { req: string; title: string; why: string; because: string[] }[]; // what was agreed and doesn't hold now
   screens: Screens;
@@ -57,7 +58,8 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
   const d = data ?? (await appData(repo, db));
   const { ref, branch, sha } = baseOf(repo);
   const words: ChangeView["words"] = [];
-  for (const r of d.reqs.filter(inChange)) words.push({ ...(await acceptView(repo, db, r.id, d)), agreed: agreedNow(r) });
+  const also = elsewhere(repo, sha, new Set(d.reqs.filter(inChange).map((r) => r.id)));
+  for (const r of d.reqs.filter(inChange)) words.push({ ...(await acceptView(repo, db, r.id, d)), agreed: agreedNow(r), elsewhere: also.filter((x) => x.req === r.id).map((x) => ({ ...x, line: elsewhereLine(x) })) });
   const { covers } = coversOf(repo, d.reqs);
   const api = apisOf(repo, covers);
   const screens = screensOf(repo, covers);
@@ -176,6 +178,7 @@ export function renderChange(v: ChangeView): string {
   if (v.values.length) out.push("", "Values that changed in the code (they may not show on a screen)", ...v.values.flatMap((x) => [`  · ${valueLine(x)}  ${x.path}:${x.at}`, ...(x.used ? [`      used by ${x.used}`] : [])]));
   for (const w of v.words) {
     out.push("", `${w.req.id} ${w.req.title}  (${w.agreed ? `words agreed` : w.sentBack ? `sent back: ${w.sentBack.note}` : "words waiting for an answer"}; ${w.req.proved} of ${w.req.of} proved)`);
+    for (const e of w.elsewhere) out.push(`  ! ${e.line}`, ...e.changes.filter((c) => c.clash).map((c) => `      ${c.id} there: ${c.now ?? "(removed)"}`));
     for (const c of [...w.about.map((a) => ({ ...a, kind: "changed" })), ...w.changed]) out.push(`  ${c.id}${c.kind === "added" ? " (new)" : ""}: ${c.words.map((x) => (x.op === "=" ? x.t : x.op === "+" ? `{+${x.t}+}` : `[-${x.t}-]`)).join("")}`);
     for (const c of w.removed) out.push(`  ${c.id} (removed): [-${c.text}-]`);
     out.push(...v.screens.items.filter((i) => i.asked[0] === w.req.id).map(screen), ...v.api.items.filter((i) => i.asked[0] === w.req.id).flatMap(api));

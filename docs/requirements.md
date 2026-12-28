@@ -135,6 +135,9 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
   this** sends back the requirement it belongs to. Sample data, scripts and sizes in the layout aren't listed.
 - **Agreed before, built here.** Screens and endpoints that are new, and that a requirement agreed earlier already listed.
 - **Each changed requirement**, its words, screens and endpoints together.
+  When another branch that isn't merged yet changes the same requirement, it says so: which criteria, whether both change
+  the same words, and whether both gave the same number to two different new ones, which would let one's test pass for the
+  other. It reads the branches this repository has, of the last 30 days, and fetches nothing.
 - **What looks the same**, and what couldn't be compared or wasn't looked at.
 
 **Take the pictures** runs [`cis before-after`](screens.md#before-and-after). A requirement covers a screen when it
