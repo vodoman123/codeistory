@@ -557,7 +557,8 @@ export async function main(argv: string[]): Promise<number> {
       if (!d.track) throw new UserError("no build track: projects started with cis new have one (reqs/journeys.json)");
       const n = d.track.next;
       const r = n ? d.reqs.find((x) => x.id === n.id) : null;
-      if (values.json) printJson({ next: n, req: r ?? null });
+      if (values.json) printJson({ next: n, req: r ?? null, sentBack: d.track.sentBack });
+      else if (d.track.sentBack.length) print([`Sent back, to put right first:`, ...d.track.sentBack.map((t) => `  ${t.text}`), ...(r ? ["", `Then ${r.id} ${r.title}: ${r.why}. Build it: /codeistory:build ${r.id}`] : [])].join("\n"));
       else print(n && r ? `${r.id} ${r.title} (${n.journey}): ${r.why}. Build it: /codeistory:build ${r.id}` : "Every requirement is proved. Next: cis launch.");
       return 0;
     }

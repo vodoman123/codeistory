@@ -44,6 +44,8 @@ export interface ApiDiff {
   app: string;
   verdict: "changed" | "new" | "removed";
   changes: ApiChange[];
+  shape?: string[]; // of a new endpoint: what it takes and answers, in words
+  made?: string; // all of that, as a fingerprint
   callers: Use[]; // calls to it in the repo as it is
   at: string; // path:line
   source: string; // "code", or the OpenAPI file
@@ -249,6 +251,25 @@ function contractDiff(a: Contract, b: Contract): Draft[] {
   for (const [k, t] of Object.entries(a.takes)) if (!b.takes[k]) out.push({ op: "gone", part: "input", text: `no longer reads ${where(t)}` });
   return out;
 }
+/** What an endpoint takes and answers, in words: for a new one there's nothing to compare it with. */
+export function shapeOf(c: Contract): string[] {
+  const out: string[] = [];
+  const need = (t: Taken) => `${t.from === "header" ? `the ${t.name} header` : t.name}${t.type !== "?" ? ` (${t.type}${t.needed === false ? ", optional" : ""})` : t.needed === false ? " (optional)" : ""}`;
+  for (const from of ["address", "body", "header"] as const) {
+    const ts = Object.values(c.takes).filter((t) => t.from === from);
+    if (ts.length) out.push(`takes ${ts.map(need).join(", ")}${from === "body" ? " in the body" : from === "address" ? " in the address" : ""}`);
+  }
+  for (const a of c.answers) {
+    const keys = Object.keys(a.fields).filter((k) => k && !parentOf(k));
+    const some = keys.slice(0, 12).map((k) => `${nameOf(k)} (${kindOf(a.fields[k].type)}${a.fields[k].optional ? ", may be missing" : ""})`);
+    const list = a.fields[""]?.type.startsWith("list");
+    const status = a.status === "?" ? "another status" : a.status === "default" ? "anything else" : a.status === "redirect" ? "a redirect" : a.status;
+    out.push(`answers ${status}${a.says.length ? says(a) : some.length ? ` with ${list ? "a list of " : ""}${some.join(", ")}${keys.length > 12 ? ` and ${keys.length - 12} more` : ""}` : ""}`);
+  }
+  return out;
+}
+const madeOf = (c: Contract) => createHash("sha256").update(JSON.stringify([c.answers.map((a) => [a.status, [...a.says].sort(), Object.entries(a.fields).map(([k, f]) => [k, f.type, f.optional]).sort()]).sort(), Object.entries(c.takes).sort()])).digest("hex").slice(0, 16);
+
 const wholeUnread = (c: Contract) => c.answers.filter((a) => /^2|^\?$/.test(a.status)).some((a) => (a.fields[""]?.type ?? "?") === "?" && a.status !== "204") && c.answers.length > 0;
 const someUnread = (c: Contract) => c.answers.some((a) => a.status === "?" || Object.values(a.fields).some((f) => f.type === "?"));
 
@@ -381,7 +402,7 @@ function diff(a: Seen, b: Seen, changed: Set<string>): Omit<ApiReading, "seconds
       }
       return { ...d, users };
     });
-    out.items.push({ endpoint: e.endpoint, names: [...new Set([...(f.old?.names ?? []), ...(f.now?.names ?? [])])], app: e.app, verdict: !f.now ? "removed" : !f.old ? "new" : "changed", changes, callers: callsNow.get(e.key) ?? [], at: e.at, source: e.source });
+    out.items.push({ endpoint: e.endpoint, names: [...new Set([...(f.old?.names ?? []), ...(f.now?.names ?? [])])], app: e.app, verdict: !f.now ? "removed" : !f.old ? "new" : "changed", changes, ...(!f.old && f.now?.contract ? { shape: shapeOf(f.now.contract), made: madeOf(f.now.contract) } : {}), callers: callsNow.get(e.key) ?? [], at: e.at, source: e.source });
   }
   out.items.sort((p, q) => p.endpoint.localeCompare(q.endpoint));
   return out;
@@ -390,7 +411,7 @@ function diff(a: Seen, b: Seen, changed: Set<string>): Omit<ApiReading, "seconds
 // ---------------------------------------------------------------- kept between looks, and answered
 
 const FILE = join(".codeistory", "api.json");
-const VERSION = 1; // a new way of reading makes the kept one old
+const VERSION = 2; // a new way of reading makes the kept one old
 
 export interface ApiItem extends ApiDiff {
   subject: string; // "hall GET /api/rooms": what an answer is about
@@ -463,7 +484,7 @@ export function apisOf(repo: string, reqs: Covers[]): Apis {
 
 function itemOf(d: ApiDiff, reqs: Covers[], answers: Map<string, ApiAnswer & { said: string | null }>): ApiItem {
   const subject = d.app ? `${d.app} ${d.endpoint}` : d.endpoint;
-  const print = createHash("sha256").update(JSON.stringify([d.verdict, ...d.changes.map((c) => c.text).sort()])).digest("hex").slice(0, 16);
+  const print = createHash("sha256").update(JSON.stringify([d.verdict, ...d.changes.map((c) => c.text).sort(), ...(d.made ? [d.made] : [])])).digest("hex").slice(0, 16);
   const covering = reqs.filter((r) => r.flows.some((f) => d.names.includes(f.name)));
   const asked = askers(covering, d.verdict === "new", d.names);
   const a = answers.get(subject);
@@ -491,6 +512,6 @@ export function decideApi(repo: string, db: DB, b: { subject: string; print: str
   if (s.state !== "ready") throw new UserError("The code changed since the API was read: reload the page and look again.");
   const item = s.items.find((x) => x.subject === b.subject);
   if (!item || item.print !== b.print) throw new UserError("This endpoint changed since you opened the page: reload it and look again.");
-  recordApi(repo, { subject: item.subject, for: item.asked, changes: item.changes.map((c) => c.text), after: item.print, decision: b.decision, ...(note ? { note } : {}) });
+  recordApi(repo, { subject: item.subject, for: item.asked, changes: [...item.changes.map((c) => c.text), ...(item.shape ?? [])], after: item.print, decision: b.decision, ...(note ? { note } : {}) });
   return read().items.find((x) => x.subject === b.subject)!;
 }

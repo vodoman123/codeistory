@@ -17,6 +17,7 @@ import { branchTickets } from "./tickets.ts";
 export interface ChangeView {
   base: { ref: string; branch: string | null };
   open: number; // what still needs an answer
+  sentBack: number; // answered "not this", and not put right yet
   /** The tickets this branch names, or its changed requirements came from. null: this repo doesn't use any. */
   tickets: { key: string; title: string | null; url: string | null; reqs: string[] }[] | null;
   words: (AcceptView & { agreed: boolean })[];
@@ -59,6 +60,7 @@ export async function changeView(repo: string, db: DB, data?: AppData): Promise<
   return {
     base: { ref, branch },
     open: d.change?.open ?? 0,
+    sentBack: d.change?.sentBack ?? 0,
     tickets: await askedIn(repo, db, d),
     words,
     broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].join(" ") || r.why })),
@@ -76,8 +78,8 @@ export async function noteSettled(repo: string, db: DB): Promise<boolean> {
   if (!b.branch || b.ref.split(" ")[0] !== b.branch) return false;
   const c = (await appData(repo, db)).change;
   if (!c) return false;
-  // pictures or an API reading that were never taken, or are old, leave something unasked
-  const done = !c.open && c.api === "ready" && c.screens !== "none" && c.screens !== "stale";
+  // what was sent back is still to be put right; pictures or an API reading that were never taken, or are old, leave something unasked
+  const done = !c.open && !c.sentBack && c.api === "ready" && c.screens !== "none" && c.screens !== "stale";
   settle(repo, b.sha, done);
   return done;
 }
@@ -141,7 +143,7 @@ export function apiLine(a: Apis): string {
 const where = (u: { path: string; line: number; screen: string | null }) => `${u.screen ? `the ${u.screen} screen, ` : ""}${u.path}:${u.line}`;
 
 export function renderChange(v: ChangeView): string {
-  const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}`, ...(v.tickets ? [ticketsLine(v)] : [])];
+  const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   const screen = (i: ScreenItem) => {
     return `  ${mark(i.state)} ${i.screen}  ${i.what}; ${said(i)}`;
   };
@@ -150,7 +152,8 @@ export function renderChange(v: ChangeView): string {
   const api = (i: ApiItem) => [
     `  ${mark(i.state)} ${i.endpoint}  ${i.verdict === "changed" ? "answers or takes something else" : i.verdict === "new" ? "new endpoint" : "the endpoint is gone"}; ${said(i)}`,
     ...(i.verdict === "changed" ? i.changes.flatMap((c) => [`      ${c.text}`, ...c.users.map((u) => `          read on ${v.base.ref} by ${where(u)}${u.still ? `, and still named there on line ${u.still}` : u.still === null ? " (no longer)" : ""}`)]) : []),
-    ...(i.callers.length ? [`      called from ${i.callers.map(where).join(", ")}`] : i.verdict === "new" ? [] : ["      nothing in this repo calls it by its path"]),
+    ...(i.shape ?? []).map((t) => `      ${t}`),
+    ...(i.callers.length ? [`      called from ${i.callers.map(where).join(", ")}`] : i.verdict === "new" ? [] : ["      no call to it was found here (one that puts its address together from parts can't be seen)"]),
   ];
   if (v.broken.length) out.push("", "Agreed, and doesn't hold now", ...v.broken.map((b) => `  ✗ ${b.req} ${b.why}`));
   const loose = v.screens.items.filter((i) => !i.asked.length);

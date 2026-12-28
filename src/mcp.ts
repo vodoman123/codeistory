@@ -395,14 +395,14 @@ export async function serveMcp(repo: string): Promise<void> {
   );
   server.registerTool(
     "next_to_build",
-    { title: "What to build next", description: "For a project with a build track (reqs/journeys.json): the first requirement, in journey order, that isn't proved, with its state and criteria, and the brief the project started from: what it rules out, what to build it with, and what was decided and turned down.", inputSchema: {} },
+    { title: "What to build next", description: "For a project with a build track (reqs/journeys.json): what a person sent back (`sentBack`: put that right first), then the requirement this branch changes, or the first in journey order that isn't proved, with its state and criteria, and the brief the project started from: what it rules out, what to build it with, and what was decided and turned down.", inputSchema: {} },
     guard(async () => {
       await initParsers();
       const { appData } = await import("./app.ts");
       const d = await appData(repo, db());
       const n = d.track?.next ?? null;
       const { loadBrief } = await import("./newproject.ts");
-      return json({ next: n, req: n ? d.reqs.find((r) => r.id === n.id) : null, brief: loadBrief(repo), track: d.track });
+      return json({ sentBack: d.track?.sentBack ?? [], next: n, req: n ? d.reqs.find((r) => r.id === n.id) : null, brief: loadBrief(repo), track: d.track });
     }),
   );
   server.registerTool(

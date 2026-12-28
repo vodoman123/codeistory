@@ -78,3 +78,13 @@ test("new project: describe, draft (checked), answer, confirm writes reqs/ and c
   assert.equal(d.track!.criteria, 5);
   db.close();
 });
+
+test("what to build next: what the branch changes comes before what only hasn't been checked here", async () => {
+  const { nextToBuild } = await import("../src/newproject.ts");
+  const track = { journeys: [{ name: "Buy", reqs: ["R-001", "R-002"] }] };
+  const states = new Map([["R-001", "progress"], ["R-002", "progress"], ["R-003", "progress"]]);
+  assert.deepEqual(nextToBuild(track, states), { id: "R-001", journey: "Buy" });
+  assert.deepEqual(nextToBuild(track, states, ["R-002"]), { id: "R-002", journey: "Buy" });
+  assert.deepEqual(nextToBuild(track, states, ["R-003"]), { id: "R-003", journey: "changed here" });
+  assert.deepEqual(nextToBuild(track, new Map([["R-001", "progress"], ["R-002", "done"]]), ["R-002"]), { id: "R-001", journey: "Buy" });
+});

@@ -59,6 +59,7 @@ const SERVE_FILE = join(".codeistory", "serve.json");
 /** `cis serve` records where it listens, so links can point at the live page. */
 export function recordServe(repo: string, port: number): () => void {
   const file = join(repo, SERVE_FILE);
+  mkdirSync(join(repo, ".codeistory"), { recursive: true });
   writeFileSync(file, JSON.stringify({ port, pid: process.pid }));
   const clear = () => {
     try {

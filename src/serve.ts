@@ -64,6 +64,15 @@ function editCriterion(repo: string, id: string, b: { id?: string; text?: string
 export async function serve(repo: string, port: number, app?: string, opts: { open?: string; watch?: boolean } = {}): Promise<void> {
   // pages listening for re-checks (#68)
   const listeners = new Set<ServerResponse>();
+  // what the answers were about is noted once, after the last of them
+  let noting: NodeJS.Timeout | undefined;
+  const noteSoon = () => {
+    clearTimeout(noting);
+    noting = setTimeout(() => {
+      const db = connect(repo);
+      void import("./change.ts").then((C) => C.noteSettled(repo, db)).finally(() => db.close()).catch((e) => process.stderr.write(`Couldn't note what was answered: ${(e as Error).message}\n`));
+    }, 250);
+  };
   const { buildView } = await import("./viewer.ts");
   const send = (res: ServerResponse, code: number, type: string, data: string | Buffer) => {
     res.writeHead(code, { "content-type": type, "cache-control": "no-store" });
@@ -216,13 +225,13 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           if (url.pathname === "/api/change/screen") {
             const S = await import("./screens.ts");
             const said = S.decideScreen(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined });
-            await (await import("./change.ts")).noteSettled(repo, db);
+            noteSoon();
             return send(res, 200, "application/json", JSON.stringify(said));
           }
           if (url.pathname === "/api/change/api") {
             const A = await import("./api.ts");
             const said = A.decideApi(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined });
-            await (await import("./change.ts")).noteSettled(repo, db);
+            noteSoon();
             return send(res, 200, "application/json", JSON.stringify(said));
           }
           if (url.pathname === "/api/change/shoot") {
@@ -239,7 +248,7 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           if (ab) {
             const A = await import("./accept.ts");
             const said = ab[2] === "accept" ? A.accept(repo, db, ab[1], b.seen) : A.sendBack(repo, db, ab[1], String(b.note ?? ""));
-            await (await import("./change.ts")).noteSettled(repo, db);
+            noteSoon();
             return send(res, 200, "application/json", JSON.stringify(said));
           }
           const ce = /^\/api\/reqs\/(R-\d+)\/criterion$/.exec(url.pathname);

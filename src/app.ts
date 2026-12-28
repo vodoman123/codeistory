@@ -88,9 +88,9 @@ export interface AppData {
   counts: Record<State, number>;
   flows: { total: number; covered: number };
   /** What this branch changes that a person can see (#change), and how much of it needs an answer. */
-  change: { open: number; unasked: number; screens: import("./screens.ts").Screens["state"]; api: import("./api.ts").Apis["state"] } | null;
+  change: { open: number; sentBack: number; unasked: number; screens: import("./screens.ts").Screens["state"]; api: import("./api.ts").Apis["state"] } | null;
   /** A project started from requirements (#67): its journeys in build order, and what to build next. */
-  track: { name: string; journeys: { name: string; reqs: string[] }[]; next: { id: string; journey: string } | null; proved: number; criteria: number; ready: import("./ready.ts").LaunchReady | null } | null;
+  track: { name: string; journeys: { name: string; reqs: string[] }[]; next: { id: string; journey: string } | null; sentBack: { id: string; text: string }[]; proved: number; criteria: number; ready: import("./ready.ts").LaunchReady | null } | null;
   /** cis new, before its requirements are confirmed: the description, the draft and its questions. */
   draft: { name: string; description: string; journeys: { name: string; reqs: { key: string; title: string; outcome: string; criteria: { text: string; added?: boolean }[] }[] }[] | null; questions: { id: string; text: string; req: string; choices: { label: string; criterion?: string }[]; answer?: number }[] } | null;
 }
@@ -176,7 +176,7 @@ function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; h
     why = "built and proved: accept the change";
   } else if (r.status === "changed") {
     state = "progress";
-    why = r.unagreed.length ? "reworded, and not agreed yet: the code must follow first" : "agreed change: the code must follow";
+    why = r.unagreed.length ? "reworded, and not agreed yet: the code must follow first" : "its words changed: the code must follow, then someone agrees";
   } else if (proved === criteria.length) {
     state = "done";
     why = `all ${criteria.length} criteria proved`;
@@ -250,9 +250,10 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
   const openScreens = sc.state === "ready" ? sc.items.filter((x) => x.state === "open") : [];
   for (const r of reqs) r.edited = edited.has(r.id);
   const words = reqs.filter(inChange);
-  const change = sc.items.length || sc.same.length || openApi.length || words.length || sc.touched ? { open: openScreens.length + openApi.length + words.filter((r) => !agreedNow(r)).length, unasked: [...openScreens, ...openApi].filter((x) => !x.asked.length).length, screens: sc.state, api: api.state } : null;
-  const what = [openScreens.length && `${openScreens.length} screen${openScreens.length === 1 ? "" : "s"}`, openApi.length && `${openApi.length} API endpoint${openApi.length === 1 ? "" : "s"}`].filter(Boolean).join(" and ");
-  if (what) inbox.push({ group: "needs", kind: "change", title: `This branch changes ${what}`, sub: `${change!.unasked ? `${change!.unasked} nobody asked for` : "all for requirements you know"} · agree or send each back`, req: null, criterion: null, question: null });
+  const change = sc.items.length || sc.same.length || openApi.length || words.length || sc.touched ? { open: openScreens.length + openApi.length + words.filter((r) => !agreedNow(r)).length, sentBack: [...sc.items, ...api.items].filter((x) => x.state === "sent back").length, unasked: [...openScreens, ...openApi].filter((x) => !x.asked.length).length, screens: sc.state, api: api.state } : null;
+  const asking = words.filter((r) => !agreedNow(r) && r.state === "progress"); // the rest have an item of their own below
+  const what = [asking.length && `what ${asking.length === 1 ? `${asking[0].id} says` : `${asking.length} requirements say`}`, openScreens.length && `${openScreens.length} screen${openScreens.length === 1 ? "" : "s"}`, openApi.length && `${openApi.length} API endpoint${openApi.length === 1 ? "" : "s"}`].filter(Boolean).join(", ").replace(/, ([^,]*)$/, " and $1");
+  if (what) inbox.push({ group: "needs", kind: "change", title: `This branch changes ${what}`, sub: `${change!.unasked ? `${change!.unasked} nobody asked for` : !openScreens.length && !openApi.length ? "read the words before and after" : "all for requirements you know"} · agree or send each back`, req: null, criterion: null, question: null });
   else if (sc.state === "stale" && sc.items.length) inbox.push({ group: "needs", kind: "change", title: "See what this branch does to the screens now", sub: `The pictures are old. ${sc.why}`, req: null, criterion: null, question: null });
   for (const r of reqs.filter((x) => x.state === "needs")) {
     if (r.status === "changed") {
@@ -293,7 +294,11 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
       ready = (await import("./ready.ts")).launchReady(repo, db, inTrack);
     } catch {}
   }
-  const track = j ? { name: j.name, journeys: j.journeys, next: N.nextToBuild(j, states), proved: inTrack.reduce((n, r) => n + r.proved, 0), criteria: inTrack.reduce((n, r) => n + r.of, 0), ready } : null;
+  let sentBack: { id: string; text: string }[] = [];
+  try {
+    if (j) sentBack = (await import("./questions.ts")).todos(repo, db).filter((t) => !t.done).map((t) => ({ id: t.id, text: t.text }));
+  } catch {}
+  const track = j ? { name: j.name, journeys: j.journeys, next: N.nextToBuild(j, states, reqs.filter((r) => r.edited).map((r) => r.id)), sentBack, proved: inTrack.reduce((n, r) => n + r.proved, 0), criteria: inTrack.reduce((n, r) => n + r.of, 0), ready } : null;
   const np = N.loadNew(repo);
   const draft = np && !np.confirmed ? { name: np.name, description: np.description, journeys: np.draft ? N.applied(np) : null, questions: np.draft?.questions ?? [] } : null;
   return { repo: repo.split("/").pop() ?? repo, reqs, inbox, counts, flows: { total: cov.totals.flows, covered: cov.totals.covered }, change, track, draft };
