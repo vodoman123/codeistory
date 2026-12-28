@@ -207,6 +207,23 @@ export function loadReqs(repo: string): Req[] {
   return out.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 }
 
+/**
+ * Numbers that mean two things, usually after a merge: each branch gave its own criterion the next number, or its own
+ * requirement. A test named for the number would prove both, so it proves neither. Keyed R-005 or R-005/A7.
+ */
+export function twiceNumbered(reqs: Req[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const r of reqs) {
+    const same = reqs.filter((x) => x.id === r.id);
+    if (same.length > 1) out.set(r.id, `${r.id} is the number of ${same.length} requirements (${same.map((x) => x.path).join(", ")}): give one its own number, and its tests`);
+    for (const c of r.criteria) {
+      const n = r.criteria.filter((x) => x.id === c.id).length;
+      if (n > 1) out.set(`${r.id}/${c.id}`, `${n} criteria of ${r.id} are numbered ${c.id}, so its tests can't say which they prove: give one its own number, and its tests`);
+    }
+  }
+  return out;
+}
+
 export function saveReq(repo: string, r: Req): string {
   const full = join(repo, r.path);
   mkdirSync(dirname(full), { recursive: true });
@@ -525,7 +542,7 @@ export interface Coverage {
   flows: { app: string; name: string; label: string; path: string; line: number; reqs: string[]; covered: boolean }[];
   /** Every alarm, and the requirements it watches: one watching none guards no agreed outcome. */
   alarms: { tool: string; name: string; at: string; state: string | null; errors: boolean; reqs: string[] }[];
-  totals: { flows: number; covered: number; reqs: number; confirmed: number; inferred: number; criteria: number; verified: number; failing: number; drift: number; testsRun: string | null };
+  totals: { flows: number; covered: number; reqs: number; confirmed: number; inferred: number; criteria: number; verified: number; failing: number; drift: number; testsOld: boolean; testsRun: string | null };
 }
 
 /** "2026-03-04 17:38", by this computer's clock. */
@@ -548,6 +565,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
     return infoMemo.get(k)!;
   };
   const tests = testsNaming(repo, db);
+  const twice = twiceNumbered(reqs);
   const results = lastResults(repo);
   // results from before anything they depend on changed say nothing about it now
   const now: Inputs = results || existsSync(join(repo, ".codeistory", "base-results.json")) ? inputsOf(repo, db) : { blobs: {} };
@@ -611,6 +629,8 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
     const criteria: CriterionView[] = r.criteria.map((c) => {
       const ev: CriterionView["evidence"] = [];
       const key = `${r.id}/${c.id}`;
+      const two = twice.get(r.id) ?? twice.get(key);
+      if (two) ev.push({ kind: "test", text: two, ok: null, blocks: true });
       const named = c.tests.map((ref) => testRef(repo, ref)).filter((x): x is TestRef => !!x);
       const mine = tests.filter((t) => t.keys.includes(key) || t.keys.includes(r.id));
       for (const t of [...mine, ...named.filter((n) => !mine.some((t) => t.file === n.file && t.name === n.name))]) {
@@ -716,7 +736,8 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
       verified: crit.filter((c) => c.state === "verified").length,
       failing: crit.filter((c) => c.state === "failing").length,
       drift: views_.filter((r) => r.drift).length,
-      testsRun: results ? `${latestRun?.at ?? results.at}${stale ? " (before the code changed)" : ""}` : null,
+      testsRun: results ? latestRun?.at ?? results.at : null,
+      testsOld: stale,
     },
   };
 }
@@ -750,6 +771,9 @@ export function setStatus(repo: string, db: DB, id: string, status: Status): Req
   if (!r) throw new UserError(`no requirement ${id} in ${REQS_DIR}/`);
   r.status = status;
   if (status === "confirmed") {
+    const twice = twiceNumbered(loadReqs(repo));
+    const two = [r.id, ...r.criteria.map((c) => `${r.id}/${c.id}`)].map((k) => twice.get(k)).find(Boolean);
+    if (two) throw new UserError(two);
     // record what the flows' code was when people agreed it does what they want: drift is measured from here
     const all = flowsOfRepo(db);
     const files = new Map<string, string[]>();
@@ -983,10 +1007,13 @@ export function recordVerdicts(repo: string, db: DB, json: { verdicts: Verdict[]
 
 export function renderCoverage(c: Coverage): string {
   const t = c.totals;
+  const changed = c.reqs.filter((r) => r.status === "changed");
+  const toAgree = changed.filter((r) => r.criteria.length > 0 && r.verified === r.criteria.length);
+  const behind = changed.filter((r) => !toAgree.includes(r));
   const out = [
-    `Requirements: ${t.reqs} (${t.confirmed} agreed${c.reqs.some((r) => r.status === "changed") ? `, of which ${c.reqs.filter((r) => r.status === "changed").length} changed and waiting for the code` : ""}; ${t.inferred} drafted from code and waiting to be confirmed)`,
+    `Requirements: ${t.reqs} (${t.confirmed} agreed${behind.length ? `, of which ${behind.length} changed and waiting for the code` : ""}${toAgree.length ? `, ${behind.length ? "" : "of which "}${toAgree.length} built and proved, with words somebody still has to agree to` : ""}; ${t.inferred} drafted from code and waiting to be confirmed)`,
     `Flows covered by a confirmed requirement: ${t.covered} of ${t.flows}`,
-    `Criteria verified: ${t.verified} of ${t.criteria}${t.failing ? `, ${t.failing} failing` : ""}${t.testsRun ? ` (test results from ${localTime(t.testsRun)})` : " (no test results yet: cis reqs verify --junit <report.xml>)"}`,
+    `Criteria verified: ${t.verified} of ${t.criteria}${t.failing ? `, ${t.failing} failing` : ""}${t.testsRun ? ` (test results from ${localTime(t.testsRun)}${t.testsOld ? ", before the code changed: run the tests again" : ""})` : " (no test results yet: cis reqs verify --junit <report.xml>)"}`,
   ];
   if (t.drift) out.push(`Changed since confirmed: ${t.drift} requirement${t.drift === 1 ? "" : "s"} whose flows' code changed after people agreed to them`);
   out.push("");

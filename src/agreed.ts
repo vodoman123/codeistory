@@ -59,7 +59,10 @@ export interface Agreed {
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 /** The words a person agrees to: the title, the outcome, and each criterion. */
 export function wordsOf(r: Pick<Req, "title" | "outcome" | "criteria">): Record<string, string> {
-  return Object.fromEntries([["title", squash(r.title)], ["outcome", squash(r.outcome)], ...r.criteria.map((c) => [c.id, squash(c.text)])]);
+  const out: Record<string, string> = { title: squash(r.title), outcome: squash(r.outcome) };
+  // two criteria with one number: neither may hide the other
+  for (const c of r.criteria) out[c.id] = out[c.id] === undefined ? squash(c.text) : `${out[c.id]} / ${squash(c.text)}`;
+  return out;
 }
 /** The keys whose words differ, in the requirement's own order. */
 export function differing(a: Record<string, string>, b: Record<string, string>): string[] {

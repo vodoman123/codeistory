@@ -320,6 +320,7 @@ main{flex:1;min-height:0;display:flex}
   var MARK = { done: "✓", broken: "✗", progress: "", needs: "" };
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function provedText(r) { return !r.proved && r.of && !r.checked ? "not checked yet: no test results" : r.proved + " of " + r.of + " proved"; }
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
   function state(s, why) { var e = el("span", "state st-" + s, s === "progress" && /^not built yet/.test(why || "") ? "Not built" : WORDS[s]); if (why) e.title = why; return e; }
   function toast(t) { var x = $("toast"); x.textContent = t; x.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(function () { x.style.display = "none"; }, 2600); }
@@ -1101,7 +1102,8 @@ main{flex:1;min-height:0;display:flex}
         });
       }
       v.words.forEach(function (x) {
-        section(x.req.id + " " + x.req.title, (x.req.of ? x.req.proved + " of " + x.req.of + " proved" : "New") + (x.agreed ? "" : " · its words are waiting for you"));
+        section(x.req.id + " " + x.req.title, (x.req.of ? provedText(x.req) : "New") + (x.agreed ? "" : " · its words are waiting for you"));
+        x.twice.forEach(function (t) { w.appendChild(el("div", "banner", t)); });
         x.elsewhere.forEach(function (e) {
           var bn = el("div", "banner"), tx = el("div", null, e.line); bn.appendChild(tx); bn.style.display = "block";
           if (e.changes.length) {
@@ -1116,7 +1118,7 @@ main{flex:1;min-height:0;display:flex}
         A.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); });
       });
       v.built.forEach(function (b) {
-        section(b.id + " " + b.title, "Agreed before, built here · " + b.proved + " of " + b.of + " proved");
+        section(b.id + " " + b.title, "Agreed before, built here · " + provedText(b));
         S.items.filter(function (i) { return i.asked[0] === b.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
         A.items.filter(function (i) { return i.asked[0] === b.id; }).forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); });
       });

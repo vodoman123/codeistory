@@ -212,9 +212,9 @@ const plain = (s: string) => s.replace(/&#10;|&#xa;/gi, "\n").replace(/&quot;/g,
 const firstLine = (m?: string) => plain(/<failure\b[^>]*?\smessage="([^"]+)"/.exec(m ?? "")?.[1] ?? m ?? "").split("\n").map((l) => l.trim()).find((l) => l && !/^at /.test(l))?.replace(/^\[?\w*Error[^:]*:\s*/, "").slice(0, 160) || undefined;
 
 /** Run the base branch's version of the tests this branch changed, on the code as it is here, in a copy. */
-export async function runBaseTests(repo: string, db: DB, base: BaseRef, reqs: Req[], agreed: Map<string, Agreed>): Promise<{ ran: number; failed: string[]; note: string | null }> {
+export async function runBaseTests(repo: string, db: DB, base: BaseRef, reqs: Req[], agreed: Map<string, Agreed>): Promise<{ ran: number; passed: number; failed: string[]; unstarted: string[]; note: string | null }> {
   const tests = changedTests(repo, db, base, reqs, agreed);
-  if (!tests.length) return { ran: 0, failed: [], note: null };
+  if (!tests.length) return { ran: 0, passed: 0, failed: [], unstarted: [], note: null };
   const { runTests } = await import("./watch.ts");
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "cis-base-tests-")));
   try {
@@ -239,7 +239,8 @@ export async function runBaseTests(repo: string, db: DB, base: BaseRef, reqs: Re
     }
     mkdirSync(join(repo, ".codeistory"), { recursive: true });
     if (out.results.length || existsSync(join(repo, FILE))) writeFileSync(join(repo, FILE), JSON.stringify(out));
-    return { ran, failed: out.results.filter((r) => r.outcome === "fail").map((r) => r.key), note: note ?? (out.results.length < tests.length ? `${tests.length - out.results.length} of ${base.ref}'s tests gave no result` : null) };
+    const keys = (o: string) => [...new Set(out.results.filter((r) => r.outcome === o).map((r) => r.key))];
+    return { ran, passed: new Set(out.results.filter((r) => r.outcome === "pass").map((r) => `${r.file}::${r.name}`)).size, unstarted: keys("couldn't run"), failed: out.results.filter((r) => r.outcome === "fail").map((r) => r.key), note: note ?? (out.results.length < tests.length ? `${tests.length - out.results.length} of ${base.ref}'s tests gave no result` : null) };
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
