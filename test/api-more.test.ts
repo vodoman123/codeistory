@@ -111,6 +111,18 @@ test("api: the sentences of a refusal kept in a list, or one of two; a list that
   assert.deepEqual(await says('{ night: "Closed at night.", other: member() }', "CLOSED[member]"), ["can now answer 423"]);
 });
 
+test("api: another refusal with a number it could already answer: its words come from a helper, or can't be read", async () => {
+  const { "lib/rooms.ts": rooms } = WRAPPED;
+  const says = async (helper: string, use: string) => said(await between(WRAPPED, { "lib/rooms.ts": rooms.replace("export function", `${helper}\nexport function`).replace("  if (!input.hours)", `  if (left === 0) throw new Refusal(409, ${use});\n  if (!input.hours)`) }));
+  const only = (text: string) => ({ "POST /api/rooms": [text] });
+  assert.deepEqual(await says("export const closed = (name: string) => `${name} is closed.`;", "closed(member)"), only('409 can now say "… is closed."'));
+  assert.deepEqual(
+    (await says('function why(late: boolean): string {\n  if (late) return "Too late.";\n  return "Closed.";\n}', "why(left < 1)"))["POST /api/rooms"],
+    ['409 can now say "Closed."', '409 can now say "Too late."'],
+  );
+  assert.deepEqual(await says("const given = (x: string) => x;", "given(member)"), only("409 can now be answered for another reason, whose words couldn't be read"));
+});
+
 test("api: an error whose status can't be told keeps the answer unread, not the same", async () => {
   const more = { ...WRAPPED, "lib/refusal.ts": WRAPPED["lib/refusal.ts"] + "export class Full extends Refusal {\n  constructor(at: number) {\n    super(at, \"Full.\");\n  }\n}\n", "lib/rooms.ts": WRAPPED["lib/rooms.ts"].replace("{ Refusal }", "{ Full, Refusal }").replace("  return {", "  if (left < 0) throw new Full(left);\n  return {") };
   const r = await between(more, { "readme.md": "x" });
