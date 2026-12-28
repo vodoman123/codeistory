@@ -413,3 +413,15 @@ export class LinkIndex {
     return out;
   }
 }
+
+/** What each file imports, as files: every match when a name could mean several, so nothing it uses is left out. */
+export function importGraph(files: { path: string; imports: string[]; reexports: string[] }[], aliases?: Map<string, string>): Map<string, Set<string>> {
+  const modules = new ModuleSet();
+  const byKey = new Map<string, string[]>();
+  for (const f of files) {
+    const k = moduleKey(f.path);
+    modules.add(k);
+    byKey.set(k, [...(byKey.get(k) ?? []), f.path]);
+  }
+  return new Map(files.map((f) => [f.path, new Set([...f.imports, ...f.reexports].flatMap((s) => importCandidates(f.path, s, aliases)).flatMap((c) => modules.match(c)).flatMap((k) => byKey.get(k) ?? []).filter((p) => p !== f.path))]));
+}

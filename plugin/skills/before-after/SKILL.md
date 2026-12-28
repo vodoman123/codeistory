@@ -47,4 +47,7 @@ The file is worth committing, so nobody has to do this again. Tell the user you 
 4. For a pull request, list the screens that changed in the description. GitHub's command line can't attach
    pictures: say the files are ready to drag in, and never upload them anywhere else.
 
+"The same when opened" doesn't cover what shows after a click or a tap: if that's what you changed, say it wasn't
+photographed. "Couldn't compare: /orders answered 500" means the page is broken or needs a session, not that it's fine.
+
 Never say a screen looks right when you haven't opened its picture.

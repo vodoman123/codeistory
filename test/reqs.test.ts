@@ -82,7 +82,7 @@ test("reqs: drafts must cite their flows; tests, results, confirmation, drift, e
   assert.match(v.errors.join(), /quote isn't in/);
   R.recordVerdicts(r, db, { verdicts: [{ req: "R-001", criterion: "A2", verdict: "pass", reason: "It answers that it was deleted.", citations: [{ path: "app/main.py", start: 10, end: 10, quote: "Item deleted successfully" }] }] });
   cov = R.coverage(r, db);
-  assert.equal(cov.reqs[0].criteria[1].state, "verified");
+  assert.deepEqual([cov.reqs[0].criteria[1].state, cov.reqs[0].criteria[1].modelOnly], ["unverified", true], "a reading alone isn't proof");
 
   // confirming covers the flow and records the code; changing the code afterwards is drift
   R.setStatus(r, db, "R-001", "confirmed");
@@ -93,8 +93,8 @@ test("reqs: drafts must cite their flows; tests, results, confirmation, drift, e
   await build(r);
   cov = R.coverage(r, db);
   assert.equal(cov.reqs[0].drift, true, "its flow's code changed after it was confirmed");
-  assert.equal(cov.reqs[0].criteria[1].state, "unverified", "the verdict was for the old code");
-  assert.match(cov.reqs[0].criteria[0].evidence[0].text, /before the code changed/, "test results are for the old code too");
+  assert.equal(cov.reqs[0].criteria[1].modelOnly, false, "the verdict was for the old code");
+  assert.match(cov.reqs[0].criteria[0].evidence[0].text, /before app\/main\.py changed/, "test results are for the old code too");
 
   // editing what was agreed marks it changed: the code must follow
   R.editReq(r, "R-001", { criteria: [...R.loadReqs(r)[0].criteria, { id: "A3", text: "Titles can't be blank.", verify: "test", at: [], tests: [] }] });

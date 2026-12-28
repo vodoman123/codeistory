@@ -47,6 +47,7 @@ export function cardMarkdown(card: Card): string {
   const lines: string[] = [MARKER];
   // outcomes first: what the change does to what people agreed, before the code (#70)
   if (card.outcomes?.length) lines.push(...outcomeMarkdown(card.outcomes), "");
+  if (card.requirements?.reached.length) lines.push(`${card.requirements.reached.join(", ")} use${card.requirements.reached.length === 1 ? "s" : ""} code this changes further down, and ${card.requirements.reached.length === 1 ? "isn't" : "aren't"} proved for it.`, "");
   const lane = LANE_WORD[card.lane.lane];
   lines.push(`### ${lane}${card.laneReasons.length ? ` · ${card.laneReasons.join(" · ")}` : ""}`);
   const c = card.counts;
@@ -89,14 +90,17 @@ export function outcomeMarkdown(os: import("./accept.ts").Outcome[]): string[] {
   const waiting = os.filter((o) => o.accepted === false);
   const head = [`This change touches ${os.length} requirement${os.length === 1 ? "" : "s"}.`, `${proved} of ${of} criteria proved.`];
   if (failing.length) head.push(`**${failing.map((o) => `${o.id} ${o.failing.join(", ")}`).join("; ")} ${failing.reduce((n, o) => n + o.failing.length, 0) === 1 ? "fails" : "fail"}.**`);
+  for (const o of os.filter((x) => x.gone.length)) head.push(`**${o.gone.join(", ")} is gone: ${o.id} says it should be there.**`);
   if (waiting.length) head.push(`Waiting on product OK for ${waiting.map((o) => o.id).join(", ")}.`);
   const out = ["### Outcome review", head.join(" "), "", "| Requirement | What changes | Proved | Product OK |", "|---|---|---|---|"];
   for (const o of os) {
     const what = o.changes.length ? o.changes.map((c) => `${c.id}${c.kind === "added" ? " (new)" : c.kind === "removed" ? " (removed)" : ""}: ${wordsMarkdown(c.words)}`).join("<br>") : o.codeOnly ? "Its code changed; its criteria didn't" : "New requirement";
-    const ok = o.accepted === null ? "—" : o.accepted ? "✓ accepted" : "waiting";
+    const ok = o.accepted === null ? "—" : o.accepted ? `✓ accepted${o.agreedBy ? ` (${o.agreedBy.replace(/[|*_`<>\\]/g, "")})` : ""}` : "waiting";
     out.push(`| **${o.id}** ${o.title.replace(/\|/g, "\\|")} | ${what} | ${o.failing.length ? `✗ ${o.proved}/${o.of}` : `${o.proved}/${o.of}`} | ${ok} |`);
   }
-  out.push("", "<sub>Proved: by tests codeistory read from this run's JUnit report, or captures it took itself; a model's reading never counts alone. Accept or send back in `cis serve` (Inbox).</sub>");
+  const why = os.flatMap((o) => o.why);
+  if (why.length) out.push("", ...why.map((w) => `- ${w.replace(/[<>|]/g, "")}.`));
+  out.push("", "<sub>Proved: by tests codeistory read from this run's JUnit report, or captures it took itself; a model's reading never counts alone. Accepted: these exact words are on record in `reqs/agreed/`; the name there is a claim, so on a team an approval on this pull request is what says who agreed. Accept or send back in `cis serve` (Inbox).</sub>");
   return out;
 }
 
@@ -104,19 +108,20 @@ export function outcomeMarkdown(os: import("./accept.ts").Outcome[]): string[] {
 export async function outcomeChecks(g: GitHub, headSha: string, os: import("./accept.ts").Outcome[], productOk: boolean, say: (m: string) => void): Promise<void> {
   const failing = os.filter((o) => o.failing.length);
   const unproved = os.filter((o) => o.proved < o.of);
+  const gone = os.filter((o) => o.gone.length);
   const runs: unknown[] = [
     {
       name: "codeistory · outcomes",
       head_sha: headSha,
       status: "completed",
       // a criterion people agreed to that now fails is the one thing worth stopping for
-      conclusion: failing.length ? "failure" : unproved.length ? "neutral" : "success",
-      output: { title: failing.length ? `${failing.map((o) => `${o.id} ${o.failing.join(", ")}`).join("; ")} fail` : unproved.length ? `${unproved.length} requirement${unproved.length === 1 ? "" : "s"} not fully proved` : "Every agreed criterion it touches holds", summary: outcomeMarkdown(os).join("\n").slice(0, 65000) },
+      conclusion: failing.length || gone.length ? "failure" : unproved.length ? "neutral" : "success",
+      output: { title: failing.length ? `${failing.map((o) => `${o.id} ${o.failing.join(", ")}`).join("; ")} fail` : gone.length ? gone.map((o) => `${o.id}: ${o.gone.join(", ")} is gone`).join("; ") : unproved.length ? `${unproved.length} requirement${unproved.length === 1 ? "" : "s"} not fully proved` : "Every agreed criterion it touches holds", summary: outcomeMarkdown(os).join("\n").slice(0, 65000) },
     },
   ];
   if (productOk) {
     const waiting = os.filter((o) => o.accepted === false);
-    runs.push({ name: "codeistory · product OK", head_sha: headSha, status: "completed", conclusion: waiting.length ? "action_required" : "success", output: { title: waiting.length ? `Waiting on product OK for ${waiting.map((o) => o.id).join(", ")}` : "Every changed requirement is accepted", summary: "A requirement whose words this change edits is accepted when its file is confirmed again (Accept in cis serve, or cis reqs confirm), and that's committed to the branch." } });
+    runs.push({ name: "codeistory · product OK", head_sha: headSha, status: "completed", conclusion: waiting.length ? "action_required" : "success", output: { title: waiting.length ? `Waiting on product OK for ${waiting.map((o) => o.id).join(", ")}` : "Every changed requirement is accepted", summary: "A requirement whose words this change edits is accepted when a person agrees to them (Accept in cis serve, or cis reqs confirm) and the file that adds to reqs/agreed/ is committed to the branch." } });
   }
   for (const r of runs) {
     try {
@@ -228,13 +233,20 @@ export async function runAction(repo: string, opts: { comment?: boolean; fetch?:
   await build(repo, { progress: say });
   // test results from this run, so criteria are proved for the code under review
   if (process.env.INPUT_JUNIT) {
-    const { readJunit } = await import("./reqs.ts");
+    const { loadReqs, readJunit } = await import("./reqs.ts");
     const { connect } = await import("./store.ts");
     const { existsSync } = await import("node:fs");
     const paths = process.env.INPUT_JUNIT.split(/[,\n]/).map((p) => p.trim()).filter(Boolean).map((p) => resolve(repo, p)).filter((p) => existsSync(p));
     if (paths.length) {
       const db = connect(repo);
-      say(`read ${readJunit(repo, paths, db).length} test results`);
+      say(`read ${readJunit(repo, paths, db, { justRan: true }).length} test results`);
+      // tests this pull request edited: the base's version has to pass as well
+      const { runBaseTests } = await import("./basetests.ts");
+      const { loadAgreed } = await import("./agreed.ts");
+      const { initParsers } = await import("./parse.ts");
+      await initParsers();
+      const b = await runBaseTests(repo, db, { ref: "the base branch", sha: mb, branch: null }, loadReqs(repo), loadAgreed(repo));
+      if (b.ran || b.note) say(`the base branch's version of the tests this changes: ${b.ran} run${b.failed.length ? `, ${b.failed.join(", ")} failed` : ""}${b.note ? ` (${b.note})` : ""}`);
       db.close();
     }
   }

@@ -47,16 +47,18 @@ export interface Compared {
 export interface BeforeAfter {
   from: string;
   to: string;
+  opened: boolean; // screens were opened and photographed, not reached by UI tests
   screens: Compared[];
   page: string;
   notes: string[];
   seconds: number;
 }
 
-interface Taken {
+export interface Taken {
   screen: string;
   file: string | null;
   again?: string | null;
+  status?: number | null; // what the page answered
   note?: string;
 }
 
@@ -246,7 +248,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
           cpSync(from, first, { recursive: true });
           await take();
         }
-        taken.push(shots.map((s) => ({ screen: s.label.replace(/^screen /, ""), file: s.image ? join(i ? first : from, s.image) : null, again: i && s.image ? join(from, s.image) : null, note: s.note ?? (s.console?.length && i ? `errors in the console: ${s.console[0]}` : undefined) })));
+        taken.push(shots.map((s) => ({ screen: s.label.replace(/^screen /, ""), file: s.image ? join(i ? first : from, s.image) : null, again: i && s.image ? join(from, s.image) : null, status: s.status, note: s.note ?? (s.console?.length && i ? `errors in the console: ${s.console[0]}` : undefined) })));
       } finally {
         await server.stop();
       }
@@ -286,7 +288,7 @@ async function fromTests(sides: string[], how: { run: string; images: string; cw
   return taken;
 }
 
-function report(repo: string, range: CardRange, [before, after]: Taken[][], how: NonNullable<ShotsConfig["compare"]>, notes: string[], at: number): BeforeAfter {
+export function report(repo: string, range: CardRange, [before, after]: Taken[][], how: NonNullable<ShotsConfig["compare"]>, notes: string[], at: number): BeforeAfter {
   const out = join(repo, OUT_DIR);
   rmSync(out, { recursive: true, force: true }); // only ever holds what this command wrote
   mkdirSync(out, { recursive: true });
@@ -304,10 +306,16 @@ function report(repo: string, range: CardRange, [before, after]: Taken[][], how:
       cpSync(t.file, to);
       return to;
     };
+    const [errB, errA] = [b, a].map((t) => (t?.status && t.status >= 400 ? t.status : null));
     const c: Compared = { screen, verdict: "couldn't compare", share: null, box: null, before: keep(b, "before"), after: keep(a, "after"), picture: null, moves: false, notes: [...(b?.note ? [`before: ${b.note}`] : []), ...(a?.note ? [`after: ${a.note}`] : [])] };
     const [fb, fa] = [c.before, c.after].map((f) => (f ? readFileSync(f) : null));
     const [pb, pa] = fa && fb && fa.equals(fb) ? [null, null] : [fb, fa].map((f) => (f ? readPng(f) : null));
-    if (c.before && c.after) {
+    if (errA || errB) {
+      // an error page says nothing about the screen, even when both sides show the same one
+      for (const [side, status] of [["before", errB], ["after", errA]] as const) if (status) c.notes.push(`${side}: ${screen} answered ${status}`);
+      if (errB === 404 && a && !errA) c.verdict = "new";
+      if (errA === 404 && b && !errB) c.verdict = "removed";
+    } else if (c.before && c.after) {
       if (pa && pb) {
         const again = a!.again && existsSync(a!.again) ? readPng(readFileSync(a!.again)) : null;
         const d = difference(pb, pa, { moving: again, ignoreTop: how.ignoreTop });
@@ -325,7 +333,7 @@ function report(repo: string, range: CardRange, [before, after]: Taken[][], how:
   });
   const order: Verdict[] = ["changed", "new", "removed", "couldn't compare", "same"];
   screens.sort((x, y) => order.indexOf(x.verdict) - order.indexOf(y.verdict) || (y.share ?? 0) - (x.share ?? 0));
-  const res: BeforeAfter = { from: range.base.startsWith(range.baseRef) ? range.baseRef : `${range.baseRef} (${range.base.slice(0, 7)})`, to: range.headRef, screens, page: join(out, "index.html"), notes, seconds: Math.round((Date.now() - at) / 1000) };
+  const res: BeforeAfter = { from: range.base.startsWith(range.baseRef) ? range.baseRef : `${range.baseRef} (${range.base.slice(0, 7)})`, to: range.headRef, opened: !!how.start, screens, page: join(out, "index.html"), notes, seconds: Math.round((Date.now() - at) / 1000) };
   writeFileSync(res.page, page(res));
   writeFileSync(join(out, "result.json"), JSON.stringify(res, null, 1));
   return res;
@@ -346,7 +354,7 @@ body{margin:0 auto;max-width:1500px;padding:32px 20px;font:16px/1.5 system-ui,sa
 @media(max-width:700px){.pair{gap:8px}body{padding:20px 12px}}</style></head><body>
 <h1>Before and after</h1><p>${esc(r.from)} → ${esc(r.to)}</p><p>${shown.length} of ${r.screens.length} screens to look at.</p>${r.notes.map((n) => `<p>${esc(n)}</p>`).join("")}
 ${shown.map((s) => `<section><h2>${esc(s.screen)}</h2><p>${esc(what(s))}</p><div class="pair">${side(s.before, "Before", s.verdict === "new" ? "Not there before." : "No picture.")}${side(s.after, "After", s.verdict === "removed" ? "Gone." : "No picture.")}</div></section>`).join("\n")}
-${same.length ? `<h2>Looks the same</h2><p>${same.map((s) => esc(s.screen)).join(", ")}</p>` : ""}
+${same.length ? `<h2>Looks the same${r.opened ? " when opened" : ""}</h2><p>${same.map((s) => esc(s.screen)).join(", ")}</p>${r.opened ? "<p>Anything that only shows after a click or a tap wasn't looked at.</p>" : ""}` : ""}
 </body></html>`;
 }
 
@@ -360,8 +368,10 @@ export function renderBeforeAfter(r: BeforeAfter): string {
   const shown = r.screens.filter((s) => s.verdict !== "same");
   for (const s of shown) out.push(`  ${s.screen}  ${what(s)}`, ...(s.picture ? [`    ${s.picture}`] : [s.before, s.after].filter(Boolean).map((f) => `    ${f}`)));
   const same = r.screens.length - shown.length;
-  if (!shown.length) out.push(`All ${same} screens look the same.`);
-  else if (same) out.push("", `${same} other${same === 1 ? " looks" : "s look"} the same.`);
+  const opened = r.opened ? " when opened" : "";
+  if (!shown.length) out.push(`All ${same} screens look the same${opened}.`);
+  else if (same) out.push("", `${same} other${same === 1 ? " looks" : "s look"} the same${opened}.`);
+  if (same && r.opened) out.push("Anything that only shows after a click or a tap wasn't looked at.");
   out.push(...r.notes, "", `All of them side by side: ${r.page}  (${r.seconds}s)`);
   return out.join("\n");
 }

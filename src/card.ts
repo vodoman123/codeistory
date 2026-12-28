@@ -184,7 +184,8 @@ export async function buildCard(repo: string, range: CardRange, opts: { lanes?: 
         ...gitlog.git(repo, ["diff", "--name-only", range.base, ...(range.head ? [range.head] : []), "--", REQS_DIR], false).split("\n"),
         ...(range.head ? [] : gitlog.git(repo, ["ls-files", "--others", "--exclude-standard", "--", REQS_DIR], false).split("\n")),
       ].filter(Boolean);
-      card.requirements = reqImpact(repo, db, card.items.map((i) => i.id), reqFiles);
+      const files = gitlog.git(repo, ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", range.base, ...(range.head ? [range.head] : [])], false).split("\n").filter(Boolean);
+      card.requirements = reqImpact(repo, db, card.items.map((i) => i.id), reqFiles, files, { ref: range.baseRef === "base" ? "the base branch" : range.baseRef, sha: range.base, branch: null });
       if (card.requirements?.touched.length) card.outcomes = (await import("./accept.ts")).outcomeReview(repo, db, range.base, card.requirements.touched.map((t) => t.id));
     }
     if (range.head === null) {
@@ -462,6 +463,22 @@ function describe(i: CardItem): string {
   return parts.join(" · ");
 }
 
+/** What the change means for the requirements, whatever kind of file it is in. */
+function requirementLines(card: Card): string[] {
+  const out: string[] = [];
+  if (card.requirements && (card.requirements.touched.length || card.requirements.reached.length || card.requirements.unspecified.length)) {
+    const { renderImpact } = reqsMod;
+    out.push("", "Requirements");
+    out.push(...renderImpact(card.requirements));
+    // the words that changed, and whether a person accepted them (#70)
+    for (const o of card.outcomes ?? []) {
+      for (const c of o.changes) out.push(`       ${o.id} ${c.id}${c.kind === "added" ? " (new)" : ""}: ${c.words.map((w) => (w.op === "=" ? w.t : w.op === "+" ? `{+${w.t}+}` : `[-${w.t}-]`)).join("")}`);
+      if (o.accepted === false) out.push(`       ${o.id}: waiting on product OK (accept it in cis serve)`);
+    }
+  }
+  return out;
+}
+
 export function renderCard(card: Card, all = false): string {
   const short = (s: string | null) => (s ? s.slice(0, 7) : "");
   // Bare names unless two functions on the card share one; then say which file.
@@ -474,7 +491,7 @@ export function renderCard(card: Card, all = false): string {
   const lane = `${card.lane.lane.toUpperCase()} LANE`;
   const out = [`${title}   ${lane}`];
   if (!card.items.length && !card.closed.length) {
-    out.push("No function changes.");
+    out.push("No function changes.", ...requirementLines(card)); // a setting or a requirement can change without one
     return out.join("\n");
   }
   if (card.why) out.push(`Why   ${card.why.ref ? `${card.why.ref} ` : ""}${card.why.text}  (${card.why.source})`);
@@ -507,16 +524,7 @@ export function renderCard(card: Card, all = false): string {
     for (const f of card.fixBeforeReview.slice(0, cap)) out.push(`  ✗  ${label(f)} ${f.problem.startsWith("no ") ? "has " + f.problem : f.problem}`);
     out.push(...more(card.fixBeforeReview.length));
   }
-  if (card.requirements && (card.requirements.touched.length || card.requirements.unspecified.length)) {
-    const { renderImpact } = reqsMod;
-    out.push("", "Requirements");
-    out.push(...renderImpact(card.requirements));
-    // the words that changed, and whether a person accepted them (#70)
-    for (const o of card.outcomes ?? []) {
-      for (const c of o.changes) out.push(`       ${o.id} ${c.id}${c.kind === "added" ? " (new)" : ""}: ${c.words.map((w) => (w.op === "=" ? w.t : w.op === "+" ? `{+${w.t}+}` : `[-${w.t}-]`)).join("")}`);
-      if (o.accepted === false) out.push(`       ${o.id}: waiting on product OK (accept it in cis serve)`);
-    }
-  }
+  out.push(...requirementLines(card));
   if (card.findings.length) {
     out.push("", "Review findings (inferred)");
     for (const f of card.findings.slice(0, cap)) {

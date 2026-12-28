@@ -41,6 +41,10 @@ neither is anything else that's different right beside it on the same line. Web 
 and their clock stopped. If your UI tests are slow, `"once": true` skips the second take, but then whatever moves or is
 random shows as a change.
 
+"Looks the same when opened" is as far as it goes: a web page is opened and photographed, so something that only shows
+after a click isn't seen. A page that answers with an error is "couldn't compare", even when both sides show the same
+error.
+
 In Claude Code, the plugin does this on its own after a change you could see.
 
 ## Screenshots

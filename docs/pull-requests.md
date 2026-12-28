@@ -83,10 +83,15 @@ whether a person has accepted the change. Give it this run's test results so pro
     product-ok: true                        # optional: wait for acceptance before merging
 ```
 
-Two checks come with it: **codeistory · outcomes** fails only when a criterion people agreed to fails (a refactor
-that keeps every criterion green passes; one not yet proved is neutral), and, with `product-ok: true`,
-**codeistory · product OK** waits until every requirement whose words the PR changes is accepted (Accept in
-`cis serve`, committed to the branch). Make either required in branch protection to block merging on it.
+Two checks come with it: **codeistory · outcomes** fails only when a criterion people agreed to fails, or
+this change removes a flow that carried one out (a refactor that keeps every criterion green passes; one not yet proved is neutral), and, with `product-ok: true`,
+**codeistory · product OK** waits until every requirement whose words the PR changes is accepted: a person
+agreed to these exact words (Accept in `cis serve`), and the file that adds to `reqs/agreed/` is on the branch. Editing
+`status:` by hand doesn't count. Make either required in branch protection to block merging on it.
+
+A test this change edits or removes, for a criterion whose words it leaves alone, is also run as the base branch has it,
+in a copy, with pytest, vitest or the runner in `codeistory.tests.json`. The comment says so when that version fails.
+[What counts as proved, and as agreed](requirements.md#what-counts-as-proved).
 
 It also adds a check named after the lane (`codeistory · careful lane`, always neutral: a lane informs review
 and never blocks a merge by itself). The workflow needs `pull-requests: write` and `issues: write`, and

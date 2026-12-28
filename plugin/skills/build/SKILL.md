@@ -26,7 +26,10 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
    user instead of doing it.
 2. Write or update a test for every criterion with `verify: test` (and where practical for `code` and `api`),
    named with its id so codeistory links it: `test_r012_a1_rejects_other_users_items` (Python) or
-   `it("R-012/A1 rejects other users' items")`. The test must fail without your change.
+   `it("R-012/A1 rejects other users' items")`. The test must fail without your change, and must check something: an
+   empty test, or an ID in a comment, proves nothing.
+   Don't edit or remove a test for a criterion whose words aren't changing: the main branch's version is run as well,
+   and has to pass. If it can't, the words are what should change, and that's the person's decision.
 3. For `screen` criteria, keep the page's text and controls matching the criterion's words.
 4. For `metric` criteria, emit the metric the requirement names where the outcome completes.
 
@@ -39,4 +42,5 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
    Any `unverified`: add the missing evidence and loop. Stop after three loops without progress and report
    what blocks it.
 5. When every criterion is verified: tell the user, list the evidence per criterion, and ask them to confirm
-   the requirement as built (`cis serve`, or `cis reqs confirm <id>`). Don't confirm it yourself.
+   the requirement as built in `cis serve`, or by running `cis reqs confirm <id>` in their own terminal. Never confirm it
+   yourself, or edit `status:` or `reqs/agreed/`: only a person can agree. Commit the file they add to `reqs/agreed/`.
