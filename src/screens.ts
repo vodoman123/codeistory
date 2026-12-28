@@ -194,7 +194,7 @@ export function decideScreen(repo: string, db: DB, b: { subject: string; print: 
   if (b.decision !== "agreed" && b.decision !== "sent back") throw new UserError("decision is agreed or sent back");
   const note = (b.note ?? "").trim();
   if (b.decision === "sent back" && !note) throw new UserError("say what's wrong: it's the agent's next instruction");
-  const read = () => screensOf(repo, coversOf(repo, coverage(repo, db).reqs.map((r) => ({ ...r, file: r.path, flows: r.flowsFound }))).covers);
+  const read = () => gitlog.oneLook(() => screensOf(repo, coversOf(repo, coverage(repo, db).reqs.map((r) => ({ ...r, file: r.path, flows: r.flowsFound }))).covers));
   const s = read();
   if (s.state !== "ready") throw new UserError(`${s.why} Take the pictures again first.`);
   const item = s.items.find((x) => x.subject === b.subject);

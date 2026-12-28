@@ -29,6 +29,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import * as gitlog from "./gitlog.ts";
 import type { DB } from "./store.ts";
 import { devServer } from "./stack.ts";
 import { UserError } from "./store.ts";
@@ -534,13 +535,10 @@ export function saveShots(repo: string, taken: Shot[]) {
 
 /** Captures as they were at a commit this one descends from: the newest kept from base or before it. */
 export function shotsBefore(repo: string, base: string): (Shot & { dir: string })[] {
+  const seen = new Map<string, boolean>();
   const isAncestor = (c: string) => {
-    try {
-      execFileSync("git", ["-C", repo, "merge-base", "--is-ancestor", c.replace(/-dirty$/, ""), base], { stdio: "ignore" });
-      return !c.endsWith("-dirty");
-    } catch {
-      return false;
-    }
+    if (!seen.has(c)) seen.set(c, !c.endsWith("-dirty") && gitlog.isAncestor(repo, c, base));
+    return seen.get(c)!;
   };
   const out = new Map<string, Shot & { dir: string }>();
   const key = (s: Shot) => `${s.app}\t${s.label}\t${s.path}`;

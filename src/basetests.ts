@@ -5,10 +5,10 @@
  */
 
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import * as gitlog from "./gitlog.ts";
 import type { Agreed } from "./agreed.ts";
 import { showFile, whileRefsStay } from "./gitlog.ts";
 import { lastReviewed } from "./reviewed.ts";
@@ -18,13 +18,7 @@ import { inputsOf, namedIn, reqAt, reqsEdited, resultsOf, testIn, testsNaming, t
 import type { DB } from "./store.ts";
 import { bodyOf, essence } from "./testbody.ts";
 
-function git(repo: string, args: string[]): string | null {
-  try {
-    return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return null;
-  }
-}
+const git = gitlog.tryGit;
 export interface BaseRef {
   ref: string;
   sha: string;
