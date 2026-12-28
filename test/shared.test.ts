@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { baseOf } from "../src/basetests.ts";
 import { initParsers } from "../src/parse.ts";
-import { sharedCode, settledByTests, sharedSays, sideName } from "../src/shared.ts";
+import { sharedCode, settledByTests, sharedSays } from "../src/shared.ts";
 import { shop } from "./helpers/shop.ts";
 
 const PRICE = (tax: string, off: string) => `export function price(item) {
@@ -54,7 +54,7 @@ test("shared: two branches put together that both changed one function, until a 
   assert.equal(more.length, 0);
   assert.deepEqual([x.sides.map((a) => a[0].id), x.fns.map((f) => `${f.name} ${f.at}`), x.since], [["R-101", "R-102"], ["price src/price.js:1"], []]);
   assert.match(sharedSays(x), /each was built without the other\. No test has been written since/);
-  assert.equal(sideName(x.sides[0], () => "Tax is added"), "R-101 Tax is added");
+  assert.deepEqual(x.names, ["tax", "sale"], "the commit that brought the code");
   s.write("test/setup2.js", "export const item = { name: 'a', price: 1 };\n");
   commit("a helper isn't a test");
   assert.deepEqual((await found())[0].since, []);
@@ -149,7 +149,7 @@ module.exports = app;
   commit("together");
   const [x] = await found();
   assert.deepEqual(x.fns.map((f) => [f.name, f.tried]), [["covered", true], ["done", false]]);
-  assert.match(sharedSays(x), /in test\/both\.test\.js, but none was found that reaches done\./);
+  assert.match(sharedSays(x), /in test\/both\.test\.js, but none was found that tries “done”\./);
   assert.equal(settledByTests(x), false);
   s.write("test/both.test.js", 'const { test } = require("node:test");\nconst post = (path) => fetch("http://localhost:1" + path, { method: "POST" });\nconst finish = () => post("/items/1/done");\ntest("covered, then done", async () => {\n  await post(`/items/${1}/covered`);\n  await finish();\n});\n');
   commit("and done");

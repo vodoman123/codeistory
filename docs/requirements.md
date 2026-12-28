@@ -130,13 +130,25 @@ on the pull request is what says who agreed.
 It opens with a line for each changed requirement: how many rules are new, reworded or removed, how many screens, the first
 of its new rules, and whether its words wait for an answer. Those that do come first, then the ones that changed most.
 
+When several things were asked for (branches put together, or commits that each bring their own words and code), the page is
+laid out by those instead. Each gets one section: what it left open for you, its new rules, whichever requirements they're in,
+and the screens it changed. Then **How they meet**: the tests written since they were put together, whether they pass, and the code
+more than one of them changed. Each is called by its pull request's title, or its commit's first line, or its branch.
+Which rule, question and named state of a screen belongs to which is read from the branch or commit that had it first; squashed
+together, they read as one.
+
+Requirements this branch doesn't change, but that nobody has agreed to, are folded at the end and counted by themselves.
+Screens where exactly the same words changed are shown once, with the others a click away, and so are screens that barely
+changed; one answer can cover them all.
+
 In a repo that uses tickets, the page also says which one asked: a ticket named in the branch or its commits (`PAY-12`,
 `fixes #7`), or the one a changed requirement came from. When none is named it says that, rather than guessing.
 
 - **Agreed, and doesn't hold now.** Criteria that fail, and flows that are gone. Each says which test shows it, what that test
   stopped at, and whether the test, or only what it shares with other tests, was changed so that it passes.
 - **Nobody asked for this.** Screens that look different and endpoints that answer differently, with no requirement
-  behind them whose words changed: either none covers it, or the one that does reads as it did.
+  behind them whose words changed: either none covers it, or the one that does reads as it did. When several things were asked
+  for, such endpoints are under **For an engineer**, and the list at the top says how many.
 - **What's stored changes.** Tables made, altered, rebuilt, emptied or dropped, and rows a migration changes or deletes:
   the part that putting the old code back doesn't undo. Read from SQL in the code or in `.sql` files, and from a Prisma
   schema; what a library's own calls do to a database isn't read. It also says when a table is written differently but
