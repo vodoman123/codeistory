@@ -24,6 +24,7 @@ export interface Answer {
   status: string; // "?" when it's worked out at run time
   fields: Fields;
   says: string[]; // the words of an error
+  unread?: number; // refusals whose words couldn't be read: each is one more reason for this answer
 }
 export interface Taken {
   from: "body" | "address" | "header";
@@ -273,6 +274,7 @@ interface Sent {
   status: string;
   fields: Fields;
   says: string[];
+  unread?: boolean;
 }
 /** An error class whose instances a `catch` turns into an answer: which of its arguments is the status, and which the words. */
 interface Caught {
@@ -305,7 +307,7 @@ class Walk {
     const by = new Map<string, Sent[]>();
     for (const s of this.sent) by.set(s.status, [...(by.get(s.status) ?? []), s]);
     return {
-      answers: [...by].map(([status, all]) => ({ status, fields: either(all.map((a) => a.fields)), says: [...new Set(all.flatMap((a) => a.says))].sort() })),
+      answers: [...by].map(([status, all]) => ({ status, fields: either(all.map((a) => a.fields)), says: [...new Set(all.flatMap((a) => a.says))].sort(), ...(all.some((a) => a.unread) ? { unread: all.filter((a) => a.unread).length } : {}) })),
       takes: this.takes,
       files: [...this.files],
     };
@@ -757,7 +759,8 @@ class Walk {
     const args: any[] = [...(n.arguments ?? [])];
     const none: Scope = { roles: new Map(), args: new Map() };
     const status = typeof c.status === "string" ? c.status : args[c.status] ? this.statusOf(args[c.status], none) : "?";
-    return { status, fields: c.fields, says: (c.words === null ? null : this.sentences(args[c.words])) ?? [] };
+    const says = c.words === null ? null : this.sentences(args[c.words]);
+    return { status, fields: c.fields, says: says ?? [], ...(c.words !== null && !says ? { unread: true } : {}) };
   }
   /**
    * Every sentence a value can be, as they're written: one of two, one from a list kept in a constant. Null when any of
@@ -778,6 +781,21 @@ class Walk {
     if (n.kind === SyntaxKind.Identifier) {
       const made = this.constant(n);
       return made && this.sentences(made, depth + 1);
+    }
+    // `whyNot(item)`: whatever the repo's own function gives back, each time it returns
+    if (n.kind === SyntaxKind.CallExpression && /^(Identifier|PropertyAccessExpression)$/.test(SyntaxKind[bare(n.expression).kind])) {
+      const d: any = this.declared(bare(n.expression));
+      const fn = d && (isFn(d) ? d : /^const\b/.test(text(d.parent)) ? bare(d.initializer) : null);
+      if (!isFn(fn) || !fn.body) return null;
+      if (fn.body.kind !== SyntaxKind.Block) return all([fn.body]);
+      const given: any[] = [];
+      const visit = (x: any): void => {
+        if (isFn(x)) return;
+        if (x.kind === SyntaxKind.ReturnStatement) given.push(x.expression);
+        x.forEachChild(visit);
+      };
+      fn.body.forEachChild(visit);
+      return all(given);
     }
     if (n.kind === SyntaxKind.ElementAccessExpression || n.kind === SyntaxKind.PropertyAccessExpression) {
       const list = bare(this.constant(bare(n.expression)));

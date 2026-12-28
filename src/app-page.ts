@@ -962,9 +962,22 @@ main{flex:1;min-height:0;display:flex}
     if (x.note) b.appendChild(el("div", "saidwas", "“" + x.note + "”"));
     if (x.state !== "open") x.asks.forEach(function (n) { b.appendChild(el("div", "saidwas", (x.state === "agreed" ? "Still to do: " : "You asked before for: ") + "“" + n + "”")); });
   }
+  /** Screens that serve this requirement too, and are shown under another. */
+  function alsoShown(items, id) {
+    var there = items.filter(function (i) { return i.asked.indexOf(id) > 0; });
+    if (!there.length) return null;
+    var p = el("details", "cwhy also"); p.appendChild(el("summary", null, "Also changes " + there.length + (there.length === 1 ? " screen" : " screens") + ", shown under another requirement"));
+    there.forEach(function (i) {
+      var go = el("button", "btn ghost sm", i.called || i.screen);
+      go.onclick = function () { [].forEach.call(document.querySelectorAll(".chg[data-screen]"), function (c) { if (c.dataset.screen === i.subject) { c.style.scrollMarginTop = "70px"; c.scrollIntoView(); } }); };
+      add(p, add(el("div"), go, document.createTextNode(" under " + i.asked[0])));
+    });
+    return p;
+  }
   function screenCard(s, stale) {
     var b = el("div", "chg"), h = el("div", "chg-h");
     add(h, el("b", null, s.called || s.screen), s.called ? el("code", "muted", s.screen) : null, el("span", "tag2", s.verdict === "new" ? "New screen" : s.verdict === "removed" ? "Removed" : s.dataOnly ? "Demo data" : "Changed"), el("span", "cwhy", s.verdict === "changed" ? (s.gone.length + s.came.length ? s.what.replace(/^[\d.]+% of it changed(; )?/, "") : s.what) : s.what.replace(/^(new|removed)(; )?/, ""))); b.appendChild(h);
+    b.dataset.screen = s.subject;
     if (!s.asked.length) b.appendChild(el("div", "cwhy", s.why + "."));
     if (s.asked.length > 1) { var too = el("div", "cwhy", "Also in " + s.asked.slice(1).join(", ")); too.title = s.why; b.appendChild(too); }
     var ver = "?v=" + encodeURIComponent(s.print || s.screen);
@@ -985,7 +998,7 @@ main{flex:1;min-height:0;display:flex}
     [["No longer says", s.gone, "del"], ["Now says", s.came, "ins"], ["Now says, with the new demo data", s.dataCame, "span"]].forEach(function (x) {
       if (!x[1].length) return;
       var p = el("div", "says"); p.appendChild(el("span", "muted", x[0] + " "));
-      var put = function (l) { p.appendChild(el(x[2], null, l)); p.appendChild(document.createTextNode(" ")); };
+      var put = function (l) { p.appendChild(el(x[2], null, x[2] === "span" ? "“" + l + "”" : l)); p.appendChild(document.createTextNode(" ")); };
       x[1].slice(0, 12).forEach(put);
       if (x[1].length > 12) { var more = el("button", "btn ghost sm", "and " + (x[1].length - 12) + " more"); more.onclick = function () { more.remove(); x[1].slice(12).forEach(put); }; p.appendChild(more); }
       b.appendChild(p);
@@ -1079,8 +1092,8 @@ main{flex:1;min-height:0;display:flex}
       var sc = el("div", "scroll"), w = el("div", "np change"); sc.appendChild(w);
       m.innerHTML = ""; m.appendChild(sc);
       if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
-      var S = v.screens, A = v.api, stale = S.state !== "ready", brokenN = v.broken.reduce(function (n, b) { return n + Math.max(b.ids.length, 1); }, 0), partToo = A.items.filter(function (i) { return i.asked.length && i.state === "open"; }).length;
-      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" + (partToo ? ", " + (partToo === v.open ? "all" : partToo) + " of them for an engineer" : "") : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "") + (v.leftOpen.length ? " · " + v.leftOpen.length + " left open for you" : "") + (v.broken.length ? " · " + brokenN + (brokenN === 1 ? " thing agreed before doesn't hold now" : " things agreed before don't hold now") : "")), v.open ? el("p", "muted", "Your answers are saved under the name git has here: " + v.as + ".") : null);
+      var firstN = v.leftOpen.filter(function (x) { return x.first; }).length, S = v.screens, A = v.api, stale = S.state !== "ready", brokenN = v.broken.filter(function (b) { return !b.fresh; }).reduce(function (n, b) { return n + Math.max(b.ids.length, 1); }, 0), partToo = A.items.filter(function (i) { return i.asked.length && i.state === "open"; }).length;
+      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" + (partToo ? ", " + (partToo === v.open ? "all" : partToo) + " of them for an engineer" : "") + (v.openBefore ? ", " + v.openBefore + " about words already on " + v.base.ref : "") : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "") + (firstN ? " · " + firstN + " to decide before it goes out" : "") + (v.leftOpen.length > firstN ? " · " + (v.leftOpen.length - firstN) + " left open for you" : "") + (brokenN ? " · " + brokenN + (brokenN === 1 ? " thing agreed before doesn't hold now" : " things agreed before don't hold now") : "")), v.open ? el("p", "muted", "Your answers are saved under the name git has here: " + v.as + ".") : null);
       if (v.tickets) {
         var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
         v.tickets.forEach(function (t, i) {
@@ -1101,7 +1114,7 @@ main{flex:1;min-height:0;display:flex}
           var n = function (k) { return x.changed.filter(function (c) { return c.kind === k; }).length; }, sc = screensOf(x.req.id);
           var li = jump(x.req.title, [n("added") ? many(n("added"), "new rule") : "", n("changed") ? many(n("changed"), "rule") + " reworded" : "", x.removed.length ? many(x.removed.length, "rule") + " removed" : "", x.waiting.length ? (ruleCount(x) ? "" : "not changed here · ") + x.waiting.length + " from before, never agreed" : "", sc ? many(sc, "screen") : "", x.agreed ? "words agreed" : x.sentBack ? "sent back" : "words waiting for you"].filter(Boolean).join(" · "), x.req.id + " ");
           // its title may not say what's new: the first of its new rules do
-          x.changed.filter(function (c) { return c.kind === "added"; }).slice(0, 2).forEach(function (c) { var t = c.words.map(function (p) { return p.op === "-" ? "" : p.t; }).join(""); li.appendChild(el("div", "cwhy", "New: " + (t.length > 130 ? t.slice(0, 130).replace(/\s+\S*$/, "") + "…" : t))); });
+          x.changed.filter(function (c) { return c.kind === "added"; }).slice(0, 2).forEach(function (c) { var t = c.words.map(function (p) { return p.op === "-" ? "" : p.t; }).join(""); li.appendChild(el("div", "cwhy", "New: " + (t.length > 260 ? t.slice(0, 260).replace(/\s+\S*$/, "") + "…" : t))); });
         });
         v.built.forEach(function (b) { var sc = screensOf(b.id); if (sc) jump(b.title, "agreed before, built here · " + many(sc, "screen"), b.id + " "); });
         if (techSays) jump("For an engineer", techSays, "For an engineer");
@@ -1119,34 +1132,38 @@ main{flex:1;min-height:0;display:flex}
       }
       function section(title, sub, cls) { var h = el("h2", "grp" + (cls ? " " + cls : ""), title); w.appendChild(h); if (sub) w.appendChild(el("p", "muted", sub)); }
       if (v.broken.length) {
-        section("Agreed, and doesn't hold now", null, "bad");
-        v.broken.forEach(function (b) { var a = el("a", null, b.req + " " + b.title); a.href = "#r/" + b.req; 
+        v.broken.slice().sort(function (x, y) { return (x.fresh ? 1 : 0) - (y.fresh ? 1 : 0); }).forEach(function (b, n, all) {
+          if (!n || all[n - 1].fresh !== b.fresh) section(b.fresh ? "Written here, and doesn't work yet" : "Agreed, and doesn't hold now", null, "bad");
+          var a = el("a", null, b.req + " " + b.title); a.href = "#r/" + b.req; 
           var c = add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why)); b.because.forEach(function (t) { c.appendChild(el("div", "cwhy", t)); }); if (b.unagreed) c.appendChild(el("div", "cwhy", b.unagreed));
           var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Not this"), lk = el("a", "btn ghost", "It's meant to change"); lk.href = "#r/" + b.req; lk.title = "See the requirement: change its words, or agree to the new test";
-          what.placeholder = "What's wrong? The agent gets it as its next instruction"; what.value = "Agreed before and broken here: " + b.why; what.setAttribute("aria-label", "What's wrong");
+          what.placeholder = "What's wrong? The agent gets it as its next instruction"; what.value = (b.fresh ? "Doesn't work yet: " : "Agreed before and broken here: ") + b.why; what.setAttribute("aria-label", "What's wrong");
           no.onclick = function () { if (!what.value.trim()) { what.focus(); return; } no.disabled = true; answered(api("/api/reqs/" + b.req + "/sendback", { note: what.value.trim() }), "Sent back to the agent"); };
           w.appendChild(add(c, add(row, no, lk, what))); });
       }
       if (existing) { section("This changes data that's already stored"); w.appendChild(el("p", null, "Putting the old code back doesn't undo it. Before it goes out, ask whether it was tried on a copy of the real data. What it does is under For an engineer, below.")); }
-      if (v.leftOpen.length) {
-        section("Left open for you", "What came up while this was built, and wasn't decided.");
-        v.leftOpen.forEach(function (x) {
-          var c = add(el("div", "chg"), el("div", null, x.text), el("div", "cwhy", x.req + " " + x.title));
+      var firsts = v.leftOpen.filter(function (x) { return x.first; });
+      [firsts, v.leftOpen.filter(function (x) { return !x.first; })].forEach(function (some, n) {
+        if (!some.length) return;
+        if (n) section("Left open for you", firsts.length ? "These can wait: it works as each one says until you answer." : "What came up while this was built, and wasn't decided.");
+        else section("Decide before it goes out", "Whoever built it says these would hurt people who already use it.", "bad");
+        some.forEach(function (x) {
+          var c = add(el("div", "chg"), el("div", null, x.says), el("div", "cwhy", x.req + " " + x.title));
           var row = el("div", "answer"), what = el("input", "note"), send = el("button", "btn", "Send"), leave = el("button", "btn ghost", "Leave it as it is");
-          what.placeholder = "What should happen? The agent gets it as its next instruction"; what.setAttribute("aria-label", "What should happen: " + x.text);
+          what.placeholder = "What should happen? The agent gets it as its next instruction"; what.setAttribute("aria-label", "What should happen: " + x.says);
           var say = function (text, done) { send.disabled = leave.disabled = true; answered(api("/api/reqs/" + x.req + "/open", { item: x.text, answer: text }), done); };
           send.onclick = function () { if (!what.value.trim()) { what.focus(); return; } say(what.value.trim(), "Sent to the agent"); };
           leave.onclick = function () { say("", "Left as it is"); };
           w.appendChild(add(c, add(row, send, leave, what)));
         });
-      }
+      });
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
       if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
       if (v.shared.length) {
-        section("Two features changed the same code", "Each was agreed to by itself. Say what should happen when both apply, if it matters.");
-        v.shared.slice().sort(function (x, y) { return (x.since && x.since.length ? 1 : 0) - (y.since && y.since.length ? 1 : 0); }).forEach(function (x) {
+        section("Two features changed the same code", "Each was written by itself. Say what should happen when both apply, if it matters.");
+        v.shared.slice().sort(function (x, y) { return (x.tried ? 1 : 0) - (y.tried ? 1 : 0); }).forEach(function (x) {
           var c = add(el("div", "chg"), add(el("div"), el("b", null, x.sides[0].name), el("span", null, " and "), el("b", null, x.sides[1].name)), el("div", "cwhy", x.line), el("code", "muted", x.fns.map(function (f) { return f.name + " " + f.at; }).join(", ")));
-          if (x.since && x.since.length) { w.appendChild(c); return; }
+          if (x.tried) { w.appendChild(c); return; }
           var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Send");
           what.placeholder = "What should happen when both apply? The agent gets it as its next instruction"; what.setAttribute("aria-label", "What should happen when both apply");
           no.onclick = function () { if (!what.value.trim()) { what.focus(); return; } no.disabled = true; answered(api("/api/reqs/" + x.sides[0].id + "/sendback", { note: "Where it meets " + x.sides[1].name + " (" + x.fns.map(function (f) { return f.name; }).join(", ") + "): " + what.value.trim() }), "Sent to the agent"); };
@@ -1191,11 +1208,13 @@ main{flex:1;min-height:0;display:flex}
         });
         w.appendChild(wordsCard(x, v.base.ref, v.broken.filter(function (b) { return b.req === x.req.id; }).reduce(function (a, b) { return a.concat(b.ids); }, [])));
         S.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
+        add(w, alsoShown(S.items, x.req.id));
       });
       v.built.forEach(function (b) {
         if (!S.items.some(function (i) { return i.asked[0] === b.id; })) return; // only endpoints: below, with the rest
         section(b.id + " " + b.title, "Agreed before, built here · " + provedText(b));
         S.items.filter(function (i) { return i.asked[0] === b.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
+        add(w, alsoShown(S.items, b.id));
       });
       if (v.stored.length || part.length || v.setup) {
         var tech = el("details", "tech"), sum = el("summary"); tech.open = techOpen; tech.ontoggle = function () { techOpen = tech.open; };

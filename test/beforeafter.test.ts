@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -113,7 +113,7 @@ test("before-after from UI tests: changed, new, removed and same; the repo isn't
   assert.ok(!existsSync(join(r, "out/Shop.png")), "its tests ran in the copies");
   const shop = readPng(readFileSync(res.screens[0].picture!))!;
   assert.ok(shop.width > 120);
-  assert.match(renderBeforeAfter(res), /Shop {2}24\.7% of it changed\n {4}.*shop\.png[^]*1 other looks the same\.\nPart of Home moves by itself, so that part wasn't compared\./);
+  assert.match(renderBeforeAfter(res), /Shop {2}24\.7% of it changed\n {4}.*shop\.png[^]*1 other looks the same\.\nPart of Home looks different each time it's opened, so that part wasn't compared:/);
   const html = readFileSync(res.page, "utf8");
   assert.match(html, /data:image\/png;base64/);
   assert.match(html, /Looks the same<\/h2><p>Home</);
@@ -182,7 +182,7 @@ export const chromium = { launch: async () => ({ newContext: async () => ({ newP
   };
   const both = await moving("a*", "ab*");
   assert.deepEqual(both.screens.map((s) => [s.screen, s.verdict, s.moves]), [["/pricing", "same", true]]);
-  assert.match(renderBeforeAfter(both), /Part of \/pricing moves by itself, so that part wasn't compared\./);
+  assert.match(renderBeforeAfter(both), /Part of \/pricing looks different each time it's opened, so that part wasn't compared:/);
   // "abc" is what the new version shows the first time: a match by chance
   for (const from of ["abcdef", "abc"]) {
     const now = await moving(from, "ab*");
@@ -227,6 +227,12 @@ export const chromium = { launch: async () => ({ newContext: async () => ({ newP
   assert.match(res.notes.join(), /demo data changed too \(scripts\/seed\.mjs\): the new version was also run/);
   assert.match(renderBeforeAfter(res), /Looks as it did before when the demo data is as it was/);
   assert.match(readFileSync(join(r, "scripts/seed.mjs"), "utf8"), /14 h/, "the repo isn't touched");
+  // and in a git worktree, whose .git is a file that isn't copied
+  const tree = `${r}-tree`;
+  execFileSync("git", ["-C", r, "worktree", "add", "-q", "-b", "tree", tree]);
+  for (const f of ["node_modules", "scripts/seed.mjs", "app/pricing/page.tsx"]) cpSync(join(r, f), join(tree, f), { recursive: true });
+  const there = await beforeAfter(tree, resolveRange(tree), { wait: 30 });
+  assert.deepEqual(there.screens.map((s) => [s.screen, s.held?.same]).sort(), [["/", true], ["/about", undefined], ["/pricing", false]], there.notes.join());
   // the old data doesn't work with the new version: said, and nothing is claimed
   write({ "cis-test-server.mjs": readFileSync(join(r, "cis-test-server.mjs"), "utf8") + '\nif (fs.readFileSync("data.txt", "utf8") === "4 h") process.exit(1);\n' });
   const no = await beforeAfter(r, resolveRange(r), { wait: 30 });

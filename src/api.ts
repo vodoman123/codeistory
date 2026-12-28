@@ -202,13 +202,13 @@ function fieldsDiff(a: Fields, b: Fields, on: string): Draft[] {
   return out;
 }
 
-/** "state can now be "late"" for a list of values that grew; otherwise what it is and was. */
+/** "state's type now allows "late"" for a list of values that grew; otherwise what it is and was. */
 function retyped(name: string, was: string, now: string): string[] {
   const [a, b] = [partsOf(was), partsOf(now)];
   const values = (xs: string[] | null) => !!xs && xs.some((x) => x[0] === '"') && xs.every((x) => x[0] === '"' || x === "null");
   if (!a || !b || !values(a) || !values(b)) return [`${name} is now ${now}, was ${was}`];
   const [more, less] = [b.filter((x) => !a.includes(x)), a.filter((x) => !b.includes(x))];
-  return [...(more.length ? [`${name} can now be ${oneOf(more)}`] : []), ...(less.length ? [`${name} is no longer ${oneOf(less)}`] : [])];
+  return [...(more.length ? [`${name}'s type now allows ${oneOf(more)}`] : []), ...(less.length ? [`${name}'s type no longer allows ${oneOf(less)}`] : [])];
 }
 
 const says = (a: Answer) => (a.says.length ? ` ${a.says.map(quoted).join(" or ")}` : "");
@@ -234,6 +234,7 @@ function contractDiff(a: Contract, b: Contract): Draft[] {
     const good = /^2|^\?$|^default$/.test(s);
     out.push(...fieldsDiff(was.fields, now.fields, good && x.length + (moved ? 0 : 0) <= 1 ? "" : named(s)));
     const [less, more] = [was.says.filter((w) => !now.says.includes(w)), now.says.filter((w) => !was.says.includes(w))];
+    if ((now.unread ?? 0) > (was.unread ?? 0)) statuses.push({ op: "new", part: "words", text: `${named(s)} can now be answered for another reason, whose words couldn't be read` });
     if (less.length === 1 && more.length === 1) statuses.push({ op: "changed", part: "words", text: `${named(s)} now says ${quoted(more[0])}, was ${quoted(less[0])}` });
     else {
       for (const w of more) statuses.push({ op: "new", part: "words", text: `${named(s)} can now say ${quoted(w)}` });
@@ -433,7 +434,7 @@ function diff(a: Seen, b: Seen, changed: Set<string>): Omit<ApiReading, "seconds
 // ---------------------------------------------------------------- kept between looks, and answered
 
 const FILE = join(".codeistory", "api.json");
-const VERSION = 4; // a new way of reading makes the kept one old
+const VERSION = 5; // a new way of reading makes the kept one old
 
 export interface ApiItem extends ApiDiff {
   subject: string; // "hall GET /api/rooms": what an answer is about

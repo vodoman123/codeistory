@@ -57,7 +57,7 @@ export function meetings(repo: string, db: DB, added: Side[]): Meeting[] {
     return [{ ...c, writes, reads, fns: info.fns }];
   });
   if (sides.length < 2) return [];
-  const tried = together(repo, db, sides.map((s) => s.endpoint), text);
+  const tried = together(db, sides.map((s) => s.endpoint), text);
   // what takes a mark off again counts as tried with the one that puts it on
   const undoes = (x: (typeof sides)[number]) => sides.filter((o) => o !== x && o.reqs.some((r) => x.reqs.includes(r)) && [...x.writes].some(([t, puts]) => !puts && o.writes.get(t)));
   const stands = (x: (typeof sides)[number]) => [x, ...undoes(x)];
@@ -83,7 +83,18 @@ function ownLines(lines: string[], i: number): string {
 }
 
 /** Whether a test asks for `a`, and later for `b`, itself or through what it calls in the test files. */
-function together(repo: string, db: DB, endpoints: string[], text: (p: string) => string[]): (a: string, b?: string) => boolean {
+function together(db: DB, endpoints: string[], text: (p: string) => string[]): (a: string, b?: string) => boolean {
+  const { bodies, order } = testsIn(db, endpoints, text);
+  const runs = bodies.map((b) => order(b.body));
+  return (a, b) => runs.some((r) => r.includes(a) && (!b || r.lastIndexOf(b) > r.indexOf(a)));
+}
+/** What some of the tests call by name, and which of these addresses they ask for; null when none of them can be read. */
+export function reachedBy(db: DB, endpoints: string[], text: (p: string) => string[], which: (path: string, line: number) => boolean): { calls: Set<string>; asks: Set<string> } | null {
+  const { bodies, order, calls } = testsIn(db, endpoints, text);
+  const mine = bodies.filter((b) => which(b.path, b.line));
+  return mine.length ? { calls: new Set(mine.flatMap((b) => calls(b.body))), asks: new Set(mine.flatMap((b) => order(b.body))) } : null;
+}
+function testsIn(db: DB, endpoints: string[], text: (p: string) => string[]) {
   const tests = (db.prepare("SELECT path FROM files WHERE is_test = 1").all() as { path: string }[]).map((r) => r.path);
   const asked = (address: string): string[] => {
     const path = address.replace(/^https?:\/\/[^/]+/, "").replace(/\$?\{[^}]*\}/g, "X").replace(/[?#].*$/, "");
@@ -92,13 +103,13 @@ function together(repo: string, db: DB, endpoints: string[], text: (p: string) =
     return scored.filter((x) => x.n === top).map((x) => x.e);
   };
   const helpers = new Map<string, string>(); // what's defined by name in a test file
-  const bodies: string[] = [];
+  const bodies: { path: string; line: number; body: string }[] = [];
   for (const p of tests) {
     const all = text(p).join("\n");
     text(p).forEach((line, i) => {
       if (/^\s*(?:it|test)(?:\.\w+)?\(/.test(line)) {
         const b = bodyOf(all, i + 1, p);
-        if (b) bodies.push(b);
+        if (b) bodies.push({ path: p, line: i + 1, body: b });
         return;
       }
       const def = /^\s*(?:export\s+)?(?:async\s+)?(?:function\s+|const\s+|let\s+)?(\w+)\s*(?:[:=]\s*(?:async\s*)?(?:\(|function)|\([^)]*\)\s*(?::[^{]*)?\{)/.exec(line);
@@ -108,6 +119,7 @@ function together(repo: string, db: DB, endpoints: string[], text: (p: string) =
   /** Every address asked for, in the order it's written. */
   const order = (body: string, inside: string[] = []): string[] =>
     [...body.matchAll(/[`'"]((?:https?:\/\/[^/`'"\s]+|\$?\{[^}]*\})?\/[^`'"\s]{1,160})[`'"]|\b(\w+)\s*\(/g)].flatMap((m) => (m[1] ? asked(m[1]) : helpers.has(m[2]) && !inside.includes(m[2]) && inside.length < 3 ? order(helpers.get(m[2])!, [...inside, m[2]]) : []));
-  const runs = bodies.map((b) => order(b));
-  return (a, b) => runs.some((r) => r.includes(a) && (!b || r.lastIndexOf(b) > r.indexOf(a)));
+  const calls = (body: string, inside: string[] = []): string[] =>
+    [...body.matchAll(/\b(\w+)\s*\(/g)].flatMap((m) => [m[1], ...(helpers.has(m[1]) && !inside.includes(m[1]) && inside.length < 3 ? calls(helpers.get(m[1])!, [...inside, m[1]]) : [])]);
+  return { bodies, order, calls };
 }

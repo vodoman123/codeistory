@@ -14,6 +14,15 @@ import { join } from "node:path";
 import { connect, UserError } from "./store.ts";
 import * as views from "./views.ts";
 
+/** The part of the help about one command: `cis todo --help`. */
+export function helpFor([cmd, sub]: string[]): string {
+  const items = HELP.split("Commands:\n")[1].split("\n\n")[0].split(/\n(?=  \S)/).map((text) => ({ text, words: text.trim().split(/\s+/) }));
+  const all = items.filter((x) => x.words[0] === cmd);
+  const one = all.filter((x) => sub && x.words[1].split("|").includes(sub));
+  const some = one.length ? one : all;
+  return some.length ? `Usage: cis [-C <repo>] <command> [options]\n\n${some.map((x) => x.text).join("\n")}` : "";
+}
+
 const HELP = `cis — code is story: a per-function map of your codebase
 
 Usage: cis [-C <repo>] <command> [options]
@@ -54,7 +63,7 @@ Commands:
   reqs verify --base                      also run the main branch's version of the tests this branch changed
   reqs verdict --record f          check and store a model's verdicts
   reqs confirm|change|reject <id>  set a requirement's status (confirm records the code it was agreed against)
-  reqs new "<title>" [--flow F]    write a proposed requirement
+  reqs new "<title>" [--app A] [--flow F]  write a proposed requirement
   new [--no-open] [--port N]       start a project from requirements: describe it, answer a few questions, confirm
                                    reqs/ (the first commit, before any code), then build it requirement by requirement
   new --record <draft.json>        keep a draft made elsewhere (the /codeistory:new skill records it for you)
@@ -179,7 +188,7 @@ export async function main(argv: string[]): Promise<number> {
   });
   const [cmd, ...rest] = positionals;
   if (values.help || !cmd) {
-    print(HELP);
+    print(helpFor(positionals) || HELP);
     return cmd || values.help ? 0 : 2;
   }
   // a new project may start in an empty folder: it becomes a repo first (#67)
@@ -521,6 +530,7 @@ export async function main(argv: string[]): Promise<number> {
         const agent = sub === "confirm" ? (await import("./agreed.ts")).runningAgent() : null;
         if (agent) throw new UserError(`Agreeing to a requirement is a person's to do, and this is running under ${agent}. Ask them to accept ${rest[1]} in \`cis serve\`, or to run this in their own terminal.`);
         const r = R.setStatus(repo, db, rest[1], sub === "confirm" ? "confirmed" : sub === "change" ? "changed" : "rejected");
+        if (sub === "change") print(`${r.id} is marked as changing. Its words are as they were: propose others by editing its criteria in the file.`);
         print(`${r.id} is ${r.status}${r.confirmed && sub === "confirm" ? ` (against the code as it is: ${r.confirmed.hash})` : ""}: ${r.path}`);
         return 0;
       }

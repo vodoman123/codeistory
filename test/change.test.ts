@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { accept } from "../src/accept.ts";
 import { appData } from "../src/app.ts";
@@ -114,6 +114,7 @@ test("change: words already on main that nobody agreed to are shown, not just as
   assert.deepEqual([w.agreed, w.changed.length, w.waiting.map((c) => c.id)], [false, 0, ["A1"]]);
   assert.match(renderChange(v), /Not changed here\. Already on main.*\n  A1: .*\[-403 ?-\]\{\+404 ?\+\}/);
   assert.match(renderChange(v), /saved under the name git has: Pat\./);
+  assert.match(renderChange(v), /2 to answer, 1 about words already on main/);
   assert.deepEqual(v.words.find((x) => x.req.id === "R-002")!.waiting, []);
   s.using((db) => setStatus(s.dir, db, "R-001", "changed"));
   assert.equal(loadReqs(s.dir)[0].status, "changed");
@@ -135,4 +136,53 @@ test("change: a screen two requirements cover is filed under the one reworded he
   assert.match(says, /uses \$SHOP_PW, which isn't set.*\.env has it/);
   assert.doesNotMatch(says, /secret-value|ONLY_API/);
   assert.equal(missingEnv(s.dir, cfg, { ITEM: "1", SHOP_PW: "x" }), null);
+});
+
+test("change: a screen that serves two requirements is shown under one, and the other says where", async () => {
+  const s = await change();
+  s.edit(s.REQ, "answers 403 and the item stays", "answers 404");
+  s.edit("reqs/shop/R-002-list.md", "  - screen /items", "  - screen /items\n  - screen /remove");
+  s.edit("reqs/shop/R-002-list.md", "Every item is on the list", "Every item is on the list, and removed ones aren't");
+  s.edit("pages/remove.tsx", "<p>", "<p>New. ");
+  await s.index();
+  s.shoot({ "/": [10, 10], "/items": [10, 10], "/remove": [10, 90] });
+  const v = await s.view();
+  assert.deepEqual(v.screens.items.map((x) => [x.screen, x.asked.length]), [["/remove", 2]]);
+  const [first, second] = v.screens.items[0].asked;
+  const under = (id: string) => renderChange(v).split(/\n\n/).find((x) => x.startsWith(id))!;
+  assert.match(under(first), /· \/remove/);
+  assert.ok(under(second).includes(`also changes /remove, under ${first}`), under(second));
+  assert.ok(!under(first).includes("also changes"));
+});
+
+test("help: one command's own lines, and all of it for a name that isn't one", async () => {
+  const { helpFor } = await import("../src/main.ts");
+  assert.match(helpFor(["todo"]), /^Usage: .*\n\n  todo  [^\n]*$/);
+  assert.match(helpFor(["reqs", "change"]), /\n\n  reqs confirm\|change\|reject <id>[^\n]*$/);
+  assert.match(helpFor(["reqs", "R-001"]), /reqs draft[^]*reqs verify/);
+  assert.equal(helpFor(["nope"]), "");
+});
+
+test("change: a rule written here that fails isn't called agreed", async () => {
+  const { shop } = await import("./helpers/shop.ts");
+  const { changeView } = await import("../src/change.ts");
+  const s = await shop();
+  s.git("checkout", "-qb", "x");
+  s.write(s.REQ, `${readFileSync(join(s.dir, s.REQ), "utf8").trimEnd()}\n- **A2** A very long id is refused with 414.\n  - verify: test\n`);
+  s.write("test/long.test.js", 'import { test } from "node:test";\nimport assert from "node:assert";\nimport { deleteItem } from "../src/items.js";\ntest("R-001/A2 a very long id is refused", () => {\n  assert.equal(deleteItem("ann", "ann-" + "1".repeat(99)).status, 414);\n});\n');
+  await s.index();
+  s.run();
+  s.read();
+  let [b] = (await s.using((db) => changeView(s.dir, db))).broken;
+  assert.deepEqual([b.ids, b.fresh, b.unagreed], [["A2"], true, "A2 is new here, so nobody has agreed to it yet."]);
+  const text = () => s.using(async (db) => renderChange(await changeView(s.dir, db)));
+  assert.match(await text(), /Written here, and doesn't work yet\n/);
+  assert.doesNotMatch(await text(), /Agreed, and doesn't hold now/);
+  s.edit("src/compare.js", 'id.startsWith(user + "-")', "true");
+  await s.index();
+  s.run();
+  s.read();
+  [b] = (await s.using((db) => changeView(s.dir, db))).broken;
+  assert.deepEqual([b.ids, b.fresh], [["A1", "A2"], false]);
+  assert.match(await text(), /Agreed, and doesn't hold now[^]*A2 is new here/);
 });

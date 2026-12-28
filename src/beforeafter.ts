@@ -261,11 +261,12 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
     for (const s of sides) mkdirSync(dirname(s));
     say("Copying the app as it was and as it is now…");
     const { stale } = checkout(repo, range.base, sides[0], notes);
-    if (range.head) checkout(repo, range.head, sides[1], []);
-    else {
-      copyRepo(repo, sides[1]);
-      if (!existsSync(join(sides[1], ".git"))) gitlog.git(sides[1], ["init", "--quiet"]); // a worktree's isn't copied
-    }
+    const asItIs = (side: string) => {
+      if (range.head) return void checkout(repo, range.head, side, []);
+      copyRepo(repo, side);
+      if (!existsSync(join(side, ".git"))) gitlog.git(side, ["init", "--quiet"]); // a worktree's isn't copied
+    };
+    asItIs(sides[1]);
     if (stale && how.install) {
       say("Installing the packages it had then…");
       const r = await run(how.install, join(sides[0], how.cwd ?? ""), 15 * 60_000);
@@ -276,8 +277,7 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
     const held = async () => {
       const side = join(dir, "held", basename(repo));
       mkdirSync(dirname(side));
-      if (range.head) checkout(repo, range.head, side, []);
-      else copyRepo(repo, side);
+      asItIs(side);
       return side;
     };
     const taken = how.start ? await photograph(repo, sides, cfg, opts, notes, say, (a) => (app = a), range.base, held) : await fromTests(sides, how as { run: string; images: string }, say);
@@ -557,13 +557,13 @@ ${same.length ? `<h2>Looks the same${r.opened ? " when opened" : ""}</h2><p>${sa
 
 /** What "looks the same" doesn't cover: screens where something moves, and was left out. */
 export function leftOut(screens: string[]): string {
-  return screens.length ? `Part of ${screens.join(", ")} moves by itself, so that part wasn't compared.` : "";
+  return screens.length ? `Part of ${screens.join(", ")} looks different each time it's opened, so that part wasn't compared: it moves by itself, or opening one page changes what another shows.` : "";
 }
 const movingOf = (r: BeforeAfter) => r.screens.filter((s) => s.verdict === "same" && s.moves).map((s) => s.screen);
 
 export function what(s: Compared): string {
   const pct = s.share === null ? "" : s.share < 0.001 ? "less than 0.1%" : `${(s.share * 100).toFixed(1)}%`;
-  return [s.verdict === "changed" ? `${pct} of it changed` : s.verdict, ...(s.moves ? ["part of it moves by itself and wasn't counted"] : []), ...s.notes].join("; ");
+  return [s.verdict === "changed" ? `${pct} of it changed` : s.verdict, ...(s.moves ? ["part of it looks different each time it's opened, and wasn't counted"] : []), ...s.notes].join("; ");
 }
 
 export const ONLY_DATA = "Looks as it did before when the demo data is as it was. Only something that shows with the new data could be new here.";

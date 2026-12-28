@@ -35,7 +35,7 @@ test("api: a Swagger 2 file, in JSON, with its base path", async () => {
   next.definitions.Room.properties.state.enum.push("late");
   next.paths["/rooms"].post.parameters[0].schema.required = [];
   const r = await between({ "swagger.json": JSON.stringify(spec) }, { "swagger.json": JSON.stringify(next) });
-  assert.deepEqual(said(r), { "POST /v1/rooms": ['state can now be "late"', "name, from the body, is optional now"] });
+  assert.deepEqual(said(r), { "POST /v1/rooms": ['state\'s type now allows "late"', "name, from the body, is optional now"] });
 });
 
 test("api: form data's fields are input too, and an API page is listed once in a single-package app", async () => {
@@ -109,6 +109,18 @@ test("api: the sentences of a refusal kept in a list, or one of two; a list that
   assert.deepEqual(await says(LIST, "CLOSED.night"), ['can now answer 423 "Closed at night."']);
   assert.deepEqual(await says(LIST, 'left ? CLOSED.night : "Full."'), ['can now answer 423 "Closed at night." or "Full."']);
   assert.deepEqual(await says('{ night: "Closed at night.", other: member() }', "CLOSED[member]"), ["can now answer 423"]);
+});
+
+test("api: another refusal with a number it could already answer: its words come from a helper, or can't be read", async () => {
+  const { "lib/rooms.ts": rooms } = WRAPPED;
+  const says = async (helper: string, use: string) => said(await between(WRAPPED, { "lib/rooms.ts": rooms.replace("export function", `${helper}\nexport function`).replace("  if (!input.hours)", `  if (left === 0) throw new Refusal(409, ${use});\n  if (!input.hours)`) }));
+  const only = (text: string) => ({ "POST /api/rooms": [text] });
+  assert.deepEqual(await says("export const closed = (name: string) => `${name} is closed.`;", "closed(member)"), only('409 can now say "… is closed."'));
+  assert.deepEqual(
+    (await says('function why(late: boolean): string {\n  if (late) return "Too late.";\n  return "Closed.";\n}', "why(left < 1)"))["POST /api/rooms"],
+    ['409 can now say "Closed."', '409 can now say "Too late."'],
+  );
+  assert.deepEqual(await says("const given = (x: string) => x;", "given(member)"), only("409 can now be answered for another reason, whose words couldn't be read"));
 });
 
 test("api: an error whose status can't be told keeps the answer unread, not the same", async () => {
