@@ -824,7 +824,7 @@ class Walk {
     const nul = all.some((x) => x.flags & TypeFlags.Null);
     const real = all.filter((x) => !(x.flags & (TypeFlags.Undefined | TypeFlags.Void | TypeFlags.Null | TypeFlags.Never)));
     const put = (type: string) => (out[at] = { ...f, type: type !== "?" && nul ? `${type} or null` : type, optional });
-    if (!real.length) return void put(nul ? "null" : "nothing");
+    if (!real.length) return void (out[at] = { ...f, type: nul ? "null" : "nothing", optional });
     if (nul) put(""); // `or null` on whatever it turns out to be
     if (real.some((x) => x.flags & (TypeFlags.Any | TypeFlags.Unknown) || x.isErrorType())) return void (out[at] = { ...f, type: "?", optional });
     const words = real.map((x) => this.word(x));
