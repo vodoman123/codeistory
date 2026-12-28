@@ -362,9 +362,9 @@ export function diffNumstat(repo: string, base: string, head: string | null): Ma
 }
 
 /** A file's content at a commit, or null if it isn't there. */
-const shown = new Map<string, string | null>(); // a file at a commit never changes
+const shown = new Map<string, string | null>(); // a file at a commit, or at the one before it, never changes
 export function showFile(repo: string, rev: string, path: string): string | null {
-  if (!/^[0-9a-f]{40}$/.test(rev)) return readAt(repo, rev, path);
+  if (!/^[0-9a-f]{40}\^?$/.test(rev)) return readAt(repo, rev, path);
   const k = `${rev}:${path}\t${repo}`;
   if (!shown.has(k)) {
     const text = readAt(repo, rev, path);

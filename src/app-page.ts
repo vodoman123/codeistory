@@ -1129,6 +1129,17 @@ main{flex:1;min-height:0;display:flex}
       if (existing) { section("This changes data that's already stored"); w.appendChild(el("p", null, "Putting the old code back doesn't undo it. Before it goes out, ask whether it was tried on a copy of the real data. What it does is under For an engineer, below.")); }
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
       if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
+      if (v.shared.length) {
+        section("Two features changed the same code", "Each was agreed to by itself. Say what should happen when both apply, if it matters.");
+        v.shared.slice().sort(function (x, y) { return (x.since && x.since.length ? 1 : 0) - (y.since && y.since.length ? 1 : 0); }).forEach(function (x) {
+          var c = add(el("div", "chg"), add(el("div"), el("b", null, x.sides[0].name), el("span", null, " and "), el("b", null, x.sides[1].name)), el("div", "cwhy", x.line), el("code", "muted", x.fns.map(function (f) { return f.name + " " + f.at; }).join(", ")));
+          if (x.since && x.since.length) { w.appendChild(c); return; }
+          var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Send");
+          what.placeholder = "What should happen when both apply? The agent gets it as its next instruction"; what.setAttribute("aria-label", "What should happen when both apply");
+          no.onclick = function () { if (!what.value.trim()) { what.focus(); return; } no.disabled = true; answered(api("/api/reqs/" + x.sides[0].id + "/sendback", { note: "Where it meets " + x.sides[1].name + " (" + x.fns.map(function (f) { return f.name; }).join(", ") + "): " + what.value.trim() }), "Sent to the agent"); };
+          w.appendChild(add(c, add(row, no, what)));
+        });
+      }
       if (v.meet.length) {
         section("Nobody has tried these together", "Two features that are new here: one reads what the other saves, and no test was found that uses the second after the first. Say what should happen, if it matters.");
         // "POST /api/items/[id]/on-us" → "on us": the last part of the address that's a word
