@@ -317,7 +317,8 @@ export async function serveMcp(repo: string): Promise<void> {
         const flow = e ? await e2eFlow(repo, d, e as FlowStart, 3, 120) : null;
         if (flow) flows.push({ name: f.name, flow: renderE2E(flow) });
       }
-      return json({ ...r, flowDetail: flows, file: r.path });
+      const { BRIEF_FILE, loadBrief } = await import("./newproject.ts");
+      return json({ ...r, flowDetail: flows, file: r.path, ...(loadBrief(repo) ? { brief: `${BRIEF_FILE}: what the product rules out, what it's built with, and what was decided` } : {}) });
     }),
   );
   server.registerTool(
@@ -386,21 +387,22 @@ export async function serveMcp(repo: string): Promise<void> {
   );
   server.registerTool(
     "new_project_answer",
-    { title: "Record the person's answer to a new project's question", description: "The choice (0-based) the person made for a draft question, with their words as a note if any. Only what they chose.", inputSchema: { id: z.string(), choice: z.number(), note: z.string().optional() } },
-    guard(async (a: { id: string; choice: number; note?: string }) => {
-      (await import("./newproject.ts")).answerNew(repo, a.id, a.choice, a.note);
+    { title: "Record the person's answer to a new project's question", description: "The choice (0-based) the person made for a draft question, with their words as a note if any; or `own`, when they gave an answer of their own (it becomes the criterion). Only what they chose.", inputSchema: { id: z.string(), choice: z.number().optional(), note: z.string().optional(), own: z.string().optional() } },
+    guard(async (a: { id: string; choice?: number; note?: string; own?: string }) => {
+      (await import("./newproject.ts")).answerNew(repo, a.id, a.choice ?? -1, a.note, a.own);
       return text("recorded");
     }),
   );
   server.registerTool(
     "next_to_build",
-    { title: "What to build next", description: "For a project with a build track (reqs/journeys.json): the first requirement, in journey order, that isn't proved, with its state and criteria.", inputSchema: {} },
+    { title: "What to build next", description: "For a project with a build track (reqs/journeys.json): the first requirement, in journey order, that isn't proved, with its state and criteria, and the brief the project started from: what it rules out, what to build it with, and what was decided and turned down.", inputSchema: {} },
     guard(async () => {
       await initParsers();
       const { appData } = await import("./app.ts");
       const d = await appData(repo, db());
       const n = d.track?.next ?? null;
-      return json({ next: n, req: n ? d.reqs.find((r) => r.id === n.id) : null, track: d.track });
+      const { loadBrief } = await import("./newproject.ts");
+      return json({ next: n, req: n ? d.reqs.find((r) => r.id === n.id) : null, brief: loadBrief(repo), track: d.track });
     }),
   );
   server.registerTool(

@@ -10,7 +10,8 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
 ## 1. Understand the outcome
 
 1. Call `index` (fast). With no id given, call `next_to_build`: in a project started with `cis new`, build the
-   requirement it names (the next in journey order), and say so. Then `req` with the id. Read the outcome, every criterion and its state, and the
+   requirement it names (the next in journey order), and say so; its `brief` says what's ruled out and what to build
+   with. Keep to it. Then `req` with the id. Read the outcome, every criterion and its state, and the
    `flowDetail` of each flow it governs: that's the code you'll change and what else runs through it.
 2. If its notes end with "Sent back on <date>: …", that sentence is the person's verdict on your last build and
    your next instruction: do that first.
