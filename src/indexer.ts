@@ -10,7 +10,7 @@ import { entryUrls } from "./mounts.ts";
 import { buildSearch } from "./search.ts";
 import { httpTestsByFn, linkHttpTests } from "./httptests.ts";
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import * as coverage from "./coverage.ts";
 import * as gitlog from "./gitlog.ts";
@@ -23,7 +23,7 @@ import { linkUiTests } from "./uitests.ts";
 import { loadShots } from "./shots.ts";
 import { FACTS_VERSION, initParsers, isSourcePath, parseFile, skippedCode, type FileFacts } from "./parse.ts";
 import { replay, type ReplayStats } from "./replay.ts";
-import { UserError, connect, setMeta } from "./store.ts";
+import { UserError, connect, getMeta, setMeta, type DB } from "./store.ts";
 
 const MAX_FILE_BYTES = 1_000_000;
 const BLAME_CONCURRENCY = 8;
@@ -70,6 +70,27 @@ interface CacheRow {
   facts: string;
   blame_key: string | null;
   blame: string | null;
+}
+
+/** Index again when code was added, changed or removed since the last time: an answer from an old index is a wrong one. */
+export async function refresh(repo: string, db: DB, say: (m: string) => void = () => {}): Promise<boolean> {
+  const meta = getMeta(db);
+  const at = Number(meta.indexed_at ?? 0);
+  const time = (p: string) => {
+    try {
+      return statSync(join(repo, p)).mtimeMs / 1000;
+    } catch {
+      return null;
+    }
+  };
+  const old =
+    gitlog.listFiles(repo).some((p) => isSourcePath(p) && (time(p) ?? 0) > at + 1) ||
+    (db.prepare("SELECT path FROM files").all() as { path: string }[]).some((r) => time(r.path) === null);
+  if (!old) return false;
+  say("The code changed since it was indexed: reading what changed…");
+  const reports = (JSON.parse(meta.coverage_reports ?? "[]") as string[]).map((p) => join(repo, p)).filter((p) => existsSync(p));
+  await build(repo, { ...(reports.length ? { reports } : {}), ...(meta.scope ? { app: meta.scope } : {}) });
+  return true;
 }
 
 export async function build(

@@ -53,6 +53,7 @@ export interface AppReq {
   state: State;
   why: string;
   proved: number;
+  checked: boolean; // whether any result for its criteria has been read: with none, 0 proved says nothing
   of: number;
   rechecking: boolean; // its code changed since it was agreed, and the evidence is being redone
   ticket: { source: string; url: string | null; status: string | null; epic: string | null } | null;
@@ -209,6 +210,7 @@ function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; h
     why,
     proved,
     of: criteria.length,
+    checked: r.criteria.some((c) => c.evidence.some((e) => e.ok !== null || (e.kind === "test" && / (passed|failed|skipped)\b/.test(e.text)))),
     rechecking: r.drift && !failing.length,
     ticket: r.source ? { source: r.source, url: r.url ?? null, status: r.trackerStatus ?? null, epic: r.epic ?? null } : null,
     flows: r.flowsFound

@@ -7,7 +7,7 @@ import { backtest, renderBacktest, saveReport } from "./backtest.ts";
 import { buildCard, changeRange, renderCard, resolveRange } from "./card.ts";
 import { e2eFlow, renderE2E, type FlowStart } from "./e2e.ts";
 import { flowOf, renderFlow } from "./flow.ts";
-import { build } from "./indexer.ts";
+import { build, refresh } from "./indexer.ts";
 import { initParsers, SUPPORTED_LANGUAGES } from "./parse.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -491,6 +491,7 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       }
       if (sub === "verify") {
+        await refresh(repo, db, (m) => process.stderr.write(`${m}\n`));
         if (values.junit?.length) {
           const res = R.readJunit(repo, values.junit.map((p) => resolve(p)), db);
           if (!values.json) print(`Read ${res.length} test results (${res.filter((x) => x.status === "fail").length} failed).`);
@@ -500,7 +501,7 @@ export async function main(argv: string[]): Promise<number> {
           const B = await import("./basetests.ts");
           const base = B.baseOf(repo);
           const b = await B.runBaseTests(repo, db, base, R.loadReqs(repo), (await import("./agreed.ts")).loadAgreed(repo));
-          if (!values.json) print(b.ran || b.note ? `Ran ${base.ref}'s version of ${b.ran} test${b.ran === 1 ? "" : "s"} this branch changes${b.failed.length ? `; failed: ${b.failed.join(", ")}` : ""}${b.note ? ` (${b.note})` : ""}.` : `This branch changes no test behind a criterion it leaves as it was.`);
+          if (!values.json) print(b.ran || b.note ? `Ran ${base.ref}'s version of ${b.ran} test${b.ran === 1 ? "" : "s"} this branch changes: ${[`${b.passed} passed`, ...(b.failed.length ? [`failed for ${b.failed.join(", ")}`] : []), ...(b.unstarted.length ? [`couldn't start for ${b.unstarted.join(", ")}`] : [])].join("; ")}${b.note ? ` (${b.note})` : ""}.` : `This branch changes no test behind a criterion it leaves as it was.`);
         }
         const work = R.verdictWork(repo, db, { app: values.app, limit: limit ?? 20 });
         if (values.json) printJson(work);
@@ -791,6 +792,7 @@ export async function main(argv: string[]): Promise<number> {
     case "change": {
       const { changeView, renderChange } = await import("./change.ts");
       await initParsers();
+      if (!values.read) await refresh(repo, connect(repo), (m) => process.stderr.write(`${m}\n`));
       await (await import("./api.ts")).refreshApi(repo, connect(repo));
       if (values.read) return 0; // for the page, which reads the API in a process of its own
       const v = await changeView(repo, connect(repo));
