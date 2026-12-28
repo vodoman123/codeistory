@@ -126,7 +126,8 @@ on the pull request is what says who agreed.
 In a repo that uses tickets, the page also says which one asked: a ticket named in the branch or its commits (`PAY-12`,
 `fixes #7`), or the one a changed requirement came from. When none is named it says that, rather than guessing.
 
-- **Agreed, and doesn't hold now.** Criteria that fail, and flows that are gone.
+- **Agreed, and doesn't hold now.** Criteria that fail, and flows that are gone. Each says which test shows it, what that test
+  stopped at, and whether the test was changed so that it passes.
 - **Nobody asked for this.** Screens that look different and endpoints that answer differently, with no requirement
   behind them whose words changed: either none covers it, or the one that does reads as it did.
 - **Values that changed in the code.** A limit, a price, how long something lasts, a switch: `DAYS is 365, was 14`, and
@@ -142,6 +143,9 @@ from the code. [What's read of the API](api.md) is on its own page.
 
 Each item takes an answer. **Agree** is to those words, that picture, or those differences in an endpoint. **Not this** takes a sentence, which the
 agent gets as its next instruction (`cis todo`). Agreeing to something nobody asked for is how it becomes agreed.
+What you asked for stands until you say it's done. When the screen or endpoint comes back different, the page shows what
+you asked and offers **Agree, and that's done** or **Agree, that's still to do**. A second request doesn't replace the first.
+
 Answers are files in `reqs/agreed/`: commit them with the change.
 
 A branch is compared with where it left the main branch. Work done straight on the main branch is compared with the

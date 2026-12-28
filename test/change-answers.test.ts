@@ -6,6 +6,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderChange } from "../src/change.ts";
 import { todos } from "../src/questions.ts";
+import { linesOnly } from "../src/beforeafter.ts";
 import { decideScreen } from "../src/screens.ts";
 import { change } from "./helpers/screens.ts";
 
@@ -76,7 +77,20 @@ test("change: 'not this' needs a reason, reaches the agent, and is settled when 
   // something else came out: a person looks again, and sees what they said
   s.shoot({ "/items": [10, 120] });
   v = await s.view();
-  assert.deepEqual([v.screens.items[0].state, v.screens.items[0].note], ["open", "Keep the old heading"]);
+  assert.deepEqual([v.screens.items[0].state, v.screens.items[0].asks], ["open", ["Keep the old heading"]]);
+  // agreeing to that doesn't settle what was asked, unless the person says so
+  await s.decide("/items", "agreed");
+  v = await s.view();
+  assert.deepEqual([v.screens.items[0].state, v.screens.items[0].asks, v.open], ["agreed", ["Keep the old heading"], 0]);
+  assert.match(renderChange(v), /still to do: Keep the old heading/);
+  assert.deepEqual(work(), [["fix", "/items: Keep the old heading", false]]);
+  // a second thing asked doesn't replace the first
+  s.shoot({ "/items": [10, 150] });
+  await s.decide("/items", "sent back", "And make it bigger");
+  assert.deepEqual(work().map((t) => t[1]), ["/items: Keep the old heading", "/items: And make it bigger"]);
+  s.shoot({ "/items": [10, 180] });
+  await s.decide("/items", "agreed", undefined, ["And make it bigger"]);
+  assert.deepEqual(work(), [["fix", "/items: Keep the old heading", false]]);
   s.git("checkout", "-q", "main", "--", "pages/items.tsx");
   s.edit("pages/index.tsx", "<p>", "<p>New. ");
   s.shoot({ "/items": [10, 10] });
@@ -96,4 +110,16 @@ test("change: a screen is called what people call it, with its address beside it
   assert.match(renderChange(v), /Your items \(\/items\)/);
   await s.decide("/items", "sent back", "Too long");
   assert.deepEqual((await s.view()).todos.map((t) => t.text), ["Your items: Too long"]);
+});
+
+test("change: what a screen no longer says is listed, even when its picture is about something else", async () => {
+  const s = await change();
+  s.edit("pages/items.tsx", "<p>", "<p>New. ");
+  s.shoot({ "/items": [10, 90] }, undefined, { "/items": [["Your plan", "10 h", "Online ordering", "Online ordering"], ["Your plan", "14 h", "Online ordering"]] });
+  const v = await s.view();
+  assert.deepEqual([v.screens.items[0].gone, v.screens.items[0].came], [["10 h", "Online ordering"], ["14 h"]]);
+  assert.match(renderChange(v), /No longer says “10 h”, “Online ordering”\n {6}Now says “14 h”/);
+  // a clock or a random quote, different each time the screen is opened, isn't what the change did
+  const t = (words: string[], wordsAgain: string[]) => ({ screen: "/", file: null, words, wordsAgain });
+  assert.deepEqual(linesOnly(t(["Hi", "Tip: rest"], ["Hi", "Tip: walk"]), t(["Hi", "Tip: eat"], ["Hi", "Tip: rest"])), []);
 });

@@ -179,6 +179,7 @@ main{flex:1;min-height:0;display:flex}
 @keyframes pulse{50%{opacity:.3}}
 @media (prefers-reduced-motion: reduce){.live:before{animation:none}}
 /* accept a build */
+.says{font-size:14px;line-height:2;margin:4px 0}.says del,.says ins{text-decoration:none;padding:2px 7px;border-radius:5px;margin-right:2px;box-decoration-break:clone;-webkit-box-decoration-break:clone}.says del{color:var(--red);background:var(--red-soft)}.says ins{color:var(--green);background:var(--green-soft)}
 .wdiff{font-size:15.5px;line-height:1.6;margin:4px 0 12px}
 .wdiff del{color:var(--red);background:var(--red-soft);padding:0 2px;border-radius:3px}
 .wdiff .whole{background:none;color:inherit;padding:0;text-decoration:none}.wdiff del.whole{color:var(--text-2)}
@@ -205,6 +206,7 @@ main{flex:1;min-height:0;display:flex}
 .around{position:absolute;border:2px solid var(--red);border-radius:3px;pointer-events:none}
 .change .ba-l{margin:10px 0 4px}
 .answer{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.answer.more .note{flex-basis:100%}
 .answer .note{flex:1;min-width:220px;margin:0;width:auto}
 .said{font-weight:600;font-size:13.5px}.said.ok{color:var(--green)}.said.no{color:var(--red)}
 .saidwas{margin-top:10px;font-size:13.5px;color:var(--text-2)}
@@ -891,7 +893,7 @@ main{flex:1;min-height:0;display:flex}
       add(sm, document.createTextNode(" · "), a);
     }
     add(right, tag);
-    if (x.about && !x.done) {
+    if (x.about) {
       var ok = el("button", "btn ghost sm", "It's put right"); ok.title = "For when it was dealt with somewhere else";
       ok.onclick = function () { ok.disabled = true; api("/api/todo/put-right", { id: x.id }).then(function () { toast("Taken off the list"); load(route); }, function (e) { ok.disabled = false; toast("Not saved: " + e.message); }); };
       right.insertBefore(ok, tag);
@@ -901,22 +903,24 @@ main{flex:1;min-height:0;display:flex}
       mk.onclick = function () { mk.disabled = true; api("/api/todo/ticket", { id: x.id }).then(function (w) { toast("Created " + w.source + " " + w.key); load(route); }, function (e) { mk.disabled = false; toast("No ticket: " + e.message); }); };
       right.insertBefore(mk, tag);
     }
-    add(row, el("span", x.done ? "muted" : "", x.done ? "✓" : "○"), add(el("div"), el("div", null, x.text), sm), right);
-    if (x.done) row.style.opacity = ".55";
+    add(row, el("span", x.done ? "muted" : "", x.done && !x.about ? "✓" : "○"), add(el("div"), el("div", null, x.text), sm), right);
+    if (x.done && x.about) sm.appendChild(document.createTextNode(" · it's different since: is this done?"));
+    if (x.done && !x.about) row.style.opacity = ".55";
     return row;
   }
-  function answerRow(key, st, by, agree, back) {
+  function answerRow(key, st, by, agree, back, asks) {
     var box = el("div", "answer");
     function ask() {
       box.innerHTML = "";
-      var yes = el("button", "btn primary", "Agree"), no = el("button", "btn", "Not this"), note = el("input", "note");
+      var some = asks && asks.length, yes = el("button", "btn primary", some ? "Agree, and that's done" : "Agree"), later = some ? el("button", "btn", "Agree, that's still to do") : null, no = el("button", "btn", "Not this"), note = el("input", "note");
       note.placeholder = "What's wrong? The agent gets it as its next instruction"; note.setAttribute("aria-label", "What's wrong"); note.value = drafts[key] || "";
       note.oninput = function () { drafts[key] = note.value; };
       function send(p) { box.innerHTML = ""; var s = el("span", "said", "Saving…"); s.setAttribute("role", "status"); box.appendChild(s); return p.then(function (r) { s.textContent = "Saved"; return r; }, function () { ask(); }); }
-      yes.onclick = function () { send(agree()); };
+      yes.onclick = function () { send(agree(null, asks || [])); };
+      if (later) later.onclick = function () { send(agree(null, [])); };
       no.onclick = function () { if (!note.value.trim()) { note.focus(); toast("Say what's wrong first"); return; } send(back(note.value).then(function () { delete drafts[key]; })); };
       note.onkeydown = function (e) { if (e.key === "Enter") no.click(); };
-      add(box, yes, no, note);
+      add(box, yes, later, no, note); if (some) box.classList.add("more");
     }
     if (st === "open") { ask(); return box; }
     var ch = el("button", "btn ghost sm", "Change"); ch.onclick = ask;
@@ -932,6 +936,11 @@ main{flex:1;min-height:0;display:flex}
     c.style.aspectRatio = w + " / " + h;
     g.style.cssText = "position:absolute;max-width:none;width:" + (W / w * 100) + "%;left:" + (-x / w * 100) + "%;top:" + (-y / h * 100) + "%";
     var o = el("span", "around"); o.style.cssText = "left:" + ((box.x - x) / w * 100) + "%;top:" + ((box.y - y) / h * 100) + "%;width:" + (box.width / w * 100) + "%;height:" + (box.height / h * 100) + "%"; c.appendChild(o);
+  }
+  /** What was asked of it: just now, or before and not done yet. */
+  function saidBefore(b, x) {
+    if (x.note) b.appendChild(el("div", "saidwas", "“" + x.note + "”"));
+    x.asks.forEach(function (n) { b.appendChild(el("div", "saidwas", (x.state === "agreed" ? "Still to do: " : "You asked before for: ") + "“" + n + "”")); });
   }
   function screenCard(s, stale) {
     var b = el("div", "chg"), h = el("div", "chg-h");
@@ -950,11 +959,19 @@ main{flex:1;min-height:0;display:flex}
       g.onload = function () { if (s.box) closeUp(c, g, s.box); };
       g.src = src; c.onclick = function () { zoom(s.verdict === "new" ? src : whole || src); }; col.appendChild(add(c, g));
     });
+    [["No longer says", s.gone, "del"], ["Now says", s.came, "ins"]].forEach(function (x) {
+      if (!x[1].length) return;
+      var p = el("div", "says"); p.appendChild(el("span", "muted", x[0] + " "));
+      var put = function (l) { p.appendChild(el(x[2], null, l)); p.appendChild(document.createTextNode(" ")); };
+      x[1].slice(0, 12).forEach(put);
+      if (x[1].length > 12) { var more = el("button", "btn ghost sm", "and " + (x[1].length - 12) + " more"); more.onclick = function () { more.remove(); x[1].slice(12).forEach(put); }; p.appendChild(more); }
+      b.appendChild(p);
+    });
     b.appendChild(ba);
-    if (s.note) b.appendChild(el("div", "saidwas", (s.state === "sent back" ? "" : "You asked before for: ") + "“" + s.note + "”"));
+    saidBefore(b, s);
     if (stale) return b;
-    function say(decision, done) { return function (note) { return answered(api("/api/change/screen", { subject: s.subject, print: s.print, decision: decision, note: note }), done); }; }
-    b.appendChild(answerRow("s " + s.subject + s.print, s.state, s.by, say("agreed", "Agreed to " + (s.called || s.screen)), say("sent back", "Sent back to the agent")));
+    function say(decision, done) { return function (note, met) { return answered(api("/api/change/screen", { subject: s.subject, print: s.print, decision: decision, note: note || undefined, met: met }), done); }; }
+    b.appendChild(answerRow("s " + s.subject + s.print, s.state, s.by, say("agreed", "Agreed to " + (s.called || s.screen)), say("sent back", "Sent back to the agent"), s.asks));
     return b;
   }
   function usesOf(us, most) {
@@ -984,9 +1001,9 @@ main{flex:1;min-height:0;display:flex}
     }
     if (a.callers.length) b.appendChild(add(el("div", "cwhy", a.verdict === "removed" ? "Still called from " : "Called from "), usesOf(a.callers, 4)));
     else b.appendChild(el("div", "cwhy", "No call to it was found here. One that puts its address together from parts, or is in another repo, can't be seen."));
-    if (a.note) b.appendChild(el("div", "saidwas", (a.state === "sent back" ? "" : "You asked before for: ") + "“" + a.note + "”"));
-    function say(decision, done) { return function (note) { return answered(api("/api/change/api", { subject: a.subject, print: a.print, decision: decision, note: note }), done); }; }
-    b.appendChild(answerRow("a " + a.subject + a.print, a.state, a.by, say("agreed", "Agreed to " + a.endpoint), say("sent back", "Sent back to the agent")));
+    saidBefore(b, a);
+    function say(decision, done) { return function (note, met) { return answered(api("/api/change/api", { subject: a.subject, print: a.print, decision: decision, note: note || undefined, met: met }), done); }; }
+    b.appendChild(answerRow("a " + a.subject + a.print, a.state, a.by, say("agreed", "Agreed to " + a.endpoint), say("sent back", "Sent back to the agent"), a.asks));
     return b;
   }
   function diffLine(id, tag, words, why) {
@@ -1058,7 +1075,12 @@ main{flex:1;min-height:0;display:flex}
       function section(title, sub, cls) { var h = el("h2", "grp" + (cls ? " " + cls : ""), title); w.appendChild(h); if (sub) w.appendChild(el("p", "muted", sub)); }
       if (v.broken.length) {
         section("Agreed, and doesn't hold now", null, "bad");
-        v.broken.forEach(function (b) { var a = el("a", null, b.req + " " + b.title); a.href = "#r/" + b.req; w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why))); });
+        v.broken.forEach(function (b) { var a = el("a", null, b.req + " " + b.title); a.href = "#r/" + b.req; 
+          var c = add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why)); b.because.forEach(function (t) { c.appendChild(el("div", "cwhy", t)); });
+          var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Not this"), lk = el("a", "btn ghost", "It's meant to change"); lk.href = "#r/" + b.req; lk.title = "See the requirement: change its words, or agree to the new test";
+          what.placeholder = "What's wrong? The agent gets it as its next instruction"; what.value = "Agreed before and broken here: " + b.why; what.setAttribute("aria-label", "What's wrong");
+          no.onclick = function () { if (!what.value.trim()) { what.focus(); return; } no.disabled = true; answered(api("/api/reqs/" + b.req + "/sendback", { note: what.value.trim() }), "Sent back to the agent"); };
+          w.appendChild(add(c, add(row, no, lk, what))); });
       }
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
       if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }

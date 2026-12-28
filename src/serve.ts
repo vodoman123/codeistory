@@ -224,13 +224,13 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           }
           if (url.pathname === "/api/change/screen") {
             const S = await import("./screens.ts");
-            const said = S.decideScreen(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined });
+            const said = S.decideScreen(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined, met: Array.isArray(b.met) ? b.met.map(String) : undefined });
             noteSoon();
             return send(res, 200, "application/json", JSON.stringify(said));
           }
           if (url.pathname === "/api/change/api") {
             const A = await import("./api.ts");
-            const said = A.decideApi(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined });
+            const said = A.decideApi(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined, met: Array.isArray(b.met) ? b.met.map(String) : undefined });
             noteSoon();
             return send(res, 200, "application/json", JSON.stringify(said));
           }

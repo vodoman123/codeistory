@@ -6,7 +6,7 @@
 import { acceptView, baseOf, type AcceptView } from "./accept.ts";
 import { agreedNow, appData, inChange, type AppData } from "./app.ts";
 import { apisOf, type ApiItem, type Apis } from "./api.ts";
-import { beforeAfter } from "./beforeafter.ts";
+import { beforeAfter, saysNow } from "./beforeafter.ts";
 import { changeRange } from "./card.ts";
 import { todos, type Todo } from "./questions.ts";
 import { settle } from "./reviewed.ts";
@@ -24,7 +24,7 @@ export interface ChangeView {
   tickets: { key: string; title: string | null; url: string | null; reqs: string[] }[] | null;
   words: (AcceptView & { agreed: boolean })[];
   built: { id: string; title: string; proved: number; of: number }[]; // agreed before, and built here: something below is theirs
-  broken: { req: string; title: string; why: string }[]; // what was agreed and doesn't hold now
+  broken: { req: string; title: string; why: string; because: string[] }[]; // what was agreed and doesn't hold now
   screens: Screens;
   api: Apis;
   values: (ChangedValue & { used: string })[]; // numbers and switches that changed in the code: whose words didn't change first
@@ -66,13 +66,13 @@ export async function changeView(repo: string, db: DB, data?: AppData): Promise<
     sentBack: d.change?.sentBack ?? 0,
     tickets: await askedIn(repo, db, d),
     words,
-    broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].join(" ") || r.why })),
+    broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].join(" ") || r.why, because: r.criteria.filter((c) => c.state === "broken").flatMap((c) => c.because ?? []) })),
     built: d.reqs.filter((r) => theirs.has(r.id)).map((r) => ({ id: r.id, title: r.title, proved: r.proved, of: r.of })),
     screens,
     api,
     values: changedValues(repo, db, sha, loadReqs(repo).filter((r) => r.status !== "rejected").map((r) => ({ ...r, changed: covers.some((c) => c.id === r.id && c.changed) }))).sort((a, b) => Number(a.reqs.some((r) => r.changed)) - Number(b.reqs.some((r) => r.changed))).map((x) => ({ ...x, used: x.reqs.length ? usedBy(x) : "" })),
     apiLine: apiLine(api),
-    todos: todos(repo, db).filter((t) => !t.done),
+    todos: todos(repo, db).filter((t) => !t.done || (t.about && ![...screens.items, ...api.items].some((i) => i.subject === t.about!.subject))),
   };
 }
 
@@ -156,9 +156,10 @@ export const usedBy = (x: ChangedValue) => (x.reqs.length > 4 ? `${x.reqs.length
 export function renderChange(v: ChangeView): string {
   const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   const screen = (i: ScreenItem) => {
-    return `  ${mark(i.state)} ${named(i)}  ${i.what}; ${said(i)}`;
+    return [`  ${mark(i.state)} ${named(i)}  ${i.what}; ${said(i)}`, ...saysNow(i).map((l) => `      ${l}`)].join("\n");
   };
-  const said = (i: { state: string; by: string | null; note: string | null }) => (i.state === "agreed" ? `agreed by ${i.by}` : i.state === "sent back" ? `sent back by ${i.by}: ${i.note}` : `waiting for an answer${i.note ? ` (sent back before: ${i.note})` : ""}`);
+  const said = (i: { state: string; by: string | null; note: string | null; asks: string[] }) =>
+    (i.state === "agreed" ? `agreed by ${i.by}` : i.state === "sent back" ? `sent back by ${i.by}: ${i.note}` : "waiting for an answer") + (i.asks.length ? ` (${i.state === "agreed" ? "still to do" : "asked before"}: ${i.asks.join(" / ")})` : "");
   const mark = (s: string) => (s === "agreed" ? "✓" : s === "sent back" ? "✗" : "·");
   const api = (i: ApiItem) => [
     `  ${mark(i.state)} ${i.endpoint}  ${i.verdict === "changed" ? "answers or takes something else" : i.verdict === "new" ? "new endpoint" : "the endpoint is gone"}; ${said(i)}`,
@@ -166,7 +167,7 @@ export function renderChange(v: ChangeView): string {
     ...(i.shape ?? []).map((t) => `      ${t}`),
     ...(i.callers.length ? [`      called from ${i.callers.map(where).join(", ")}`] : i.verdict === "new" ? [] : ["      no call to it was found here (one that puts its address together from parts can't be seen)"]),
   ];
-  if (v.broken.length) out.push("", "Agreed, and doesn't hold now", ...v.broken.map((b) => `  ✗ ${b.req} ${b.why}`));
+  if (v.broken.length) out.push("", "Agreed, and doesn't hold now", ...v.broken.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`)]));
   const loose = v.screens.items.filter((i) => !i.asked.length);
   const looseApi = v.api.items.filter((i) => !i.asked.length);
   if (loose.length || looseApi.length) out.push("", "Nobody asked for this", ...loose.flatMap((i) => [screen(i), `      ${i.why}`]), ...looseApi.flatMap((i) => [...api(i), `      ${i.why}`]));

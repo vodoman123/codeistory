@@ -502,8 +502,8 @@ function basisOf(r: Req, c: Criterion, infos: FlowInfo[], shots: Shot[], repo: s
 export type CriterionState = "verified" | "failing" | "unverified";
 export interface CriterionView extends Criterion {
   state: CriterionState;
-  /** blocks: until this is settled the criterion isn't verified, whatever else passed. old: about the base branch's version of a test. */
-  evidence: { kind: "test" | "model" | "metric" | "alert" | "capture"; text: string; at?: string; ok: boolean | null; blocks?: boolean; old?: boolean }[];
+  /** blocks: until this is settled the criterion isn't verified, whatever else passed. old: about the base branch's version of a test. said: what a failed test said. */
+  evidence: { kind: "test" | "model" | "metric" | "alert" | "capture"; text: string; at?: string; ok: boolean | null; blocks?: boolean; old?: boolean; said?: string }[];
   modelOnly: boolean; // a model's reading says it holds, and nothing codeistory ran does
 }
 export interface ReqView extends Omit<Req, "criteria"> {
@@ -650,7 +650,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
         const old = ran ? changedSince(baseRun!, now, uses) : null;
         const its = `${base.ref}'s version of ${t.name}`;
         if (ran && !old && ran.outcome === "pass") ev.push({ kind: "test", text: `${its} passed too`, at, ok: true });
-        else if (ran && !old && ran.outcome === "fail") ev.push({ kind: "test", text: `${its} failed, and the criterion's words haven't changed. If they should, change them; if the new test is right, agree to ${r.id} again`, at, ok: false, old: true });
+        else if (ran && !old && ran.outcome === "fail") ev.push({ kind: "test", text: `${its} failed, and the criterion's words haven't changed. If they should, change them; if the new test is right, agree to ${r.id} again`, at, ok: false, old: true, ...(ran.said ? { said: ran.said } : {}) });
         else if (t.how !== "same") ev.push({ kind: "test", text: `${its} ${ran && !old ? "failed to start here: check the new test still checks the same thing, then agree to " + r.id + " again" : `hasn't run: the test was ${t.how === "gone" ? "removed" : "changed"} here (cis reqs verify --base)`}`, at, ok: null, blocks: true, old: true });
       }
       const v = verdicts.get(r.id, c.id, basisOf(r, c, infos, reqShots, repo)) as { verdict: string; reason: string; citations: string; model: string } | undefined;

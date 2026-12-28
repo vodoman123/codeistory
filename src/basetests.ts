@@ -198,7 +198,7 @@ export function testsOfOldWords(repo: string, db: DB, base: BaseRef, reqs: Req[]
 
 interface BaseResults extends Inputs {
   base: string;
-  results: { key: string; file: string; name: string; body: string; outcome: "pass" | "fail" | "couldn't run" }[];
+  results: { key: string; file: string; name: string; body: string; outcome: "pass" | "fail" | "couldn't run"; said?: string }[];
 }
 const FILE = join(".codeistory", "base-results.json");
 export function loadBaseResults(repo: string, base: BaseRef): BaseResults | null {
@@ -212,6 +212,10 @@ export function loadBaseResults(repo: string, base: BaseRef): BaseResults | null
 
 // the old test can't start on the new code: something it imports or calls was renamed. That isn't the app breaking.
 const NOT_STARTED = /Cannot find (module|package|name)|ERR_MODULE_NOT_FOUND|SyntaxError|ImportError|ModuleNotFoundError|NameError|ReferenceError|has no exported member|does not provide an export|is not a function|is not a constructor|has no attribute|fixture '\w+' not found|unexpected keyword argument|positional argument/;
+
+/** What a failed test said, in a line. */
+const plain = (s: string) => s.replace(/&#10;|&#xa;/gi, "\n").replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const firstLine = (m?: string) => plain(/<failure\b[^>]*?\smessage="([^"]+)"/.exec(m ?? "")?.[1] ?? m ?? "").split("\n").map((l) => l.trim()).find((l) => l && !/^at /.test(l))?.replace(/^\[?\w*Error[^:]*:\s*/, "").slice(0, 160) || undefined;
 
 /** Run the base branch's version of the tests this branch changed, on the code as it is here, in a copy. */
 export async function runBaseTests(repo: string, db: DB, base: BaseRef, reqs: Req[], agreed: Map<string, Agreed>): Promise<{ ran: number; failed: string[]; note: string | null }> {
@@ -237,7 +241,7 @@ export async function runBaseTests(repo: string, db: DB, base: BaseRef, reqs: Re
       const got = resultsOf(results, t).filter((r) => r.status !== "skip");
       if (!got.length) continue;
       const bad = got.filter((r) => r.status === "fail");
-      out.results.push({ key: t.key, file: t.file, name: t.name, body: t.body, outcome: !bad.length ? "pass" : bad.every((r) => NOT_STARTED.test(r.message ?? "")) ? "couldn't run" : "fail" });
+      out.results.push({ key: t.key, file: t.file, name: t.name, body: t.body, outcome: !bad.length ? "pass" : bad.every((r) => NOT_STARTED.test(r.message ?? "")) ? "couldn't run" : "fail", ...(bad.length ? { said: firstLine(bad[0].message) } : {}) });
     }
     mkdirSync(join(repo, ".codeistory"), { recursive: true });
     if (out.results.length || existsSync(join(repo, FILE))) writeFileSync(join(repo, FILE), JSON.stringify(out));

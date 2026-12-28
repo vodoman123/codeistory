@@ -63,6 +63,7 @@ export interface Shot {
   ms: number | null;
   image?: string; // file name in .codeistory/shots
   title?: string;
+  words?: string[]; // what the screen says, line by line (before and after only)
   finalUrl?: string; // where the browser ended up
   console?: string[]; // console errors on the screen
   contentType?: string;
@@ -351,9 +352,10 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
           await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
           if (opts.still) await page.evaluate("document.fonts?.ready").catch(() => {});
           await page.screenshot({ path: join(out, p.image), ...(opts.still ? { fullPage: true, animations: "disabled", caret: "hide" } : {}) });
+          const words = opts.still ? String((await page.evaluate("document.body.innerText").catch(() => "")) ?? "").split(/[\n\t]+/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean) : null;
           const finalUrl = page.url();
           const moved = new URL(finalUrl).pathname !== new URL(url).pathname;
-          Object.assign(shot, { ok: !!res && res.status() < 400 && !(moved && toLogin(finalUrl)), status: res?.status() ?? null, ms: Date.now() - t0, image: p.image, title: await page.title(), finalUrl, console: [...errors] });
+          Object.assign(shot, { ok: !!res && res.status() < 400 && !(moved && toLogin(finalUrl)), status: res?.status() ?? null, ms: Date.now() - t0, image: p.image, title: await page.title(), finalUrl, console: [...errors], ...(words ? { words } : {}) });
           if (moved) shot.note = `ended up at ${new URL(finalUrl).pathname}${toLogin(finalUrl) ? ": needs a session" + (login ? " (logging in didn't give one)" : ' (set "login" in the config)') : ""}`;
           say(`  ${shot.status ?? "—"} ${p.t.label}${p.t.state ? STATE + p.t.state : ""}${moved ? ` → ${new URL(finalUrl).pathname}` : ""}${logIn ? " (signed in)" : ""}`);
         } catch (err) {

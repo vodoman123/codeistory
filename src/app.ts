@@ -40,6 +40,7 @@ export interface AppCriterion {
   verify: string;
   state: State;
   why: string; // the reason behind the state, in words
+  because?: string; // when it's broken: which test says so, and whether that test was changed to pass
   proof: Proof[];
 }
 export interface AppReq {
@@ -98,6 +99,17 @@ export interface AppData {
 /** Entry kinds a person looks at; the rest (routes, procedures, handlers) are what they call. */
 export const PAGE_KINDS = new Set(["page", "screen", "component", "layout"]);
 
+/** Why an agreed criterion doesn't hold, for someone who doesn't read code. */
+function becauseOf(c: CriterionView): string | undefined {
+  const bad = c.evidence.find((e) => e.ok === false);
+  if (!bad) return undefined;
+  const said = bad.said ? ` It stopped at: ${bad.said}` : "";
+  const ref = bad.old ? /^(.+?)'s version of /.exec(bad.text)?.[1] : null;
+  if (!ref) return `${bad.text.replace(/\.$/, "")}.${said}`;
+  const now = c.evidence.some((e) => e.kind === "test" && !e.old && e.ok);
+  return `The test that proved this on ${ref} fails with this change${now ? ", and the test was changed so that it passes" : ""}.${said}`;
+}
+
 const lower = (s: string) => s.replace(/\.$/, "").replace(/^./, (x) => x.toLowerCase());
 
 function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion {
@@ -141,7 +153,8 @@ function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion 
     state = "progress";
     why = r.gone.length ? `${r.gone.join(", ")} is gone` : blocked ? blocked.text : modelOnly ? "a model's reading says it holds; nothing codeistory ran proves it yet" : stale ? "re-checking: the code changed since the test last ran" : reworded ? "reworded: its test hasn't run since" : c.verify === "test" ? "no test proves it yet" : c.verify === "screen" && shots.some((x) => x.source === "tests") ? "UI-test screenshots to judge: a model's reading (/codeistory:reqs) or yours" : c.verify === "screen" || c.verify === "api" ? "nothing captured from the running app yet" : "not checked yet";
   }
-  return { id: c.id, text: c.text, verify: c.verify, state, why, proof };
+  const because = state === "broken" ? becauseOf(c) : undefined;
+  return { id: c.id, text: c.text, verify: c.verify, state, why, ...(because ? { because } : {}), proof };
 }
 
 function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; hash: string }> = {}): AppReq {

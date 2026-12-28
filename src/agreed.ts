@@ -18,6 +18,9 @@
  *   { "kind": "api", "subject": "web GET /api/rooms", "decision": "agreed", "for": [], "changes": ["capacity is gone (number)"],
  *     "after": "a7c0…" }
  *
+ * What a person asked for by sending something back stands until one says it's done: with "It's put right", or by agreeing
+ * with it named in "met". Agreeing to a screen as it is now doesn't settle what's still missing from it.
+ *
  * No commit is named, so a rebase or a squash merge changes nothing; one file per decision, so two people deciding at
  * once don't conflict. "by" is the name git has, which is a claim: anything running as you can write it. On a team, an
  * approval on the pull request is what says who it was.
@@ -99,6 +102,7 @@ export interface ScreenAnswer {
   after: string | null; // null: the screen was removed
   decision: "agreed" | "sent back";
   note?: string;
+  met?: string[]; // agreed while something asked before still stood: which of it this does
   by: string;
   at: string;
 }
@@ -108,21 +112,44 @@ const KEPT = join(".codeistory", "answered");
 export function keptPicture(repo: string, fingerprint: string, ext: string): string {
   return join(repo, KEPT, fingerprint + ext);
 }
-/** The newest answer about each screen, and what was said the last time it was sent back. */
-export function loadScreenAnswers(repo: string): Map<string, ScreenAnswer & { said: string | null }> {
-  const out = new Map<string, ScreenAnswer & { said: string | null }>();
-  for (const a of records<ScreenAnswer>(repo, "screen")) {
-    if (a.decision === "agreed" || a.decision === "sent back") out.set(a.subject, { ...a, said: a.decision === "sent back" ? (a.note ?? null) : null });
-    else if ((a.decision as string) === "put right" && out.get(a.subject)?.decision === "sent back") out.delete(a.subject);
+/** Something a person asked for when they sent a screen or an endpoint back. It stands until a person says it's done. */
+export interface Ask {
+  note: string;
+  by: string;
+  seen: string | null; // the last picture (or differences) a person looked at and didn't call it done
+}
+/** The newest answer about something, unless it was withdrawn, and what's still asked of it. */
+export interface Answered<A> {
+  last: A | null;
+  asks: Ask[];
+}
+function newest<A extends { kind: string; subject: string; decision: string; note?: string; met?: string[]; after: string | null; by: string; at: string }>(all: A[]): Map<string, Answered<A>> {
+  const out = new Map<string, Answered<A>>();
+  for (const a of all) {
+    const was = out.get(a.subject) ?? { last: null, asks: [] };
+    const seen = (x: Ask) => ({ ...x, seen: a.after });
+    if (a.decision === "put right") {
+      const asks = a.note ? was.asks.filter((x) => x.note !== a.note) : [];
+      out.set(a.subject, { last: was.last?.decision === "sent back" && !asks.some((x) => x.note === was.last!.note) ? null : was.last, asks });
+      // agreeing to the very thing that was refused takes the refusal back; an answer from before `met` settled everything
+    } else if (a.decision === "agreed") out.set(a.subject, { last: a, asks: a.met ? was.asks.filter((x) => !a.met!.includes(x.note) && x.seen !== a.after).map(seen) : [] });
+    else if (a.decision === "sent back") {
+      // said again about the same thing: the sentence was reworded
+      const again = was.last?.decision === "sent back" && was.last.after === a.after ? was.last.note : null;
+      const asks = was.asks.filter((x) => x.note !== again && x.note !== a.note).map(seen);
+      out.set(a.subject, { last: a, asks: a.note ? [...asks, { note: a.note, by: a.by, seen: a.after }] : asks });
+    }
   }
   return out;
 }
+/** The newest answer about each screen, and what's been asked of it that nobody has said is done. */
+export const loadScreenAnswers = (repo: string): Map<string, Answered<ScreenAnswer>> => newest(records<ScreenAnswer>(repo, "screen"));
 export function recordScreen(repo: string, a: Omit<ScreenAnswer, "kind" | "by" | "at">, picture: string | null): string {
   if (picture && a.after) {
     mkdirSync(join(repo, KEPT), { recursive: true });
     cpSync(picture, keptPicture(repo, a.after, extname(picture)));
   }
-  return write(repo, { kind: "screen", ...a, by: who(repo), at: after(loadScreenAnswers(repo).get(a.subject)?.at) } as ScreenAnswer);
+  return write(repo, { kind: "screen", ...a, by: who(repo), at: after(loadScreenAnswers(repo).get(a.subject)?.last?.at) } as ScreenAnswer);
 }
 
 export interface ApiAnswer {
@@ -133,25 +160,19 @@ export interface ApiAnswer {
   after: string; // its fingerprint
   decision: "agreed" | "sent back";
   note?: string;
+  met?: string[];
   by: string;
   at: string;
 }
-/** The newest answer about each endpoint, and what was said the last time it was sent back. */
-export function loadApiAnswers(repo: string): Map<string, ApiAnswer & { said: string | null }> {
-  const out = new Map<string, ApiAnswer & { said: string | null }>();
-  for (const a of records<ApiAnswer>(repo, "api")) {
-    if (a.decision === "agreed" || a.decision === "sent back") out.set(a.subject, { ...a, said: a.decision === "sent back" ? (a.note ?? null) : null });
-    else if ((a.decision as string) === "put right" && out.get(a.subject)?.decision === "sent back") out.delete(a.subject);
-  }
-  return out;
-}
+/** The newest answer about each endpoint, and what's been asked of it that nobody has said is done. */
+export const loadApiAnswers = (repo: string): Map<string, Answered<ApiAnswer>> => newest(records<ApiAnswer>(repo, "api"));
 export const recordApi = (repo: string, a: Omit<ApiAnswer, "kind" | "by" | "at">): string =>
-  write(repo, { kind: "api", ...a, by: who(repo), at: after(loadApiAnswers(repo).get(a.subject)?.at) } as ApiAnswer);
+  write(repo, { kind: "api", ...a, by: who(repo), at: after(loadApiAnswers(repo).get(a.subject)?.last?.at) } as ApiAnswer);
 
 /** A person says what they sent back has been dealt with, though the screen or endpoint itself didn't change. */
-export function recordPutRight(repo: string, about: { kind: "screen" | "api"; subject: string }): string {
-  const was = (about.kind === "screen" ? loadScreenAnswers(repo) : loadApiAnswers(repo)).get(about.subject);
-  return write(repo, { kind: about.kind, subject: about.subject, for: was?.for ?? [], decision: "put right", ...(was?.note ? { note: was.note } : {}), by: who(repo), at: after(was?.at) } as unknown as ApiAnswer);
+export function recordPutRight(repo: string, about: { kind: "screen" | "api"; subject: string; note: string }): string {
+  const was = (about.kind === "screen" ? loadScreenAnswers(repo) : loadApiAnswers(repo)).get(about.subject)?.last;
+  return write(repo, { kind: about.kind, subject: about.subject, for: was?.for ?? [], decision: "put right", note: about.note, by: who(repo), at: after(was?.at) } as unknown as ApiAnswer);
 }
 
 /** What's agreed now, by requirement. */
