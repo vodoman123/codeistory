@@ -90,6 +90,9 @@ test("noticed: which conditions can be turned round, in each language", () => {
   assert.deepEqual(go("a.py", "def f(a, b):\n    if a or b:\n        g()\n    elif not b:\n        h()\n    return 1 if a else 2\n").out, ["if (not (a or b)):", "elif (not (not b)):", "return 1 if (not (a)) else 2"]);
   assert.deepEqual(go("a.ts", "function f(a) {\n  if (a > 1) g();\n  return a ? 1 : 2;\n}\n").out, ["if ((!(a > 1))) g();", "return (!(a)) ? 1 : 2;"]);
   assert.deepEqual(go("a.kt", "fun f(a: Int): Int {\n  if (a > 1 && b) g()\n  return if (a == 2) 1 else 2\n}\n").out, ["if ((!(a > 1 && b))) g()", "return if ((!(a == 2))) 1 else 2"]);
+  // what's returned can be the rule itself; a value isn't turned round
+  assert.deepEqual(go("b.ts", "const late = (d) => d.day > last && !d.done;\nfunction f(a, b) {\n  if (b) return a || b;\n  return (a.kind === 1);\n}\nconst g = (a) => a.name;\n").out, ["const late = (d) => (!(d.day > last && !d.done));", "if ((!(b))) return a || b;", "return (!((a.kind === 1)));"]);
+  assert.deepEqual(go("b.py", "def f(a, b):\n    return a > b and not b\n\ndef g(a, b):\n    return a or b\n").out, ["return (not (a > b and not b))"]);
   const swift = go("a.swift", "func f(a: Int?) {\n  if a == 1 { g() }\n  if let b = a { g() }\n  guard ok else { return }\n  if ok, a == 2 { g() }\n  if #available(iOS 17, *) { g() }\n  if case .some = a { g() }\n}\n");
   assert.deepEqual(swift.out, ["if (!(a == 1)) { g() }", "guard (!(ok)) else { return }"]);
   assert.equal(swift.skipped, 4);

@@ -45,7 +45,7 @@ Coverage says a line ran, not that a test would fail if it did the wrong thing. 
 cis noticed src/price.ts::price --test "npx vitest run test/price.test.ts"
 ```
 
-It turns each decision in the function round (an `if`, an `else if`, a guard, a ternary), one at a time, and runs
+It turns each decision in the function round (an `if`, an `else if`, a guard, a ternary, a comparison it returns), one at a time, and runs
 your command. The ones that still pass have nothing checking them:
 
 ```

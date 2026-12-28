@@ -1,7 +1,7 @@
 /**
  * Would a test notice? Coverage says a line ran, not that any test would fail if it did the wrong thing.
  *
- * For each decision in a function (an if, an else-if, a guard, a ternary), make it go the other way and run the
+ * For each decision in a function (an if, an else-if, a guard, a ternary, a comparison it returns), make it go the other way and run the
  * tests. If they still pass, nothing checks that decision: a bug there would ship.
  *
  * All of it happens in a copy of the repo; the real files are never written. Three runs keep the answer honest:
@@ -43,17 +43,37 @@ export interface NoticedReport {
 
 const DECISIONS = new Set(["if_statement", "if_expression", "elif_clause", "guard_statement", "ternary_expression", "conditional_expression"]);
 
+/** A yes or no made of comparisons (`day > last && !closed`), so that its opposite is one too. `a || b` can be a value: that isn't. */
+function yesOrNo(n: Node | null): boolean {
+  if (!n) return false;
+  if (n.type === "parenthesized_expression") return n.namedChildren.length === 1 && yesOrNo(n.namedChildren[0]);
+  if (n.type === "comparison_operator" || n.type === "not_operator") return true;
+  if (n.type === "unary_expression") return n.text.startsWith("!");
+  if (n.type !== "binary_expression" && n.type !== "boolean_operator") return false;
+  const op = n.childForFieldName("operator")?.text ?? "";
+  if (/^(?:[<>]=?|[=!]==?|in|instanceof)$/.test(op)) return true;
+  return /^(?:&&|\|\||and|or)$/.test(op) && yesOrNo(n.childForFieldName("left")) && yesOrNo(n.childForFieldName("right"));
+}
+/** What a function gives back, when that's the decision itself: `return day > last`, `(d) => d.at < now`. */
+function givenBack(n: Node): Node | null {
+  const v = n.type === "return_statement" ? n.namedChildren.find((c) => c && c.type !== "comment") : n.type === "arrow_function" ? n.childForFieldName("body") : null;
+  return v && yesOrNo(v) ? v : null;
+}
+
 /** The conditions in some of a file's functions that can be turned round. */
 export function decisions(path: string, source: string, fns: { id: string; start: number; end: number }[]): { found: Decision[]; skipped: number } {
   const swift = langFor(path) === "swift";
   const tree = parseTree(path, source);
   const found: Decision[] = [];
   let skipped = 0;
+  // the innermost of the functions asked for
+  const inOne = (n: Node) => fns.filter((f) => f.start <= n.startPosition.row + 1 && n.startPosition.row + 1 <= f.end).sort((a, b) => a.end - a.start - (b.end - b.start))[0];
   const walk = (n: Node) => {
+    const given = givenBack(n);
+    const its = given && !given.hasError ? inOne(n) : null;
+    if (given && its) found.push({ fid: its.id, path, line: given.startPosition.row + 1, text: given.text.replace(/\s+/g, " "), from: given.startIndex, to: given.endIndex });
     if (DECISIONS.has(n.type)) {
-      const line = n.startPosition.row + 1;
-      // the innermost of the functions asked for
-      const fn = fns.filter((f) => f.start <= line && line <= f.end).sort((a, b) => a.end - a.start - (b.end - b.start))[0];
+      const fn = inOne(n);
       if (fn) {
         // Python's `a if test else b` doesn't name its parts
         let conds = n.type === "conditional_expression" ? [n.namedChildren[1]] : n.childrenForFieldName("condition");

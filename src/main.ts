@@ -63,7 +63,7 @@ Commands:
   reqs verify --base                      also run the main branch's version of the tests this branch changed
   reqs verdict --record f          check and store a model's verdicts
   reqs confirm|change|reject <id>  set a requirement's status (confirm records the code it was agreed against)
-  reqs new "<title>" [--flow F]    write a proposed requirement
+  reqs new "<title>" [--app A] [--flow F]  write a proposed requirement
   new [--no-open] [--port N]       start a project from requirements: describe it, answer a few questions, confirm
                                    reqs/ (the first commit, before any code), then build it requirement by requirement
   new --record <draft.json>        keep a draft made elsewhere (the /codeistory:new skill records it for you)

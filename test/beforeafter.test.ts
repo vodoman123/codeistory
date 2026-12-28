@@ -113,7 +113,7 @@ test("before-after from UI tests: changed, new, removed and same; the repo isn't
   assert.ok(!existsSync(join(r, "out/Shop.png")), "its tests ran in the copies");
   const shop = readPng(readFileSync(res.screens[0].picture!))!;
   assert.ok(shop.width > 120);
-  assert.match(renderBeforeAfter(res), /Shop {2}24\.7% of it changed\n {4}.*shop\.png[^]*1 other looks the same\.\nPart of Home moves by itself, so that part wasn't compared\./);
+  assert.match(renderBeforeAfter(res), /Shop {2}24\.7% of it changed\n {4}.*shop\.png[^]*1 other looks the same\.\nPart of Home looks different each time it's opened, so that part wasn't compared:/);
   const html = readFileSync(res.page, "utf8");
   assert.match(html, /data:image\/png;base64/);
   assert.match(html, /Looks the same<\/h2><p>Home</);
@@ -182,7 +182,7 @@ export const chromium = { launch: async () => ({ newContext: async () => ({ newP
   };
   const both = await moving("a*", "ab*");
   assert.deepEqual(both.screens.map((s) => [s.screen, s.verdict, s.moves]), [["/pricing", "same", true]]);
-  assert.match(renderBeforeAfter(both), /Part of \/pricing moves by itself, so that part wasn't compared\./);
+  assert.match(renderBeforeAfter(both), /Part of \/pricing looks different each time it's opened, so that part wasn't compared:/);
   // "abc" is what the new version shows the first time: a match by chance
   for (const from of ["abcdef", "abc"]) {
     const now = await moving(from, "ab*");

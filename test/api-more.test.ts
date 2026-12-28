@@ -35,7 +35,7 @@ test("api: a Swagger 2 file, in JSON, with its base path", async () => {
   next.definitions.Room.properties.state.enum.push("late");
   next.paths["/rooms"].post.parameters[0].schema.required = [];
   const r = await between({ "swagger.json": JSON.stringify(spec) }, { "swagger.json": JSON.stringify(next) });
-  assert.deepEqual(said(r), { "POST /v1/rooms": ['state can now be "late"', "name, from the body, is optional now"] });
+  assert.deepEqual(said(r), { "POST /v1/rooms": ['state\'s type now allows "late"', "name, from the body, is optional now"] });
 });
 
 test("api: form data's fields are input too, and an API page is listed once in a single-package app", async () => {

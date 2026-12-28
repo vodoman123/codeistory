@@ -33,7 +33,7 @@ export async function POST(request: Request) {
     },
   );
   assert.deepEqual(said(r), {
-    "GET /api/rooms": ['rooms[].state can now be "late"', "rooms[].note is always there now", "rooms[].owner.name is now string or null, was string", '400 now says "no hall", was "which hall?"'],
+    "GET /api/rooms": ['rooms[].state\'s type now allows "late"', "rooms[].note is always there now", "rooms[].owner.name is now string or null, was string", '400 now says "no hall", was "which hall?"'],
     "POST /api/rooms": ["size is new (type not read)", "now reads size from the body"],
   });
 });

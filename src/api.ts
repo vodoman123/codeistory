@@ -202,13 +202,13 @@ function fieldsDiff(a: Fields, b: Fields, on: string): Draft[] {
   return out;
 }
 
-/** "state can now be "late"" for a list of values that grew; otherwise what it is and was. */
+/** "state's type now allows "late"" for a list of values that grew; otherwise what it is and was. */
 function retyped(name: string, was: string, now: string): string[] {
   const [a, b] = [partsOf(was), partsOf(now)];
   const values = (xs: string[] | null) => !!xs && xs.some((x) => x[0] === '"') && xs.every((x) => x[0] === '"' || x === "null");
   if (!a || !b || !values(a) || !values(b)) return [`${name} is now ${now}, was ${was}`];
   const [more, less] = [b.filter((x) => !a.includes(x)), a.filter((x) => !b.includes(x))];
-  return [...(more.length ? [`${name} can now be ${oneOf(more)}`] : []), ...(less.length ? [`${name} is no longer ${oneOf(less)}`] : [])];
+  return [...(more.length ? [`${name}'s type now allows ${oneOf(more)}`] : []), ...(less.length ? [`${name}'s type no longer allows ${oneOf(less)}`] : [])];
 }
 
 const says = (a: Answer) => (a.says.length ? ` ${a.says.map(quoted).join(" or ")}` : "");

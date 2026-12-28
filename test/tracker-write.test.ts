@@ -133,6 +133,7 @@ test("sync: criteria changed here are written to the ticket; both sides changed 
 
   // a requirement written here gets a ticket only when asked
   const n = newReq(r, { title: "Gift cards", flows: [] });
+  assert.equal(n.app, loadReqs(r)[0].app, "with the others, when they're all of one app");
   n.outcome = "Shoppers pay with gift cards.";
   n.criteria = [{ id: "A1", text: "A gift card's balance is applied first", verify: "test", at: [], tests: [] }];
   saveReq(r, n);

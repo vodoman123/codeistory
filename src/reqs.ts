@@ -819,6 +819,9 @@ export function editReq(repo: string, id: string, patch: Partial<Pick<Req, "titl
   return r;
 }
 
+/** The app every requirement so far belongs to, when there's just one: a new one goes with them. */
+const oneApp = (reqs: Req[]): string | null => (reqs.length && reqs.every((r) => r.app === reqs[0].app) ? reqs[0].app : null);
+
 export function newReq(repo: string, input: { title: string; app?: string | null; outcome?: string; flows?: string[]; criteria?: { text: string; verify?: Verify }[] }): Req {
   const reqs = loadReqs(repo);
   const id = nextId(reqs);
@@ -826,7 +829,7 @@ export function newReq(repo: string, input: { title: string; app?: string | null
     id,
     title: input.title.trim(),
     status: "proposed",
-    app: input.app ?? null,
+    app: input.app ?? oneApp(reqs),
     flows: input.flows ?? [],
     metric: null,
     confirmed: null,
