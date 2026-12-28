@@ -13,7 +13,7 @@ import { join } from "node:path";
 import * as gitlog from "./gitlog.ts";
 import { baseOf } from "./basetests.ts";
 import { appData, type AppCriterion, type AppReq, type Proof } from "./app.ts";
-import { differing, wordsOf } from "./agreed.ts";
+import { differing, loadAgreed, wordsOf } from "./agreed.ts";
 import { coverage, loadReqs, parseReq, saveReq, setStatus, type Req } from "./reqs.ts";
 import { shotsBefore } from "./shots.ts";
 import { UserError, type DB } from "./store.ts";
@@ -78,6 +78,7 @@ export interface AcceptView {
   about: { id: "Title" | "Outcome"; words: Word[] }[]; // when those changed
   removed: { id: string; text: string }[];
   unchanged: AppCriterion[];
+  waiting: { id: string; words: Word[] }[]; // the same as on the base, where nobody agreed to them either: against what was last agreed
   sentBack: { at: string; note: string } | null;
 }
 
@@ -110,7 +111,10 @@ export async function acceptView(repo: string, db: DB, id: string, data?: { reqs
   if (!old && req.outcome.trim()) about.push({ id: "Outcome", words: [{ t: req.outcome.trim(), op: "+" }] });
   if (old && old.title !== req.title) about.push({ id: "Title", words: wordDiff(old.title, req.title) });
   if (old && old.outcome.trim() !== req.outcome.trim()) about.push({ id: "Outcome", words: wordDiff(old.outcome.trim(), req.outcome.trim()) });
-  return { req, base, about, changed, removed, unchanged, sentBack: sentBackOf(repo, db, id, req.hash) };
+  const shown = new Set([...changed, ...removed, ...about].map((x) => x.id.toLowerCase()));
+  const last = loadAgreed(repo).get(id)?.words ?? {}, words = wordsOf(req as unknown as Req);
+  const waiting = req.unagreed.filter((k) => !shown.has(k.toLowerCase())).map((k) => ({ id: k === "title" ? "Title" : k === "outcome" ? "Outcome" : k, words: wordDiff(last[k] ?? "", words[k] ?? "") }));
+  return { req, base, about, changed, removed, unchanged: unchanged.filter((c) => !waiting.some((x) => x.id === c.id)), waiting, sentBack: sentBackOf(repo, db, id, req.hash) };
 }
 
 export function loadSent(repo: string): Record<string, { at: string; note: string; hash: string }> {

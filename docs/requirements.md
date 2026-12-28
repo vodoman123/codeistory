@@ -145,7 +145,8 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
   whose code uses it. These needn't show on any screen, and tests rarely say them. There's nothing to agree to; **Not
   this** sends back the requirement it belongs to. Sample data, scripts and sizes in the layout aren't listed.
 - **Agreed before, built here.** Screens and endpoints that are new, and that a requirement agreed earlier already listed.
-- **Each changed requirement**, its words and screens together.
+- **Each changed requirement**, its words and screens together. Words that didn't change here but that nobody has agreed to
+  yet are listed as well, against what was last agreed: agreeing covers them too.
   When another branch that isn't merged yet changes the same requirement, it says so: which criteria, whether both change
   the same words, and whether both gave the same number to two different new ones, which would let one's test pass for the
   other. It reads the branches this repository has, of the last 30 days, and fetches nothing.
