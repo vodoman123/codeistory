@@ -1039,8 +1039,9 @@ main{flex:1;min-height:0;display:flex}
     return b;
   }
   /** One requirement's words, before and after, with the proof there is. */
-  function wordsCard(v, ref) {
+  function wordsCard(v, ref, broken) {
     var r = v.req, w = el("div");
+    if (broken && broken.length) w.appendChild(el("p", "bad", broken.join(", ") + (broken.length === 1 ? " doesn't" : " don't") + " hold now: see the top of the page."));
     v.about.forEach(function (c) { w.appendChild(diffLine(c.id, c.words.length === 1 && c.words[0].op === "+" ? "New" : "Changed", c.words)); });
     v.changed.forEach(function (c) {
       var b = diffLine(c.id, c.kind === "added" ? "Added" : "Changed", c.words, c.after.why);
@@ -1077,8 +1078,8 @@ main{flex:1;min-height:0;display:flex}
       var sc = el("div", "scroll"), w = el("div", "np change"); sc.appendChild(w);
       m.innerHTML = ""; m.appendChild(sc);
       if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
-      var S = v.screens, A = v.api, stale = S.state !== "ready", partToo = A.items.filter(function (i) { return i.asked.length && i.state === "open"; }).length;
-      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" + (partToo ? ", " + (partToo === v.open ? "all" : partToo) + " of them for an engineer" : "") : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "")), v.open ? el("p", "muted", "Your answers are saved under the name git has here: " + v.as + ".") : null);
+      var S = v.screens, A = v.api, stale = S.state !== "ready", brokenN = v.broken.reduce(function (n, b) { return n + Math.max(b.ids.length, 1); }, 0), partToo = A.items.filter(function (i) { return i.asked.length && i.state === "open"; }).length;
+      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" + (partToo ? ", " + (partToo === v.open ? "all" : partToo) + " of them for an engineer" : "") : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "") + (v.broken.length ? " · " + brokenN + (brokenN === 1 ? " thing agreed before doesn't hold now" : " things agreed before don't hold now") : "")), v.open ? el("p", "muted", "Your answers are saved under the name git has here: " + v.as + ".") : null);
       if (v.tickets) {
         var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
         v.tickets.forEach(function (t, i) {
@@ -1091,7 +1092,7 @@ main{flex:1;min-height:0;display:flex}
       var part = A.items.filter(function (i) { return i.asked.length; }), partOpen = part.filter(function (i) { return i.state === "open"; }).length, existing = v.stored.filter(function (x) { return x.existing; }).length;
       var many = function (n, a) { return n + " " + a + (n === 1 ? "" : "s"); }, screensOf = function (id) { return S.items.filter(function (i) { return i.asked[0] === id; }).length; };
       var ruleCount = function (x) { return x.changed.length + x.removed.length + x.about.length; }; // what was already there comes last
-      var techSays = [v.stored.length ? (existing ? "changes data that's already stored" : many(v.stored.length, "new table")) : "", part.length ? many(part.length, "endpoint") + (partOpen ? ", " + partOpen + " to answer" : "") : ""].filter(Boolean).join(" · ");
+      var techSays = [v.stored.length ? (existing ? "changes data that's already stored" : many(v.stored.length, "new table")) : "", v.setup ? many(v.setup.tests.length, "test") + " to look at" : "", part.length ? many(part.length, "endpoint") + (partOpen ? ", " + partOpen + " to answer" : "") : ""].filter(Boolean).join(" · ");
       var words = v.words.slice().sort(function (x, y) { return (x.agreed ? 1 : 0) - (y.agreed ? 1 : 0) || ruleCount(y) - ruleCount(x); });
       if (words.length + v.built.length > 1) {
         var short = el("ul", "short"), jump = function (name, says, to) { var li = el("li"), b = el("button", "link", name); b.onclick = function () { var t = [].filter.call(w.querySelectorAll("h2,summary"), function (h) { return h.textContent.indexOf(to) === 0; })[0]; if (!t) return; if (t.tagName === "SUMMARY") t.parentNode.open = true; t.scrollIntoView(); }; short.appendChild(add(li, b, el("span", "muted", " " + says))); return li; };
@@ -1119,12 +1120,13 @@ main{flex:1;min-height:0;display:flex}
       if (v.broken.length) {
         section("Agreed, and doesn't hold now", null, "bad");
         v.broken.forEach(function (b) { var a = el("a", null, b.req + " " + b.title); a.href = "#r/" + b.req; 
-          var c = add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why)); b.because.forEach(function (t) { c.appendChild(el("div", "cwhy", t)); });
+          var c = add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why)); b.because.forEach(function (t) { c.appendChild(el("div", "cwhy", t)); }); if (b.unagreed) c.appendChild(el("div", "cwhy", b.unagreed));
           var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Not this"), lk = el("a", "btn ghost", "It's meant to change"); lk.href = "#r/" + b.req; lk.title = "See the requirement: change its words, or agree to the new test";
           what.placeholder = "What's wrong? The agent gets it as its next instruction"; what.value = "Agreed before and broken here: " + b.why; what.setAttribute("aria-label", "What's wrong");
           no.onclick = function () { if (!what.value.trim()) { what.focus(); return; } no.disabled = true; answered(api("/api/reqs/" + b.req + "/sendback", { note: what.value.trim() }), "Sent back to the agent"); };
           w.appendChild(add(c, add(row, no, lk, what))); });
       }
+      if (existing) { section("This changes data that's already stored"); w.appendChild(el("p", null, "Putting the old code back doesn't undo it. Before it goes out, ask whether it was tried on a copy of the real data. What it does is under For an engineer, below.")); }
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
       if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
       if (v.meet.length) {
@@ -1163,7 +1165,7 @@ main{flex:1;min-height:0;display:flex}
           }
           w.appendChild(bn);
         });
-        w.appendChild(wordsCard(x, v.base.ref));
+        w.appendChild(wordsCard(x, v.base.ref, v.broken.filter(function (b) { return b.req === x.req.id; }).reduce(function (a, b) { return a.concat(b.ids); }, [])));
         S.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
       });
       v.built.forEach(function (b) {
@@ -1171,11 +1173,15 @@ main{flex:1;min-height:0;display:flex}
         section(b.id + " " + b.title, "Agreed before, built here · " + provedText(b));
         S.items.filter(function (i) { return i.asked[0] === b.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
       });
-      if (v.stored.length || part.length) {
+      if (v.stored.length || part.length || v.setup) {
         var tech = el("details", "tech"), sum = el("summary"); tech.open = techOpen; tech.ontoggle = function () { techOpen = tech.open; };
         add(sum, el("b", null, "For an engineer"), el("span", "muted", " " + techSays)); tech.appendChild(sum); w.appendChild(tech);
+        if (v.setup) {
+          add(tech, el("h3", null, "Tests that pass only with a changed setup"), el("p", "muted", v.setup.line));
+          v.setup.tests.forEach(function (t) { tech.appendChild(add(el("div", "chg"), el("div", null, t.name), t.said ? el("div", "cwhy", "It stopped at: " + t.said) : null)); });
+        }
         if (v.stored.length) {
-          add(tech, el("h3", null, "What's stored changes"), el("p", "muted", existing ? "Putting the old code back doesn't undo what this does to data that's already there. Try it on a copy first." : "New tables only: nothing already stored changes."));
+          add(tech, el("h3", null, "What's stored changes"), el("p", "muted", existing ? "This touches tables that already hold data. Try it on a copy first." : "New tables only: nothing already stored changes."));
           v.stored.forEach(function (x) { tech.appendChild(add(el("div", "chg"), el("div", null, x.what + "."), el("code", "muted", x.path + ":" + x.at))); });
         }
         if (part.length) { tech.appendChild(el("h3", null, "What the API takes and answers")); part.forEach(function (i) { tech.appendChild(apiCard(i, v.base.ref)); }); }

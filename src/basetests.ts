@@ -14,7 +14,8 @@ import { showFile, whileRefsStay } from "./gitlog.ts";
 import { lastReviewed } from "./reviewed.ts";
 import { copyRepo } from "./noticed.ts";
 import { isTestPath } from "./parse.ts";
-import { inputsOf, namedIn, reqAt, reqsEdited, resultsOf, testIn, testsNaming, type Inputs, type Req, type TestRef } from "./reqs.ts";
+import { reachOf } from "./depends.ts";
+import { changedSince, inputsOf, lastResults, namedIn, reqAt, reqsEdited, resultsOf, testIn, testsNaming, type Inputs, type Req, type TestRef } from "./reqs.ts";
 import type { DB } from "./store.ts";
 import { bodyOf, essence } from "./testbody.ts";
 
@@ -99,6 +100,38 @@ export function changedTests(repo: string, db: DB, base: BaseRef, reqs: Req[], a
     }
   }
   return out;
+}
+
+/**
+ * Tests this branch left alone that use something it changed: a shared setup, a helper, sample data for tests. They run
+ * on different ground now, so a pass here may not be the pass it was. For agreed criteria whose words stayed the same.
+ */
+export function testsOnChangedSetup(repo: string, db: DB, base: BaseRef, reqs: Req[]): { files: string[]; tests: ChangedTest[] } {
+  const none = { files: [], tests: [] };
+  const setups = (git(repo, ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "--diff-filter=M", base.sha]) ?? "").split("\n").filter((f) => f && isTestPath(f) && !namedIn(showFile(repo, base.sha, f) ?? "", f).length);
+  if (!setups.length) return none;
+  const reach = reachOf(repo, db);
+  const uses = new Map<string, boolean>();
+  const edited = reqsEdited(repo, base);
+  const named = testsNaming(repo, db);
+  const out: ChangedTest[] = [];
+  for (const r of reqs.filter((x) => x.status === "confirmed" || x.status === "changed")) {
+    const old = edited?.has(r.path) ? reqAt(repo, base.sha, r.path) : r;
+    for (const c of r.criteria) {
+      const was = old?.criteria.find((x) => x.id === c.id);
+      if (!was || squash(was.text) !== squash(c.text)) continue;
+      const key = `${r.id}/${c.id}`;
+      for (const t of named.filter((x) => x.keys.includes(key))) {
+        if (!uses.has(t.file)) uses.set(t.file, setups.some((s) => reach([t.file]).has(s)));
+        if (!uses.get(t.file)) continue;
+        const [then, now] = [showFile(repo, base.sha, t.file) ?? "", existsSync(join(repo, t.file)) ? readFileSync(join(repo, t.file), "utf8") : ""];
+        const o = namedIn(then, t.file).find((x) => x.name === t.name);
+        if (o && bodyAt(then, o) === bodyAt(now, t)) out.push({ key, file: t.file, line: o.line, name: t.name, body: hash(bodyAt(then, o)), how: "same", now: "" });
+      }
+    }
+  }
+  const used = reach([...new Set(out.map((t) => t.file))]);
+  return out.length ? { files: setups.filter((f) => used.has(f)), tests: out } : none;
 }
 
 const bodyAt = (text: string, t: TestRef) => essence(bodyOf(text, t.line, t.file) ?? text.split("\n").slice(t.line - 1, t.line + 40).join("\n"));
@@ -193,6 +226,24 @@ export function testsOfOldWords(repo: string, db: DB, base: BaseRef, reqs: Req[]
 interface BaseResults extends Inputs {
   base: string;
   results: { key: string; file: string; name: string; body: string; outcome: "pass" | "fail" | "couldn't run"; said?: string }[];
+  setup?: Setup;
+}
+/** Tests nobody changed that pass here, and fail with the main branch's version of the setup they use. */
+export interface Setup {
+  files: string[];
+  tests: { key: string; file: string; name: string; said?: string }[];
+}
+/** That, in words. */
+export function setupLine(s: Setup & { ran?: number }, ref: string): string {
+  const files = s.files.length > 3 ? `${s.files.length} files the tests share` : s.files.join(", ");
+  if (!s.tests.length) return `${files} changed, which other tests use: with ${ref}'s version, the ${s.ran} that ran still pass.`;
+  const keys = [...new Set(s.tests.map((t) => t.key))];
+  return `${files} changed, which tests nobody edited use. With ${ref}'s version of ${s.files.length === 1 ? "it" : "them"}, ${s.tests.length === 1 ? "one test" : `${s.tests.length} tests`} that pass${s.tests.length === 1 ? "es" : ""} here fail${s.tests.length === 1 ? "s" : ""}: ${keys.join(", ")}. Either those rules changed and their words should too, or the tests needed another start.`;
+}
+/** That, while the code is as it was when they ran. */
+export function setupOf(repo: string, db: DB, base: BaseRef): Setup | null {
+  const r = loadBaseResults(repo, base);
+  return r?.setup?.tests.length && !changedSince(r, inputsOf(repo, db), reachOf(repo, db)(r.setup.tests.map((t) => t.file))) ? r.setup : null;
 }
 const FILE = join(".codeistory", "base-results.json");
 export function loadBaseResults(repo: string, base: BaseRef): BaseResults | null {
@@ -207,14 +258,37 @@ export function loadBaseResults(repo: string, base: BaseRef): BaseResults | null
 // the old test can't start on the new code: something it imports or calls was renamed. That isn't the app breaking.
 const NOT_STARTED = /Cannot find (module|package|name)|ERR_MODULE_NOT_FOUND|SyntaxError|ImportError|ModuleNotFoundError|NameError|ReferenceError|has no exported member|does not provide an export|is not a function|is not a constructor|has no attribute|fixture '\w+' not found|unexpected keyword argument|positional argument/;
 
+/**
+ * What a failed test said, for someone who doesn't read code: what it looked for, or what it got. A comparison of two
+ * structures or a pattern can't be put that way, so nothing is.
+ */
+export function inWords(said: string | undefined): string | null {
+  const looked = /^The input did not match the regular expression \/((?:[^/\\]|\\.)*)(\/|$)/.exec(said ?? "");
+  if (looked) {
+    const cut = !looked[2];
+    if (/(^|[^\\])[\^$*+?()[\]{}|]|\\[a-z\d]|(^|[^\\])\.(?!$|\s)/i.test(looked[1])) return null;
+    return `It looked for “${(cut ? looked[1].replace(/\s+\S*$/, "") : looked[1]).replace(/\\(.)/g, "$1")}${cut ? "…" : ""}” and didn't find it.`;
+  }
+  const two = /(?:^|\s)(-?[\d.]+|true|false|'[^']*'|"[^"]*") (?:!==|!=|==) (-?[\d.]+|true|false|'[^']*'|"[^"]*")\s*$/.exec(said ?? "");
+  return two ? `It got ${two[1]}, where ${two[2]} was expected.` : null;
+}
 /** What a failed test said, in a line. */
 const plain = (s: string) => s.replace(/&#10;|&#xa;/gi, "\n").replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-const firstLine = (m?: string) => plain(/<failure\b[^>]*?\smessage="([^"]+)"/.exec(m ?? "")?.[1] ?? m ?? "").split("\n").map((l) => l.trim()).find((l) => l && !/^at /.test(l))?.replace(/^\[?\w*Error[^:]*:\s*/, "").slice(0, 160) || undefined;
+const firstLine = (m?: string): string | undefined => {
+  const lines = plain(/<failure\b[^>]*?\smessage="([^"]+)"/.exec(m ?? "")?.[1] ?? m ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !/^at /.test(l));
+  // "Expected values to be strictly equal:" says it on the next line
+  const said = lines[0]?.endsWith(":") && lines[1] ? `${lines[0]} ${lines[1]}` : lines[0];
+  return said?.replace(/^\[?\w*Error[^:]*:\s*/, "").slice(0, 160) || undefined;
+};
 
 /** Run the base branch's version of the tests this branch changed, on the code as it is here, in a copy. */
-export async function runBaseTests(repo: string, db: DB, base: BaseRef, reqs: Req[], agreed: Map<string, Agreed>): Promise<{ ran: number; passed: number; failed: string[]; unstarted: string[]; note: string | null }> {
-  const tests = changedTests(repo, db, base, reqs, agreed);
-  if (!tests.length) return { ran: 0, passed: 0, failed: [], unstarted: [], note: null };
+export async function runBaseTests(repo: string, db: DB, base: BaseRef, reqs: Req[], agreed: Map<string, Agreed>, opts: { setup?: boolean } = {}): Promise<{ ran: number; passed: number; failed: string[]; unstarted: string[]; note: string | null; setup: (Setup & { ran: number }) | null }> {
+  const edited = changedTests(repo, db, base, reqs, agreed);
+  // every test on a shared setup can be most of them: only when asked
+  const on = opts.setup ? testsOnChangedSetup(repo, db, base, reqs) : { files: [], tests: [] };
+  const apart = on.tests.filter((t) => !edited.some((x) => x.file === t.file && x.name === t.name));
+  const tests = [...edited, ...apart];
+  if (!tests.length) return { ran: 0, passed: 0, failed: [], unstarted: [], note: null, setup: null };
   const { runTests } = await import("./watch.ts");
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "cis-base-tests-")));
   try {
@@ -229,18 +303,27 @@ export async function runBaseTests(repo: string, db: DB, base: BaseRef, reqs: Re
       writeFileSync(join(copy, f), text);
     }
     const uniq = tests.filter((t, i) => tests.findIndex((x) => x.file === t.file && x.name === t.name) === i);
-    const { ran, note, results } = await runTests(copy, db, uniq.map((t) => ({ file: t.file, name: t.name })));
+    const { note, results } = await runTests(copy, db, uniq.map((t) => ({ file: t.file, name: t.name })));
     const out: BaseResults = { base: base.sha, ...inputs, results: [] };
+    const here = lastResults(repo)?.results ?? [];
+    const onSetup: Setup["tests"] = [];
     for (const t of tests) {
       const got = resultsOf(results, t).filter((r) => r.status !== "skip");
       if (!got.length) continue;
       const bad = got.filter((r) => r.status === "fail");
+      if (apart.includes(t)) {
+        // one that fails here too says nothing about the setup
+        if (bad.length && resultsOf(here, t).some((r) => r.status === "pass") && !bad.every((r) => NOT_STARTED.test(r.message ?? ""))) onSetup.push({ key: t.key, file: t.file, name: t.name, said: firstLine(bad[0].message) });
+        continue;
+      }
       out.results.push({ key: t.key, file: t.file, name: t.name, body: t.body, outcome: !bad.length ? "pass" : bad.every((r) => NOT_STARTED.test(r.message ?? "")) ? "couldn't run" : "fail", ...(bad.length ? { said: firstLine(bad[0].message) } : {}) });
     }
+    if (onSetup.length) out.setup = { files: on.files, tests: onSetup };
     mkdirSync(join(repo, ".codeistory"), { recursive: true });
-    if (out.results.length || existsSync(join(repo, FILE))) writeFileSync(join(repo, FILE), JSON.stringify(out));
+    if (out.results.length || onSetup.length || existsSync(join(repo, FILE))) writeFileSync(join(repo, FILE), JSON.stringify(out));
     const keys = (o: string) => [...new Set(out.results.filter((r) => r.outcome === o).map((r) => r.key))];
-    return { ran, passed: new Set(out.results.filter((r) => r.outcome === "pass").map((r) => `${r.file}::${r.name}`)).size, unstarted: keys("couldn't run"), failed: out.results.filter((r) => r.outcome === "fail").map((r) => r.key), note: note ?? (out.results.length < tests.length ? `${tests.length - out.results.length} of ${base.ref}'s tests gave no result` : null) };
+    const names = (xs: { file: string; name: string }[]) => new Set(xs.map((r) => `${r.file}::${r.name}`)).size;
+    return { ran: names(out.results), setup: apart.length ? { files: on.files, tests: onSetup, ran: names(apart.filter((t) => resultsOf(results, t).length)) } : null, passed: new Set(out.results.filter((r) => r.outcome === "pass").map((r) => `${r.file}::${r.name}`)).size, unstarted: keys("couldn't run"), failed: out.results.filter((r) => r.outcome === "fail").map((r) => r.key), note: note ?? (out.results.length < edited.length ? `${edited.length - out.results.length} of ${base.ref}'s tests gave no result` : null) };
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }

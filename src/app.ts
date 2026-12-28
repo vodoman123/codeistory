@@ -18,6 +18,7 @@
  * the criterion stays in progress.
  */
 
+import { inWords } from "./basetests.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as gitlog from "./gitlog.ts";
@@ -106,11 +107,12 @@ export const PAGE_KINDS = new Set(["page", "screen", "component", "layout"]);
 function becauseOf(c: CriterionView): string | undefined {
   const bad = c.evidence.find((e) => e.ok === false);
   if (!bad) return undefined;
-  const said = bad.said ? ` It stopped at: ${bad.said}` : "";
+  const words = inWords(bad.said);
+  const said = words ? ` ${words}` : "";
   const ref = bad.old ? /^(.+?)'s version of /.exec(bad.text)?.[1] : null;
   if (!ref) return `${bad.text.replace(/\.$/, "")}.${said}`;
   const now = c.evidence.some((e) => e.kind === "test" && !e.old && e.ok);
-  return `The test that proved this on ${ref} fails with this change${now ? ", and the test was changed so that it passes" : ""}.${said}`;
+  return `The test that proved this on ${ref} fails with this change${!now ? "" : bad.setup ? ". The test itself reads the same: what it shares with other tests was changed" : ", and the test was changed so that it passes"}.${said}`;
 }
 
 const lower = (s: string) => s.replace(/\.$/, "").replace(/^./, (x) => x.toLowerCase());

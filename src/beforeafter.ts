@@ -32,7 +32,7 @@ import { build } from "./indexer.ts";
 import { isTestPath } from "./parse.ts";
 import { copyRepo, relink, run, tail } from "./noticed.ts";
 import { difference, readPng, sideBySide, writePng, type Box } from "./png.ts";
-import { loadPlaywright, shotName, CONFIG_FILE, STATE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
+import { loadPlaywright, missingEnv, shotName, CONFIG_FILE, STATE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
 import { connect, UserError } from "./store.ts";
 import { bundleShots } from "./xcresult.ts";
 
@@ -223,7 +223,11 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
     throw new UserError(`${cfg ? `${CONFIG_FILE} doesn't say` : `No ${CONFIG_FILE} to say`} how to run the app. Add one of:\n  "compare": { "start": "npm run dev -- --port {port}" }           a web app (with its address under "apps": cis shots --init)\n  "compare": { "run": "<command>", "images": "<folder or .xcresult>" }   UI tests that save pictures`);
   }
   if (how.run && !how.images) throw new UserError(`"compare" has "run" but not "images": the folder (or .xcresult) the command saves its pictures in`);
-  if (!how.run) await loadPlaywright(repo, opts.playwright ?? process.env.CIS_PLAYWRIGHT); // before minutes of work: without it there are no pictures
+  // before minutes of work, and all of it at once: without these there are no pictures
+  if (!how.run) {
+    const wants = [await loadPlaywright(repo, opts.playwright ?? process.env.CIS_PLAYWRIGHT).then(() => null, (e: Error) => e.message), missingEnv(repo, cfg)].filter(Boolean);
+    if (wants.length) throw new UserError(wants.join("\n"));
+  }
   const notes: string[] = [];
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "cis-before-after-")));
   const interrupted = () => {

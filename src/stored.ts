@@ -87,6 +87,12 @@ function columns(body: string): Map<string, string> | null {
 }
 const list = (xs: string[]) => (xs.length > 8 ? `${xs.slice(0, 8).join(", ")} and ${xs.length - 8} more` : xs.join(", "));
 
+/** A statement put together in the code, with what isn't written there left open. */
+function plain(t: string): string {
+  const s = t.replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, "(set elsewhere in the code)");
+  return s.length > 140 ? `${s.slice(0, 139)}…` : s;
+}
+
 /** A Prisma schema's models, each with its fields. */
 function models(text: string): Map<string, { fields: Map<string, string>; at: number }> {
   const out = new Map<string, { fields: Map<string, string>; at: number }>();
@@ -153,7 +159,7 @@ export function storedChanges(repo: string, base: string): StoredChange[] {
         const altered = fresh.some((x) => x.kind === "alter" && x.table === s.table);
         put(s, `The table ${s.table} is made another way${d.length ? `: ${d.join("; ")}` : ""}${s.soft && !altered ? `. A database that already has it keeps the old one: nothing here alters it` : ""}`, true);
       }
-    } else if (s.kind === "alter") put(s, `The table ${s.table} is altered: ${s.text.length > 140 ? `${s.text.slice(0, 139)}…` : s.text}`, !isNew(s.table));
+    } else if (s.kind === "alter") put(s, `The table ${s.table} is altered: ${plain(s.text)}`, !isNew(s.table));
     else put(s, { drop: `The table ${s.table} is dropped, with what's in it`, copy: `Rows are copied into ${s.table}`, truncate: `The table ${s.table} is emptied`, delete: `Rows are deleted from ${s.table}`, update: `Rows already in ${s.table} are changed` }[s.kind], s.kind !== "copy" && !isNew(s.table));
   }
   // a table no longer made anywhere, and not dropped either

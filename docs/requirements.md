@@ -104,6 +104,10 @@ something passed, or the running app was captured and read, and nothing it depen
   GitHub Action, on save, or with `cis reqs verify --base`. If it fails, either the words should change or the code
   is wrong; if the new test is right, a person agrees to the requirement again. A version that can't start on the
   new code (something was renamed) is said, and isn't called a failure.
+- **A changed test setup is tried the same way.** When a branch changes a file that tests share, tests nobody edited run on
+  different ground. `cis reqs verify --base` and the GitHub Action also run those with the main branch's version of it, and
+  name the ones that pass here and fail there. That doesn't fail a criterion: the page lists them, for a person to say
+  whether the rule changed or the tests just needed another start.
 
 It can't tell a weak test from a strong one: a test that checks the wrong thing still passes.
 
@@ -130,7 +134,7 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
 `fixes #7`), or the one a changed requirement came from. When none is named it says that, rather than guessing.
 
 - **Agreed, and doesn't hold now.** Criteria that fail, and flows that are gone. Each says which test shows it, what that test
-  stopped at, and whether the test was changed so that it passes.
+  stopped at, and whether the test, or only what it shares with other tests, was changed so that it passes.
 - **Nobody asked for this.** Screens that look different and endpoints that answer differently, with no requirement
   behind them whose words changed: either none covers it, or the one that does reads as it did.
 - **What's stored changes.** Tables made, altered, rebuilt, emptied or dropped, and rows a migration changes or deletes:

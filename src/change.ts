@@ -13,6 +13,7 @@ import { changeRange } from "./card.ts";
 import { todos, type Todo } from "./questions.ts";
 import { meetings, type Meeting } from "./meet.ts";
 import { who } from "./agreed.ts";
+import { setupLine, setupOf, type Setup } from "./basetests.ts";
 import { settle } from "./reviewed.ts";
 import { coversOf, screensOf, type ScreenItem, type Screens, namesOfScreens } from "./screens.ts";
 import type { DB } from "./store.ts";
@@ -30,12 +31,13 @@ export interface ChangeView {
   tickets: { key: string; title: string | null; url: string | null; reqs: string[] }[] | null;
   words: (AcceptView & { agreed: boolean; twice: string[]; elsewhere: (Elsewhere & { line: string })[] })[]; // elsewhere: other branches that change it too
   built: { id: string; title: string; proved: number; of: number; checked: boolean }[]; // agreed before, and built here: something below is theirs
-  broken: { req: string; title: string; why: string; because: string[] }[]; // what was agreed and doesn't hold now
+  broken: { req: string; title: string; why: string; because: string[]; ids: string[]; unagreed: string | null }[]; // unagreed: those whose words now nobody agreed to; what was agreed and doesn't hold now
   screens: Screens;
   api: Apis;
   values: (ChangedValue & { used: string })[]; // numbers and switches that changed in the code: whose words didn't change first
   stored: StoredChange[]; // tables made, altered or dropped
   meet: (Omit<Meeting, "reqs"> & { reqs: { id: string; title: string }[] })[]; // new endpoints of two requirements that nobody has tried one after the other
+  setup: (Setup & { line: string }) | null; // tests nobody changed that pass only with a setup this branch changed
   apiLine: string;
   todos: Todo[]; // what was sent back and isn't done, and its tickets
 }
@@ -59,6 +61,9 @@ export function ticketsLine(v: Pick<ChangeView, "tickets">): string {
   return v.tickets.length ? `Asked for in ${v.tickets.map((t) => `${t.key}${t.title ? ` ${t.title}` : ""}`).join(", ")}` : "No ticket is named in this branch or its commits";
 }
 
+/** A rule can stop holding while its latest words still wait for someone: both are so, and saying one alone contradicts the other. */
+const unagreedSays = (ids: string[]) => (ids.length ? `Nobody has agreed to ${ids.join(", ")} as ${ids.length === 1 ? "it's" : "they're"} worded now: earlier words were agreed.` : null);
+
 export const changeView = (repo: string, db: DB, data?: AppData): Promise<ChangeView> => gitlog.oneLook(() => viewOf(repo, db, data));
 async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView> {
   const d = data ?? (await appData(repo, db));
@@ -78,12 +83,13 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     sentBack: d.change?.sentBack ?? 0,
     tickets: await askedIn(repo, db, d),
     words,
-    broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].join(" ") || r.why, because: r.criteria.filter((c) => c.state === "broken").flatMap((c) => c.because ?? []) })),
+    broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].map((x) => x.replace(/\.$/, "")).join(". ") || r.why, because: r.criteria.filter((c) => c.state === "broken").flatMap((c) => c.because ?? []), ids: r.criteria.filter((c) => c.state === "broken").map((c) => c.id), unagreed: unagreedSays(r.criteria.filter((c) => c.state === "broken" && r.unagreed.includes(c.id)).map((c) => c.id)) })),
     built: d.reqs.filter((r) => theirs.has(r.id)).map((r) => ({ id: r.id, title: r.title, proved: r.proved, of: r.of, checked: r.checked })),
     screens,
     api: { ...api, items: inWords(api.items, namesOfScreens(repo)) },
     values: changedValues(repo, db, sha, loadReqs(repo).filter((r) => r.status !== "rejected").map((r) => ({ ...r, changed: covers.some((c) => c.id === r.id && c.changed) }))).sort((a, b) => Number(a.reqs.some((r) => r.changed)) - Number(b.reqs.some((r) => r.changed))).map((x) => ({ ...x, used: x.reqs.length ? usedBy(x) : "" })),
     stored: storedChanges(repo, sha),
+    setup: ((s) => s && { ...s, line: setupLine(s, ref) })(setupOf(repo, db, baseOf(repo))),
     meet: meetings(repo, db, api.items.filter((i) => i.verdict === "new").map((i) => ({ endpoint: i.endpoint, reqs: d.reqs.filter((r) => i.names.some((n) => r.flows.some((f) => f.name === n))).map((r) => r.id) }))).map((m) => ({ ...m, reqs: m.reqs.map((id) => ({ id, title: d.reqs.find((r) => r.id === id)?.title ?? "" })) })),
     apiLine: apiLine(api),
     todos: todos(repo, db).filter((t) => !t.done || (t.about && ![...screens.items, ...api.items].some((i) => i.subject === t.about!.subject))),
@@ -186,11 +192,12 @@ export function renderChange(v: ChangeView): string {
     ...(i.shape ?? []).map((t) => `      ${t}`),
     ...(i.callers.length ? [`      called from ${i.callers.map(where).join(", ")}`] : i.verdict === "new" ? [] : ["      no call to it was found here (one that puts its address together from parts can't be seen)"]),
   ];
-  if (v.broken.length) out.push("", "Agreed, and doesn't hold now", ...v.broken.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`)]));
+  if (v.broken.length) out.push("", "Agreed, and doesn't hold now", ...v.broken.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`), ...(b.unagreed ? [`      ${b.unagreed}`] : [])]));
   const loose = v.screens.items.filter((i) => !i.asked.length);
   const looseApi = v.api.items.filter((i) => !i.asked.length);
   if (loose.length || looseApi.length) out.push("", "Nobody asked for this", ...loose.flatMap((i) => [screen(i), `      ${i.why}`]), ...looseApi.flatMap((i) => [...api(i), `      ${i.why}`]));
   if (v.stored.length) out.push("", "What's stored changes", ...v.stored.map((x) => `  ${x.existing ? "!" : "·"} ${x.what}.  ${x.path}:${x.at}`));
+  if (v.setup) out.push("", "Tests that pass only with a changed setup", `  ! ${v.setup.line}`, ...v.setup.tests.map((t) => `      ${t.name}${t.said ? `. It stopped at: ${t.said}` : ""}`));
   if (v.meet.length) out.push("", "New here, and no test was found that tries the second after the first", ...v.meet.flatMap((m) => [`  ! ${m.reqs.map((r) => `${r.id} ${r.title}`).join(", then ")}`, `      ${m.first}, then ${m.then}, which reads what the first saves (${m.table}, ${m.at})`]));
   if (v.values.length) out.push("", "Values that changed in the code (they may not show on a screen)", ...v.values.flatMap((x) => [`  · ${valueLine(x)}  ${x.path}:${x.at}`, ...(x.used ? [`      used by ${x.used}`] : [])]));
   for (const w of v.words) {

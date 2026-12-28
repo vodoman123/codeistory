@@ -109,6 +109,26 @@ function env(v: string, e: Record<string, string | undefined>): string {
     return e[n]!;
   });
 }
+/**
+ * What the config takes from the environment that isn't there, so it's said before minutes of work. Where a file in the
+ * repo sets it, that file is named; the value is never read out.
+ */
+export function missingEnv(repo: string, cfg: ShotsConfig, e: Record<string, string | undefined> = process.env): string | null {
+  const names = new Set<string>();
+  const walk = (v: unknown): void => {
+    if (typeof v === "string") {
+      const n = /^\$(\w+)$/.exec(v)?.[1];
+      if (n && e[n] === undefined) names.add(n);
+    } else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) if (k !== "api" && k !== "compare") walk(x);
+  };
+  walk(cfg);
+  if (!names.size) return null;
+  const sets = [".env.local", ".env", ".env.development"].find((f) => {
+    const p = join(repo, f);
+    return existsSync(p) && [...names].some((n) => new RegExp(`^\\s*(?:export\\s+)?${n}=`, "m").test(readFileSync(p, "utf8")));
+  });
+  return `${CONFIG_FILE} uses ${[...names].map((n) => `$${n}`).join(", ")}, which ${names.size === 1 ? "isn't" : "aren't"} set in the environment.${sets ? ` ${sets} has ${names.size === 1 ? "it" : "some"}: load that file in the same shell first (\`set -a; . ./${sets}; set +a\`).` : ""}`;
+}
 const envAll = <T extends Record<string, string>>(o: T | undefined, e: Record<string, string | undefined>) =>
   Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, env(v, e)]));
 

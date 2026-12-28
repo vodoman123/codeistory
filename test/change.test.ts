@@ -121,3 +121,18 @@ test("change: words already on main that nobody agreed to are shown, not just as
   await s.using((db) => accept(s.dir, db, "R-001"));
   assert.deepEqual(s.req().unagreed, []);
 });
+
+test("change: a screen two requirements cover is filed under the one reworded here, not one that was waiting before", async () => {
+  const { askers } = await import("../src/screens.ts");
+  const { missingEnv } = await import("../src/shots.ts");
+  const r = (id: string, here: boolean) => ({ id, title: id, flows: [], changed: true, here, planned: null });
+  assert.deepEqual(askers([r("R-001", false), r("R-002", true), r("R-003", true)], false, []).map((x) => x.id), ["R-002", "R-003", "R-001"]);
+  // what the pictures need from the environment, all of it before any work
+  const s = await change();
+  const cfg = { apps: {}, params: { id: "$ITEM" }, login: { fields: { "#pw": "$SHOP_PW" } }, api: { headers: { a: "$ONLY_API" } } } as never;
+  s.write(".env", "OTHER=1\nSHOP_PW=secret-value\n");
+  const says = missingEnv(s.dir, cfg, { ITEM: "1" })!;
+  assert.match(says, /uses \$SHOP_PW, which isn't set.*\.env has it/);
+  assert.doesNotMatch(says, /secret-value|ONLY_API/);
+  assert.equal(missingEnv(s.dir, cfg, { ITEM: "1", SHOP_PW: "x" }), null);
+});
