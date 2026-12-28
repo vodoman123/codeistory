@@ -195,6 +195,9 @@ main{flex:1;min-height:0;display:flex}
 .change h2.grp{font-size:18px;margin:40px 0 2px;padding-top:22px;border-top:1px solid var(--line)}
 .change h2.bad{color:var(--red)}
 .change .chg{margin-top:20px}
+.short{list-style:none;margin:16px 0 0;padding:0;font-size:14px}.short li{padding:4px 0}
+.link{background:none;border:0;padding:0;font:inherit;font-weight:600;color:var(--accent);cursor:pointer;text-align:left}
+.tech{margin-top:40px;padding-top:22px;border-top:1px solid var(--line)}.tech summary{cursor:pointer;font-size:14px}.tech summary b{font-size:18px}.tech h3{font-size:15px;margin:26px 0 2px}
 .crop{display:block;position:relative;overflow:hidden;width:100%;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:zoom-in}
 .crop img{display:block;width:100%}
 .ep{font-family:ui-monospace,Menlo,monospace;font-size:14px}
@@ -961,9 +964,9 @@ main{flex:1;min-height:0;display:flex}
   }
   function screenCard(s, stale) {
     var b = el("div", "chg"), h = el("div", "chg-h");
-    add(h, el("b", null, s.called || s.screen), s.called ? el("code", "muted", s.screen) : null, el("span", "tag2", s.verdict === "new" ? "New screen" : s.verdict === "removed" ? "Removed" : "Changed"), el("span", "cwhy", s.verdict === "changed" ? s.what : s.what.replace(/^(new|removed)(; )?/, ""))); b.appendChild(h);
+    add(h, el("b", null, s.called || s.screen), s.called ? el("code", "muted", s.screen) : null, el("span", "tag2", s.verdict === "new" ? "New screen" : s.verdict === "removed" ? "Removed" : "Changed"), el("span", "cwhy", s.verdict === "changed" ? (s.gone.length + s.came.length ? s.what.replace(/^[\d.]+% of it changed(; )?/, "") : s.what) : s.what.replace(/^(new|removed)(; )?/, ""))); b.appendChild(h);
     if (!s.asked.length) b.appendChild(el("div", "cwhy", s.why + "."));
-    if (s.asked.length > 1) b.appendChild(el("div", "cwhy", s.why + "."));
+    if (s.asked.length > 1) { var too = el("div", "cwhy", "Also in " + s.asked.slice(1).join(", ")); too.title = s.why; b.appendChild(too); }
     var ver = "?v=" + encodeURIComponent(s.print || s.screen);
     var ba = el("div", "ba"), whole = s.picture ? "/before-after/" + encodeURIComponent(s.picture) + ver : null;
     if (s.verdict === "new") ba.className = "ba one";
@@ -1009,7 +1012,7 @@ main{flex:1;min-height:0;display:flex}
     var b = el("div", "chg"), h = el("div", "chg-h");
     add(h, el("b", "ep", a.endpoint), el("span", "tag2", a.verdict === "new" ? "New endpoint" : a.verdict === "removed" ? "Removed" : "Changed"), el("span", "cwhy", a.at + (a.source !== "code" ? ", as that file declares it" : ""))); b.appendChild(h);
     if (!a.asked.length) b.appendChild(el("div", "cwhy", a.why + "."));
-    if (a.asked.length > 1) b.appendChild(el("div", "cwhy", a.why + "."));
+    if (a.asked.length) b.appendChild(el("div", "cwhy", a.why + "."));
     if (a.shape && a.shape.length) { var sh = el("ul", "apid"); a.shape.forEach(function (t) { sh.appendChild(el("li", null, t)); }); b.appendChild(sh); }
     if (a.verdict === "changed") {
       var ul = el("ul", "apid"), all = a.changes.slice().sort(function (x, y) { return (y.users.length ? 1 : 0) - (x.users.length ? 1 : 0); }), most = 8;
@@ -1019,7 +1022,7 @@ main{flex:1;min-height:0;display:flex}
       add(b, ul, more || null);
     }
     if (a.callers.length) b.appendChild(add(el("div", "cwhy", a.verdict === "removed" ? "Still called from " : "Called from "), usesOf(a.callers, 4)));
-    else b.appendChild(el("div", "cwhy", "No call to it was found here. One that puts its address together from parts, or is in another repo, can't be seen."));
+    else b.appendChild(el("div", "cwhy", a.verdict === "removed" ? "No call to it was found here." : "What calls it couldn't be read from the code: the address may be put together from parts, or the caller may be in another repo."));
     saidBefore(b, a);
     function say(decision, done) { return function (note, met) { return answered(api("/api/change/api", { subject: a.subject, print: a.print, decision: decision, note: note || undefined, met: met }), decision === "agreed" && note ? done + ". Your note is on the to-do list" : done); }; }
     b.appendChild(answerRow("a " + a.subject + a.print, a.state, a.by, say("agreed", "Agreed to " + a.endpoint), say("sent back", "Sent back to the agent"), a.asks, true));
@@ -1059,10 +1062,11 @@ main{flex:1;min-height:0;display:flex}
     var st = v.agreed ? "agreed" : v.sentBack ? "sent back" : "open";
     if (v.sentBack) w.appendChild(el("div", "saidwas", "“" + v.sentBack.note + "”"));
     if (!r.of) { var none = el("p", "muted", "It doesn't say what it must do yet: "), go = el("a", null, "add a criterion"); go.href = "#r/" + r.id; w.appendChild(add(none, go, document.createTextNode(" to agree to it."))); return w; }
-    w.appendChild(answerRow("r " + r.id, st, v.agreed ? "" : "", function () { return answered(api("/api/reqs/" + r.id + "/accept", { seen: { title: r.title, outcome: r.outcome, criteria: r.criteria.map(function (c) { return { id: c.id, text: c.text }; }) } }), "Agreed to " + r.id); }, function (note) { return answered(api("/api/reqs/" + r.id + "/sendback", { note: note }), "Sent back to the agent"); }));
+    w.appendChild(answerRow("r " + r.id, st, v.agreed && r.agreedBy ? r.agreedBy.by + " on " + r.agreedBy.at.slice(0, 10) : "", function () { return answered(api("/api/reqs/" + r.id + "/accept", { seen: { title: r.title, outcome: r.outcome, criteria: r.criteria.map(function (c) { return { id: c.id, text: c.text }; }) } }), "Agreed to " + r.id); }, function (note) { return answered(api("/api/reqs/" + r.id + "/sendback", { note: note }), "Sent back to the agent"); }));
     return w;
   }
   var changeAt = 0; // only the newest request draws
+  var techOpen = false; // the part for an engineer, as it was left
   function changePage() {
     var m = $("main"), was = m.querySelector(".change") ? m.firstChild.scrollTop : 0, mine = ++changeAt;
     if (!m.querySelector(".change")) { m.innerHTML = ""; m.appendChild(add(el("div", "scroll"), add(el("div", "np change"), el("div", "muted", "Reading the change…")))); }
@@ -1071,8 +1075,8 @@ main{flex:1;min-height:0;display:flex}
       var sc = el("div", "scroll"), w = el("div", "np change"); sc.appendChild(w);
       m.innerHTML = ""; m.appendChild(sc);
       if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
-      var S = v.screens, A = v.api, stale = S.state !== "ready";
-      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "")));
+      var S = v.screens, A = v.api, stale = S.state !== "ready", partToo = A.items.filter(function (i) { return i.asked.length && i.state === "open"; }).length;
+      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" + (partToo ? ", " + (partToo === v.open ? "all" : partToo) + " of them for an engineer" : "") : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "")));
       if (v.tickets) {
         var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
         v.tickets.forEach(function (t, i) {
@@ -1080,6 +1084,24 @@ main{flex:1;min-height:0;display:flex}
           var a = el(t.url && /^https?:/.test(t.url) ? "a" : "span", null, t.key + (t.title ? " " + t.title : "")); if (a.tagName === "A") { a.href = t.url; a.target = "_blank"; a.rel = "noopener"; } asked.appendChild(a);
         });
         w.appendChild(asked);
+      }
+      // in short: what changed, the most first, each a click away
+      var part = A.items.filter(function (i) { return i.asked.length; }), partOpen = part.filter(function (i) { return i.state === "open"; }).length, existing = v.stored.filter(function (x) { return x.existing; }).length;
+      var many = function (n, a) { return n + " " + a + (n === 1 ? "" : "s"); }, screensOf = function (id) { return S.items.filter(function (i) { return i.asked[0] === id; }).length; };
+      var ruleCount = function (x) { return x.changed.length + x.removed.length + x.about.length; };
+      var techSays = [v.stored.length ? (existing ? "changes data that's already stored" : many(v.stored.length, "new table")) : "", part.length ? many(part.length, "endpoint") + (partOpen ? ", " + partOpen + " to answer" : "") : ""].filter(Boolean).join(" · ");
+      var words = v.words.slice().sort(function (x, y) { return (x.agreed ? 1 : 0) - (y.agreed ? 1 : 0) || ruleCount(y) - ruleCount(x); });
+      if (words.length + v.built.length > 1) {
+        var short = el("ul", "short"), jump = function (name, says, to) { var li = el("li"), b = el("button", "link", name); b.onclick = function () { var t = [].filter.call(w.querySelectorAll("h2,summary"), function (h) { return h.textContent.indexOf(to) === 0; })[0]; if (!t) return; if (t.tagName === "SUMMARY") t.parentNode.open = true; t.scrollIntoView(); }; short.appendChild(add(li, b, el("span", "muted", " " + says))); return li; };
+        words.forEach(function (x) {
+          var n = function (k) { return x.changed.filter(function (c) { return c.kind === k; }).length; }, sc = screensOf(x.req.id);
+          var li = jump(x.req.title, [n("added") ? many(n("added"), "new rule") : "", n("changed") ? many(n("changed"), "rule") + " reworded" : "", x.removed.length ? many(x.removed.length, "rule") + " removed" : "", sc ? many(sc, "screen") : "", x.agreed ? "words agreed" : x.sentBack ? "sent back" : "words waiting for you"].filter(Boolean).join(" · "), x.req.id + " ");
+          // its title may not say what's new: the first of its new rules do
+          x.changed.filter(function (c) { return c.kind === "added"; }).slice(0, 2).forEach(function (c) { var t = c.words.map(function (p) { return p.op === "-" ? "" : p.t; }).join(""); li.appendChild(el("div", "cwhy", "New: " + (t.length > 130 ? t.slice(0, 130).replace(/\s+\S*$/, "") + "…" : t))); });
+        });
+        v.built.forEach(function (b) { var sc = screensOf(b.id); if (sc) jump(b.title, "agreed before, built here · " + many(sc, "screen"), b.id + " "); });
+        if (techSays) jump("For an engineer", techSays, "For an engineer");
+        w.appendChild(short);
       }
       // where the pictures stand, and a way to take them
       var sh = v.shooting, bar = el("div", "banner" + (sh.error ? " red" : "")), acts = el("span", "acts");
@@ -1103,10 +1125,6 @@ main{flex:1;min-height:0;display:flex}
       }
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
       if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
-      if (v.stored.length) {
-        section("What's stored changes", v.stored.some(function (x) { return x.existing; }) ? "Putting the old code back doesn't undo what this does to data that's already there. Try it on a copy first." : "New tables only: nothing already stored changes.");
-        v.stored.forEach(function (x) { w.appendChild(add(el("div", "chg"), el("div", null, x.what + "."), el("code", "muted", x.path + ":" + x.at))); });
-      }
       if (v.values.length) {
         section("Values that changed in the code", "Limits, prices, times and switches. They may not show on any screen.");
         v.values.forEach(function (x) {
@@ -1119,7 +1137,7 @@ main{flex:1;min-height:0;display:flex}
           c.appendChild(add(row, no, what));
         });
       }
-      v.words.forEach(function (x) {
+      words.forEach(function (x) {
         section(x.req.id + " " + x.req.title, (x.req.of ? provedText(x.req) : "New") + (x.agreed ? "" : " · its words are waiting for you"));
         x.twice.forEach(function (t) { w.appendChild(el("div", "banner", t)); });
         x.elsewhere.forEach(function (e) {
@@ -1133,13 +1151,21 @@ main{flex:1;min-height:0;display:flex}
         });
         w.appendChild(wordsCard(x, v.base.ref));
         S.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
-        A.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); });
       });
       v.built.forEach(function (b) {
+        if (!S.items.some(function (i) { return i.asked[0] === b.id; })) return; // only endpoints: below, with the rest
         section(b.id + " " + b.title, "Agreed before, built here · " + provedText(b));
         S.items.filter(function (i) { return i.asked[0] === b.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
-        A.items.filter(function (i) { return i.asked[0] === b.id; }).forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); });
       });
+      if (v.stored.length || part.length) {
+        var tech = el("details", "tech"), sum = el("summary"); tech.open = techOpen; tech.ontoggle = function () { techOpen = tech.open; };
+        add(sum, el("b", null, "For an engineer"), el("span", "muted", " " + techSays)); tech.appendChild(sum); w.appendChild(tech);
+        if (v.stored.length) {
+          add(tech, el("h3", null, "What's stored changes"), el("p", "muted", existing ? "Putting the old code back doesn't undo what this does to data that's already there. Try it on a copy first." : "New tables only: nothing already stored changes."));
+          v.stored.forEach(function (x) { tech.appendChild(add(el("div", "chg"), el("div", null, x.what + "."), el("code", "muted", x.path + ":" + x.at))); });
+        }
+        if (part.length) { tech.appendChild(el("h3", null, "What the API takes and answers")); part.forEach(function (i) { tech.appendChild(apiCard(i, v.base.ref)); }); }
+      }
       var lost = A.unread.filter(function (u) { return u.touched; });
       if (S.unread.length || lost.length) { section("Couldn't be compared"); lost.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", "ep", u.endpoint)), el("div", "muted", "Its code changed. " + u.why))); }); S.unread.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", null, u.called || u.screen)), el("div", "muted", u.what))); }); }
       if (v.todos.length) { section("To do", "What was sent back or decided, until the code shows it's done."); v.todos.forEach(function (x) { w.appendChild(todoRow(x)); }); }

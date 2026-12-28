@@ -123,6 +123,9 @@ on the pull request is what says who agreed.
 
 **This change** in `cis serve` (`cis change` in the terminal, the `change` tool for an agent) lists what a branch does:
 
+It opens with a line for each changed requirement: how many rules are new, reworded or removed, how many screens, the first
+of its new rules, and whether its words wait for an answer. Those that do come first, then the ones that changed most.
+
 In a repo that uses tickets, the page also says which one asked: a ticket named in the branch or its commits (`PAY-12`,
 `fixes #7`), or the one a changed requirement came from. When none is named it says that, rather than guessing.
 
@@ -138,10 +141,12 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
   whose code uses it. These needn't show on any screen, and tests rarely say them. There's nothing to agree to; **Not
   this** sends back the requirement it belongs to. Sample data, scripts and sizes in the layout aren't listed.
 - **Agreed before, built here.** Screens and endpoints that are new, and that a requirement agreed earlier already listed.
-- **Each changed requirement**, its words, screens and endpoints together.
+- **Each changed requirement**, its words and screens together.
   When another branch that isn't merged yet changes the same requirement, it says so: which criteria, whether both change
   the same words, and whether both gave the same number to two different new ones, which would let one's test pass for the
   other. It reads the branches this repository has, of the last 30 days, and fetches nothing.
+- **For an engineer**, folded: what's stored changes, and what the endpoints of those requirements take and answer. They
+  still take an answer, and the page counts them apart. An endpoint nobody asked for isn't in here: it's at the top.
 - **What looks the same**, and what couldn't be compared or wasn't looked at.
 
 **Take the pictures** runs [`cis before-after`](screens.md#before-and-after). A requirement covers a screen when it
