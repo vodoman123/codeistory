@@ -1100,8 +1100,9 @@ main{flex:1;min-height:0;display:flex}
       var sc = el("div", "scroll"), w = el("div", "np change"); sc.appendChild(w);
       m.innerHTML = ""; m.appendChild(sc);
       if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
+      var toBuild = v.decided.filter(function (x) { return x.todo && !x.todo.done; }), builtNow = v.decided.filter(function (x) { return x.todo && x.todo.done; }), leftBe = v.decided.filter(function (x) { return !x.answer; });
       var openApi = v.api.items.filter(function (i) { return i.state === "open"; }).length, mineN = v.open - openApi - v.openBefore, firstN = v.leftOpen.filter(function (x) { return x.first; }).length, S = v.screens, A = v.api, stale = S.state !== "ready", brokenN = v.broken.filter(function (b) { return !b.fresh; }).reduce(function (n, b) { return n + Math.max(b.ids.length, 1); }, 0), partToo = openApi;
-      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? (mineN ? mineN + " to agree to" : "nothing for you to agree to") + (partToo ? ", " + partToo + " for an engineer" : "") + (v.openBefore ? ", " + v.openBefore + " from before this branch" : "") : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "") + (firstN ? " · " + firstN + " to decide before it goes out" : "") + (v.leftOpen.length > firstN ? " · " + (v.leftOpen.length - firstN) + " left open for you" : "") + (brokenN ? " · " + brokenN + (brokenN === 1 ? " thing agreed before doesn't hold now" : " things agreed before don't hold now") : "")), v.open ? el("p", "muted", "Your answers are saved under the name git has here: " + v.as + ".") : null);
+      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? (mineN ? mineN + " to agree to" : "nothing for you to agree to") + (partToo ? ", " + partToo + " for an engineer" : "") + (v.openBefore ? ", " + v.openBefore + " from before this branch" : "") : "nothing waiting for an answer") + (toBuild.length ? " · " + toBuild.length + " you decided, not built yet" : "") + (v.sentBack ? " · " + v.sentBack + " sent back" : "") + (firstN ? " · " + firstN + " to decide before it goes out" : "") + (v.leftOpen.length > firstN ? " · " + (v.leftOpen.length - firstN) + " left open for you" : "") + (brokenN ? " · " + brokenN + (brokenN === 1 ? " thing agreed before doesn't hold now" : " things agreed before don't hold now") : "")), v.open ? el("p", "muted", "Your answers are saved under the name git has here: " + v.as + ".") : null);
       if (v.tickets) {
         var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
         v.tickets.forEach(function (t, i) {
@@ -1111,7 +1112,7 @@ main{flex:1;min-height:0;display:flex}
         w.appendChild(asked);
       }
       // in short: what changed, the most first, each a click away
-      var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
+      var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length && !i.refuses; }), refuse = A.items.filter(function (i) { return !i.asked.length && i.refuses; });
       var part = A.items.filter(function (i) { return i.asked.length; }), partOpen = part.filter(function (i) { return i.state === "open"; }).length, existing = v.stored.filter(function (x) { return x.existing; }).length;
       var many = function (n, a) { return n + " " + a + (n === 1 ? "" : "s"); }, screensOf = function (id) { return S.items.filter(function (i) { return i.asked[0] === id; }).length; };
       var ruleCount = function (x) { return x.changed.length + x.removed.length + x.about.length; }; // what was already there comes last
@@ -1142,8 +1143,10 @@ main{flex:1;min-height:0;display:flex}
       }
       if (short.childNodes.length) {
         v.built.forEach(function (b) { var sc = screensOf(b.id); if (sc) jump(b.title, "agreed before, built here · " + many(sc, "screen"), b.id); });
+        if (refuse.length) jump("Now also refused", many(refuse.length, "thing") + " people could do before, for a reason no rule here gives", "refuse");
         if (asks.length && looseApi.length) jump(many(looseApi.length, "endpoint") + (looseApi.length === 1 ? " changes" : " change") + " that no rule here covers", "for an engineer", "tech");
         if (techSays) jump("For an engineer", techSays, "tech");
+        if (v.decided.length) jump("What you decided", [toBuild.length ? toBuild.length + " not built yet" : "", builtNow.length ? builtNow.length + " built" : "", leftBe.length ? leftBe.length + " left as " + (leftBe.length === 1 ? "it is" : "they are") : ""].filter(Boolean).join(" · "), "decided");
         if (old.length) jump("From before this branch", many(old.length, "requirement") + " nobody has agreed to", "old");
         w.appendChild(short);
       }
@@ -1158,12 +1161,14 @@ main{flex:1;min-height:0;display:flex}
         w.appendChild(bar);
       }
       function section(title, sub, cls, key) { var h = el("h2", "grp" + (cls ? " " + cls : ""), title); if (key) h.dataset.at = key; w.appendChild(h); if (sub) w.appendChild(el("p", "muted", sub)); }
+      // "POST /api/items/[id]/on-us" → "on us": the last part of the address that's a word
+      function doing(e) { return (e.split(" ")[1].split("/").filter(function (x) { return x && !/^[:\[{<]/.test(x); }).pop() || e).replace(/[-_]/g, " "); }
       function openCard(x) {
         var c = add(el("div", "chg"), el("div", null, x.says), el("div", "cwhy", x.title));
         var row = el("div", "answer"), what = el("input", "note"), send = el("button", "btn", "Send"), leave = el("button", "btn ghost", "Leave it as it is");
         what.placeholder = "What should happen? The agent gets it as its next instruction"; what.setAttribute("aria-label", "What should happen: " + x.says);
         var say = function (text, done) { send.disabled = leave.disabled = true; answered(api("/api/reqs/" + x.req + "/open", { item: x.text, answer: text }), done); };
-        send.onclick = function () { if (!what.value.trim()) { what.focus(); return; } say(what.value.trim(), "Sent to the agent"); };
+        send.onclick = function () { if (!what.value.trim()) { what.focus(); return; } say(what.value.trim(), "Saved for the agent to build"); };
         leave.onclick = function () { say("", "Left as it is"); };
         return add(c, add(row, send, leave, what));
       }
@@ -1214,6 +1219,26 @@ main{flex:1;min-height:0;display:flex}
       if (firsts.length) { section("Decide before it goes out", "Whoever built it says these would hurt people who already use it.", "bad"); firsts.forEach(function (x) { w.appendChild(openCard(x)); }); }
       var unplaced = later.filter(function (x) { return askOfOpen(x) === undefined; });
       if (unplaced.length) { section("Left open for you", firsts.length ? "These can wait: it works as each one says until you answer." : "What came up while this was built, and wasn't decided."); unplaced.forEach(function (x) { w.appendChild(openCard(x)); }); }
+      if (refuse.length) {
+        section("Now also refused", "What people could do before, and is now turned down in some cases. No rule here says so.", null, "refuse");
+        var bySays = {}; refuse.forEach(function (i) { var k = i.refuses.join("” or “"); (bySays[k] = bySays[k] || []).push(i); });
+        Object.keys(bySays).forEach(function (k) {
+          var c = el("div", "chg"), d = el("details", "cwhy also"), some = bySays[k], open1 = some.filter(function (i) { return i.state === "open"; });
+          add(c, el("div", null, k ? "“" + k + "”" : "Its words couldn't be read."), el("div", "cwhy", some.map(function (i) { return doing(i.endpoint); }).join(", ")));
+          if (open1.length > 1) { var all = el("button", "btn", "Agree to all " + open1.length); all.onclick = function () { all.disabled = true; answered(open1.reduce(function (p, i) { return p.then(function () { return api("/api/change/api", { subject: i.subject, print: i.print, decision: "agreed" }); }); }, Promise.resolve()), "Agreed to " + open1.length + " endpoints"); }; c.appendChild(add(el("div", "answer"), all)); }
+          d.appendChild(el("summary", null, some.length === 1 ? "Answer it, or see where it is in the code" : "One by one")); some.forEach(function (i) { d.appendChild(apiCard(i, v.base.ref)); }); w.appendChild(add(c, d));
+        });
+      }
+      if (v.decided.length) {
+        section("What you decided", toBuild.length ? "The agent builds from this list: ask it to go on. Each stays here until a rule says it and a test proves that rule." : null, null, "decided");
+        var decidedCard = function (x) {
+          var again = el("button", "btn ghost sm", "Ask me again"), c = el("div", "chg");
+          again.onclick = function () { again.disabled = true; answered(api("/api/reqs/" + x.req + "/open", { item: x.question, again: true }), "It's open again"); };
+          return add(c, el("div", "cwhy", x.question), el("div", null, x.answer || "Left as it is."), add(el("div", "cwhy", x.by + ", " + x.at + (x.rules.length ? " · " + x.rules.join(", ") + (x.todo && x.todo.done ? " says it, and passes a test" : " should say it, and isn't proved yet") : "") + " "), again));
+        };
+        toBuild.forEach(function (x) { w.appendChild(decidedCard(x)); });
+        [[builtNow, " built"], [leftBe, " left as " + (leftBe.length === 1 ? "it is" : "they are")]].forEach(function (p) { if (!p[0].length) return; var d = el("details", "cwhy also"); d.appendChild(el("summary", null, p[0].length + p[1])); p[0].forEach(function (x) { d.appendChild(decidedCard(x)); }); w.appendChild(d); });
+      }
       if (loose.length || (looseApi.length && !asks.length)) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); putScreens(loose); if (!asks.length) looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
       // drawn differently, and every rule that covers it was there before: never only inside a fold
       var oldIds = old.map(function (x) { return x.req.id; }), oldScreens = S.items.filter(function (i) { return oldIds.indexOf(i.asked[0]) >= 0 && !(by && by.screens[i.subject]); });
@@ -1272,8 +1297,7 @@ main{flex:1;min-height:0;display:flex}
       }
       if (v.meet.length) {
         section("Nobody has tried these together", "Two features that are new here: one reads what the other saves, and no test was found that uses the second after the first. Say what should happen, if it matters.");
-        // "POST /api/items/[id]/on-us" → "on us": the last part of the address that's a word
-        var step = function (e) { return (e.split(" ")[1].split("/").filter(function (x) { return x && !/^[:\[{<]/.test(x); }).pop() || e).replace(/[-_]/g, " "); };
+        var step = doing;
         v.meet.forEach(function (m) {
           var c = add(el("div", "chg"), add(el("div", null, "First "), el("b", null, step(m.first)), el("span", null, " (" + m.reqs[0].title + "), then "), el("b", null, step(m.then)), el("span", null, " (" + m.reqs[1].title + ")")), el("code", "muted", m.first + ", then " + m.then));
           var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Send");

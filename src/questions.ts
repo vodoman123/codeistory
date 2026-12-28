@@ -18,7 +18,7 @@
 
 import { loadApiAnswers, loadScreenAnswers, recordPutRight, type Ask } from "./agreed.ts";
 import { apisOf } from "./api.ts";
-import { loadSent, sentBackOf } from "./accept.ts";
+import { loadSent, readDecided, type Decided } from "./accept.ts";
 import { loadWorkTickets, todoId, type WorkTicket } from "./todo-tickets.ts";
 import { coversOf, screensOf, type Covers } from "./screens.ts";
 import { createHash } from "node:crypto";
@@ -403,6 +403,7 @@ export interface Todo {
   done: boolean;
   why: string;
   about?: { kind: "screen" | "api"; subject: string; note: string }; // the screen or endpoint that was sent back
+  decided?: Decided; // the answer to something left open that this comes from
   ticket: WorkTicket | null; // its own ticket, when someone made one
 }
 /** A person says a sent-back screen or endpoint has been dealt with. */
@@ -420,7 +421,7 @@ export function todos(repo: string, db: DB): Todo[] {
   const finish = (ts: Work[]): Todo[] => ts.map((t) => ({ ...t, ticket: tickets.get(t.id) ?? null })).sort((a, b) => Number(a.done) - Number(b.done));
   let seen: Coverage | null = null;
   const covOf = () => (seen ??= coverage(repo, db)); // once for all of it
-  const back = [...wordsBack(repo, db, covOf), ...screenWork(repo, covOf)];
+  const back = [...answered(repo, covOf), ...wordsBack(repo, covOf), ...screenWork(repo, covOf)];
   if (!Object.keys(decided).length) return finish(back);
   const cov = covOf();
   const state = (key?: string) => {
@@ -445,10 +446,22 @@ export function todos(repo: string, db: DB): Todo[] {
   }
   return finish([...out, ...back]);
 }
+/** What a person answered to something left open: done once a rule says it and a test proves that rule. */
+function answered(repo: string, covOf: () => Coverage): Work[] {
+  return loadReqs(repo).flatMap((r) => (r.status === "rejected" ? [] : (r.decided ?? [])).flatMap((line) => {
+    const d = readDecided(line);
+    if (!d?.answer) return [];
+    const proved = (rule: string) => {
+      const [rid, cid] = rule.includes("/") ? rule.split("/") : [r.id, rule];
+      return covOf().reqs.find((x) => x.id === rid)?.criteria.find((c) => c.id === cid)?.state === "verified";
+    };
+    return [{ id: todoId("fix", r.id, d.question), kind: "fix" as const, text: `${r.id}: About “${d.question}”: ${d.answer}`, req: r.id, done: d.rules.length > 0 && d.rules.every(proved), why: `${d.by} decided on ${d.at}`, decided: d }];
+  }));
+}
 /** Requirements a person sent back, until the code changes. */
-function wordsBack(repo: string, db: DB, covOf: () => Coverage): Work[] {
+function wordsBack(repo: string, covOf: () => Coverage): Work[] {
   const now = (id: string) => covOf().reqs.find((r) => r.id === id)?.hashNow ?? "not here any more";
-  return Object.entries(loadSent(repo)).map(([req, s]) => ({ id: todoId("fix", req, s.note), kind: "fix", text: `${req}: ${s.note}`, req, done: !sentBackOf(repo, db, req, now(req)), why: "sent back" }));
+  return Object.entries(loadSent(repo)).flatMap(([req, all]) => all.map((s) => ({ id: todoId("fix", req, s.note), kind: "fix", text: `${req}: ${s.note}`, req, done: s.hash !== now(req), why: "sent back" })));
 }
 /** Screens a person sent back, until they come out differently (src/screens.ts). */
 function screenWork(repo: string, covOf: () => Coverage): Work[] {

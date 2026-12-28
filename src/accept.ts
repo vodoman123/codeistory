@@ -117,19 +117,31 @@ export async function acceptView(repo: string, db: DB, id: string, data?: { reqs
   return { req, base, about, changed, removed, unchanged: unchanged.filter((c) => !waiting.some((x) => x.id === c.id)), waiting, sentBack: sentBackOf(repo, db, id, req.hash) };
 }
 
-export function loadSent(repo: string): Record<string, { at: string; note: string; hash: string }> {
+interface Sent {
+  at: string;
+  note: string;
+  hash: string;
+}
+/** What was said about each requirement and may still be to do: more than one thing can be. */
+export function loadSent(repo: string): Record<string, Sent[]> {
   try {
-    return JSON.parse(readFileSync(join(repo, SENT_FILE), "utf8"));
+    const kept = JSON.parse(readFileSync(join(repo, SENT_FILE), "utf8")) as Record<string, Sent | Sent[]>;
+    return Object.fromEntries(Object.entries(kept).map(([id, s]) => [id, Array.isArray(s) ? s : [s]]));
   } catch {
     return {};
   }
 }
 /** Sent back, and the code hasn't changed since: the agent hasn't acted on it yet. */
 export function sentBackOf(repo: string, db: DB, id: string, hash?: string): { at: string; note: string } | null {
-  const s = loadSent(repo)[id];
-  if (!s) return null;
+  const all = loadSent(repo)[id];
+  if (!all) return null;
   const now = hash ?? coverage(repo, db).reqs.find((r) => r.id === id)?.hashNow;
-  return now === s.hash ? { at: s.at, note: s.note } : null;
+  return standing(all, now);
+}
+/** Of what was sent back, what the code hasn't changed since. */
+export function standing(all: Sent[] | undefined, now: string | undefined): { at: string; note: string } | null {
+  const still = (all ?? []).filter((s) => s.hash === now);
+  return still.length ? { at: still.at(-1)!.at, note: still.map((s) => s.note).join(" / ") } : null;
 }
 
 export function sendBack(repo: string, db: DB, id: string, note: string) {
@@ -143,21 +155,49 @@ export function sendBack(repo: string, db: DB, id: string, note: string) {
   saveReq(repo, r);
   const hash = coverage(repo, db).reqs.find((x) => x.id === id)?.hashNow ?? "";
   const all = loadSent(repo);
-  all[id] = { at: new Date().toISOString(), note: text, hash };
+  // what was said before and nobody acted on yet still stands
+  all[id] = [...(all[id] ?? []).filter((s) => s.hash === hash && s.note !== text), { at: new Date().toISOString(), note: text, hash }];
   mkdirSync(join(repo, ".codeistory"), { recursive: true });
   writeFileSync(join(repo, SENT_FILE), JSON.stringify(all, null, 1));
   return r;
 }
 
-/** What was left open for a person, settled: an answer is the agent's next instruction; none means it stays as it is. */
+/** What a person said to something left open: a line of `## Decided` in the requirement's file. */
+export interface Decided {
+  question: string;
+  answer: string | null; // null: it stays as it is
+  by: string;
+  at: string; // the day
+  rules: string[]; // the criteria that say it now, named by whoever built it: "A6", "R-012/A7"
+}
+const LEAVE = "Leave it as it is";
+const flat = (t: string) => t.replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
+export function readDecided(line: string): Decided | null {
+  const m = /^(.*?)\s*\*\*((?:(?!\*\*).)+)\*\*\s*\((.+), (\d{4}-\d\d-\d\d)\)(?:\s*(?:→|->)\s*(.+))?$/.exec(line);
+  if (!m) return null;
+  return { question: m[1], answer: m[2] === LEAVE ? null : m[2], by: m[3], at: m[4], rules: m[5]?.match(/(?:R-\d+\/)?A\d+/g) ?? [] };
+}
+
+/** What was left open for a person, settled: an answer is work for the agent until a rule says it; none means it stays as it is. */
 export function settleOpen(repo: string, db: DB, id: string, item: string, answer: string) {
   const r = loadReqs(repo).find((x) => x.id === id);
   if (!r) throw new UserError(`no requirement ${id}`);
   if (!r.leftOpen?.includes(item)) throw new UserError("that isn't open any more: reload the page.");
   r.leftOpen = r.leftOpen.filter((x) => x !== item);
-  if (!answer.trim()) r.notes = `${r.notes ? r.notes.trim() + "\n\n" : ""}Left as it is, ${who(repo)} said on ${new Date().toISOString().slice(0, 10)}: ${item}`;
+  r.decided = [...(r.decided ?? []), `${flat(item)} **${flat(answer) || LEAVE}** (${who(repo)}, ${new Date().toISOString().slice(0, 10)})`];
   saveReq(repo, r);
-  return answer.trim() ? sendBack(repo, db, id, `About “${item}”: ${answer.trim()}`) : r;
+  return r;
+}
+
+/** Someone thought again: what they decided is asked anew. */
+export function askAgain(repo: string, id: string, question: string) {
+  const r = loadReqs(repo).find((x) => x.id === id);
+  const line = r?.decided?.find((l) => readDecided(l)?.question === question);
+  if (!r || !line) throw new UserError("that isn't there any more: reload the page.");
+  r.decided = r.decided!.filter((l) => l !== line);
+  r.leftOpen = [...(r.leftOpen ?? []), question];
+  saveReq(repo, r);
+  return r;
 }
 
 /** `seen`: the words the person was looking at, so that agreeing is never to others. */

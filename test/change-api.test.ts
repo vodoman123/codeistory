@@ -57,3 +57,24 @@ test("change: API differences are listed by who asked, and answered; a refusal i
   assert.throws(() => answer(list, "agreed"), /changed since you opened/);
   assert.deepEqual(work(), [["GET /items: Keep size", true]]);
 });
+
+test("change: endpoints that only gained a refusal are apart from what nobody asked for; any other difference isn't", async () => {
+  await initParsers();
+  const s = await shop();
+  const route = (inside: string) => `app.post("/items/:id/keep", (req, res) => { ${inside} res.json({ ok: true }); });\nexport default app;`;
+  s.edit("src/server.js", "export default app;", route(""));
+  await s.index();
+  s.git("add", "-A");
+  s.git("commit", "-qm", "keep");
+  s.git("checkout", "-qb", "x");
+  const view = async () => (await s.index(), s.using(async (db) => (await refreshApi(s.dir, db), changeView(s.dir, db))));
+  s.edit("src/server.js", route(""), route('if (req.params.id === "0") return res.status(409).json({ error: "The shop is closed." });'));
+  const v = await view();
+  assert.deepEqual(v.api.items.map((i) => [i.endpoint, i.refuses]), [["POST /items/:id/keep", ["The shop is closed."]]]);
+  assert.match(renderChange(v), /Now also refused, and no rule here says so/);
+  assert.doesNotMatch(renderChange(v), /Nobody asked for this/);
+  s.edit("src/server.js", "res.json({ ok: true })", "res.json({ done: true })");
+  const more = await view();
+  assert.equal(more.api.items[0].refuses, null);
+  assert.match(renderChange(more), /Nobody asked for this/);
+});
