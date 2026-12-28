@@ -44,7 +44,10 @@ The file is worth committing, so nobody has to do this again. Tell the user you 
    the console is a bug you just made: fix it and run again before going on.
 3. Show the user the pictures, or their paths if you can't, with a few words on each. Say which screens look the
    same only if it matters. The page it names has them all, in one file that can be sent to anyone.
-4. For a pull request, list the screens that changed in the description. GitHub's command line can't attach
+4. If the repo has requirements (`reqs/`), say the same pictures are waiting for an answer on the page: `cis serve`, then
+   This change. Screens it lists under "Nobody asked for this" are ones you changed without being asked: undo them, or
+   say why they're there. Agreeing is the person's to do, never yours.
+5. For a pull request, list the screens that changed in the description. GitHub's command line can't attach
    pictures: say the files are ready to drag in, and never upload them anywhere else.
 
 "The same when opened" doesn't cover what shows after a click or a tap: if that's what you changed, say it wasn't

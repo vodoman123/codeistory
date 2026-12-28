@@ -81,6 +81,8 @@ Commands:
                                    what a change does to the screens: runs the app as it was and as it is now, in
                                    copies, and makes a side-by-side picture of each screen that looks different
                                    ("compare" in codeistory.shots.json says how to run it)
+  change                           what this branch changes in words and screens, who asked for each, and what still
+                                   needs a person's answer (given on the page: cis serve, then This change)
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
   docs --backtest                  were doc comments that later got fixed flagged before the fix?
@@ -775,6 +777,14 @@ export async function main(argv: string[]): Promise<number> {
       const r = await beforeAfter(repo, resolveRange(repo, rest[0]), { screens: values.screen, app: values.app, allowRemote: values["allow-remote"], say: (s) => process.stderr.write(s + "\n") });
       if (values.json) printJson(r);
       else print(`\n${renderBeforeAfter(r)}`);
+      return 0;
+    }
+    case "change": {
+      const { changeView, renderChange } = await import("./change.ts");
+      await initParsers();
+      const v = await changeView(repo, connect(repo));
+      if (values.json) printJson(v);
+      else print(renderChange(v));
       return 0;
     }
     case "noticed": {

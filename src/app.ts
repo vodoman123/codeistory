@@ -59,6 +59,8 @@ export interface AppReq {
   flowsMissing: string[];
   unagreed: string[]; // words nobody has agreed to
   editedTests: string[]; // what the main branch's version of a test edited here says, until a person agrees to the edit
+  edited: boolean; // its words differ from the base branch's
+  hash: string; // of its flows' code
   gone: string[]; // flows that carried it out when it was agreed, and aren't there now
   criteria: AppCriterion[];
   alarms: { tool: string; name: string; state: string | null; watches: string }[];
@@ -71,7 +73,7 @@ export interface AppReq {
 }
 export interface InboxItem {
   group: "broken" | "needs";
-  kind: "failing" | "gone" | "alarm" | "draft" | "empty" | "question" | "conflict" | "accept";
+  kind: "failing" | "gone" | "alarm" | "draft" | "empty" | "question" | "conflict" | "accept" | "change";
   title: string;
   sub: string;
   req: string | null;
@@ -85,6 +87,8 @@ export interface AppData {
   inbox: InboxItem[];
   counts: Record<State, number>;
   flows: { total: number; covered: number };
+  /** What this branch changes that a person can see (#change), and how much of it needs an answer. */
+  change: { open: number; unasked: number; screens: import("./screens.ts").Screens["state"] } | null;
   /** A project started from requirements (#67): its journeys in build order, and what to build next. */
   track: { name: string; journeys: { name: string; reqs: string[] }[]; next: { id: string; journey: string } | null; proved: number; criteria: number; ready: import("./ready.ts").LaunchReady | null } | null;
   /** cis new, before its requirements are confirmed: the description, the draft and its questions. */
@@ -197,6 +201,8 @@ function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; h
       .map((f) => ({ name: f.name, kind: f.kind, path: f.path, line: f.line, screen: screenOf(f), bad: r.criteria.some((c) => c.state === "failing" && (c.at.some((a) => a.split(":")[0] === f.path) || (!c.at.length && r.flowsFound.length === 1))) }))
       .sort((a, b) => Number(!PAGE_KINDS.has(a.kind)) - Number(!PAGE_KINDS.has(b.kind))),
     flowsMissing: r.flowsMissing,
+    edited: false,
+    hash: r.hashNow,
     gone: r.gone,
     unagreed: r.unagreed,
     editedTests: r.criteria.flatMap((c) => c.evidence.filter((e) => e.old).map((e) => `${c.id}: ${e.text}`)),
@@ -208,6 +214,10 @@ function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; h
     answers: [],
   };
 }
+
+/** Whether a requirement's words are part of this change: edited here, or waiting for a person. Drafts have their own place. */
+export const inChange = (r: AppReq) => r.status !== "inferred" && (r.status === "changed" || r.status === "proposed" || r.unagreed.length > 0 || r.edited);
+export const agreedNow = (r: AppReq) => r.status === "confirmed" && !r.unagreed.length;
 
 export async function appData(repo: string, db: DB, opts: { app?: string } = {}): Promise<AppData> {
   const cov = coverage(repo, db, opts);
@@ -230,7 +240,16 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
     for (const f of r.gone) inbox.push({ group: "broken", kind: "gone", title: `${f} is gone`, sub: `${r.id} ${r.title} · agreed, and removed or renamed since. If that's right, change the requirement and agree to it again`, req: r.id, criterion: null, question: null });
     for (const a of r.alarms.filter((x) => x.state === "firing")) inbox.push({ group: "broken", kind: "alarm", title: `${a.name} is firing`, sub: `${r.id} ${r.title} · ${a.tool}`, req: r.id, criterion: null, question: null });
   }
-  // then what only a person can decide
+  // then what only a person can decide: first, what this branch does to the screens
+  const { screensOf, coversOf } = await import("./screens.ts");
+  const { covers, edited } = coversOf(repo, reqs);
+  const sc = screensOf(repo, covers);
+  const openScreens = sc.state === "ready" ? sc.items.filter((x) => x.state === "open") : [];
+  for (const r of reqs) r.edited = edited.has(r.id);
+  const words = reqs.filter(inChange);
+  const change = sc.items.length || sc.same.length || words.length || sc.touched ? { open: openScreens.length + words.filter((r) => !agreedNow(r)).length, unasked: openScreens.filter((x) => !x.asked.length).length, screens: sc.state } : null;
+  if (openScreens.length) inbox.push({ group: "needs", kind: "change", title: `This branch changes ${openScreens.length} screen${openScreens.length === 1 ? "" : "s"}`, sub: `${change!.unasked ? `${change!.unasked} nobody asked for` : "all part of a changed requirement"} · agree or send each back`, req: null, criterion: null, question: null });
+  else if (sc.state === "stale" && sc.items.length) inbox.push({ group: "needs", kind: "change", title: "See what this branch does to the screens now", sub: `The pictures are old. ${sc.why}`, req: null, criterion: null, question: null });
   for (const r of reqs.filter((x) => x.state === "needs")) {
     if (r.status === "changed") {
       inbox.push({ group: "needs", kind: "accept", title: `Accept the change to ${r.id}: ${r.title}`, sub: `built and proved · ${r.proved} of ${r.of} criteria`, req: r.id, criterion: null, question: null });
@@ -273,5 +292,5 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
   const track = j ? { name: j.name, journeys: j.journeys, next: N.nextToBuild(j, states), proved: inTrack.reduce((n, r) => n + r.proved, 0), criteria: inTrack.reduce((n, r) => n + r.of, 0), ready } : null;
   const np = N.loadNew(repo);
   const draft = np && !np.confirmed ? { name: np.name, description: np.description, journeys: np.draft ? N.applied(np) : null, questions: np.draft?.questions ?? [] } : null;
-  return { repo: repo.split("/").pop() ?? repo, reqs, inbox, counts, flows: { total: cov.totals.flows, covered: cov.totals.covered }, track, draft };
+  return { repo: repo.split("/").pop() ?? repo, reqs, inbox, counts, flows: { total: cov.totals.flows, covered: cov.totals.covered }, change, track, draft };
 }

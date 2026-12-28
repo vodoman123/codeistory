@@ -1,0 +1,74 @@
+/** One page for a change: its words and screens, and who asked for each. */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { accept } from "../src/accept.ts";
+import { appData } from "../src/app.ts";
+import { renderChange } from "../src/change.ts";
+import { change, page } from "./helpers/screens.ts";
+
+test("change: words and screens on one list; the screens nobody asked for come first, and say why", async () => {
+  const s = await change();
+  s.edit(s.REQ, "answers 403 and the item stays", "answers 404");
+  for (const p of ["index", "items", "remove"]) s.edit(`pages/${p}.tsx`, "<p>", "<p>New. ");
+  await s.index();
+  assert.equal((await s.view()).screens.state, "none", "nothing photographed yet, and it says so");
+  s.shoot({ "/": [10, 90], "/items": [10, 90], "/remove": [10, 90], "/about": [10, 10] });
+  const v = await s.view();
+  assert.equal(v.screens.state, "ready");
+  assert.deepEqual(v.screens.items.map((x) => [x.screen, x.asked.join()]), [["/", ""], ["/items", ""], ["/remove", "R-001"]]);
+  assert.match(v.screens.items[0].why, /No requirement covers this screen/);
+  assert.match(v.screens.items[1].why, /R-002 covers this screen, and its words didn't change/);
+  assert.deepEqual(v.screens.same, ["/about"]);
+  assert.deepEqual(v.words.map((w) => [w.req.id, w.agreed, w.changed.map((c) => c.id).join()]), [["R-001", false, "A1"]]);
+  assert.equal(v.open, 4);
+  const text = renderChange(v);
+  assert.ok(text.indexOf("Nobody asked for this") < text.indexOf("R-001"), text);
+  const d = await s.using((db) => appData(s.dir, db));
+  assert.equal(d.change?.open, 4);
+  assert.match(d.inbox.find((i) => i.kind === "change")!.title, /3 screens/);
+  assert.match(d.inbox.find((i) => i.kind === "change")!.sub, /2 nobody asked for/);
+});
+
+test("change: a refactor shows nothing to decide; an error, a skipped screen or no setup is never 'the same'", async () => {
+  const s = await change();
+  s.edit("src/unrelated.js", "1", "1 + 0");
+  await s.index();
+  s.shoot({ "/": [10, 10], "/items": [10, 10], "/remove": [10, 10] });
+  let v = await s.view();
+  assert.deepEqual([v.open, v.words.length, v.screens.items.length, v.screens.same.length], [0, 0, 0, 3]);
+  assert.match(renderChange(v), /All 3 screens look the same when opened/);
+  assert.equal((await s.using((db) => appData(s.dir, db))).inbox.filter((i) => i.kind === "change").length, 0);
+  s.shoot({ "/": [10, 10] }, ["/"]);
+  v = await s.view();
+  assert.match(renderChange(v), /Only \/ was looked at/);
+  rmSync(join(s.dir, "codeistory.shots.json"));
+  rmSync(join(s.dir, ".codeistory/before-after"), { recursive: true });
+  v = await s.view();
+  assert.equal(v.screens.state, "unset");
+  assert.match(renderChange(v), /Screens weren't looked at/);
+});
+
+test("change: new and removed screens are agreed to as well; agreeing to words is to the words on the page", async () => {
+  const s = await change();
+  s.edit(s.REQ, "answers 403", "answers 404");
+  s.write("pages/new.tsx", page("New", "New"));
+  rmSync(join(s.dir, "pages/index.tsx"));
+  await s.index();
+  s.shoot({ "/": [10, null], "/new": [null, 90] });
+  assert.deepEqual((await s.view()).screens.items.map((x) => [x.screen, x.verdict]).sort(), [["/", "removed"], ["/new", "new"]]);
+  await s.decide("/", "agreed");
+  await s.decide("/new", "agreed");
+  let v = await s.view();
+  assert.equal(v.open, 1);
+  const seen = v.words[0].req;
+  s.edit(s.REQ, "answers 404", "answers 410");
+  assert.throws(() => s.using((db) => accept(s.dir, db, "R-001", seen)), /changed since you opened/);
+  v = await s.view();
+  s.using((db) => accept(s.dir, db, "R-001", v.words[0].req));
+  v = await s.view();
+  assert.deepEqual([v.open, v.words[0].agreed], [0, true]);
+  assert.ok(existsSync(join(s.dir, "reqs/agreed")));
+});

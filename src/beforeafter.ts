@@ -21,10 +21,12 @@ import { cpSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { keptPicture, loadScreenAnswers, print } from "./agreed.ts";
 import type { CardRange } from "./card.ts";
 import * as gitlog from "./gitlog.ts";
 import { build } from "./indexer.ts";
-import { copyRepo, run, tail } from "./noticed.ts";
+import { isTestPath } from "./parse.ts";
+import { copyRepo, relink, run, tail } from "./noticed.ts";
 import { difference, readPng, sideBySide, writePng, type Box } from "./png.ts";
 import { CONFIG_FILE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
 import { connect, UserError } from "./store.ts";
@@ -43,6 +45,9 @@ export interface Compared {
   picture: string | null; // both sides in one image
   moves: boolean; // part of it changes by itself, and was left out
   notes: string[];
+  print?: string; // fingerprints of the two pictures
+  printBefore?: string;
+  like?: string; // the last answered picture, when this one differs only in what moves by itself
 }
 export interface BeforeAfter {
   from: string;
@@ -52,6 +57,11 @@ export interface BeforeAfter {
   page: string;
   notes: string[];
   seconds: number;
+  app: string | null; // of a web app
+  base: string; // the commit it was compared with
+  files: Record<string, string> | null; // what differed from it then, when it's of the working tree
+  only: string[] | null; // the screens asked for, when not all
+  taken: string;
 }
 
 export interface Taken {
@@ -60,6 +70,22 @@ export interface Taken {
   again?: string | null;
   status?: number | null; // what the page answered
   note?: string;
+}
+
+// words, notes, tests and our own files don't change what the app looks like
+const NOT_APP = /^(reqs\/|\.github\/|\.codeistory\/|codeistory[.-])|\.(md|mdx?|txt)$/i;
+/** The app's files that differ from a commit, with what's in them now. */
+export function appFiles(repo: string, base: string): Record<string, string> {
+  const changed = gitlog.git(repo, ["diff", "--name-only", "-z", "--no-renames", base], false).split("\0").concat(gitlog.untrackedFiles(repo));
+  return Object.fromEntries(
+    [...new Set(changed)].filter((p) => p && !NOT_APP.test(p) && !isTestPath(p)).sort().map((p) => {
+      try {
+        return [p, print(join(repo, p))];
+      } catch {
+        return [p, "gone"];
+      }
+    }),
+  );
 }
 
 const freePort = () =>
@@ -120,6 +146,7 @@ function checkout(repo: string, sha: string, dir: string, notes: string[]): { st
   for (const r of roots) {
     const modules = join(repo, r, "node_modules");
     if (existsSync(modules)) cpSync(modules, join(dir, r, "node_modules"), { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+    relink(modules, join(dir, r, "node_modules"));
     for (const l of LOCKS) {
       const [a, b] = [join(repo, r, l), join(dir, r, l)].map((p) => (existsSync(p) ? readFileSync(p, "utf8") : null));
       if (a !== b && (a !== null || b !== null)) stale = true;
@@ -165,6 +192,7 @@ export interface Options {
 
 export async function beforeAfter(repo: string, range: CardRange, opts: Options = {}): Promise<BeforeAfter> {
   const at = Date.now();
+  const files = range.head ? undefined : appFiles(repo, range.base); // before copying: an edit meanwhile makes them old
   const say = opts.say ?? (() => {});
   const cfg = loadConfig(repo);
   const how = cfg?.compare;
@@ -197,9 +225,10 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
       if (!r.ok) throw new UserError(`\`${how.install}\` failed for the version before:\n${tail(r.output)}`);
     } else if (stale) notes[notes.length - 1] += ` Both sides ran with today's; set "install" (such as "npm ci") under "compare" if that matters.`;
 
-    const taken = how.start ? await photograph(repo, sides, cfg, opts, notes, say) : await fromTests(sides, how as { run: string; images: string }, say);
+    let app: string | null = null;
+    const taken = how.start ? await photograph(repo, sides, cfg, opts, notes, say, (a) => (app = a)) : await fromTests(sides, how as { run: string; images: string }, say);
     say("Comparing…");
-    return report(repo, range, taken, how, notes, at);
+    return report(repo, range, taken, how, notes, at, { app, only: opts.screens, files });
   } finally {
     process.removeListener("SIGINT", interrupted);
     process.removeListener("SIGTERM", interrupted);
@@ -208,7 +237,7 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
 }
 
 /** A web app: start each side in turn on the same port, and open every screen. */
-async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts: Options, notes: string[], say: (s: string) => void): Promise<Taken[][]> {
+async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts: Options, notes: string[], say: (s: string) => void, ran: (app: string) => void): Promise<Taken[][]> {
   const how = cfg.compare!;
   const apps = Object.keys(cfg.apps ?? {});
   const port = await freePort();
@@ -233,6 +262,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
         }
         throw new UserError(`No screens in '${app}'. With screens: ${withScreens.join(", ") || "none"}`);
       }
+      ran(app);
       writeFileSync(join(side, CONFIG_FILE), JSON.stringify({ ...cfg, apps: { ...cfg.apps, [app]: `http://localhost:${port}` } }));
       const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180);
       try {
@@ -288,10 +318,11 @@ async function fromTests(sides: string[], how: { run: string; images: string; cw
   return taken;
 }
 
-export function report(repo: string, range: CardRange, [before, after]: Taken[][], how: NonNullable<ShotsConfig["compare"]>, notes: string[], at: number): BeforeAfter {
+export function report(repo: string, range: CardRange, [before, after]: Taken[][], how: NonNullable<ShotsConfig["compare"]>, notes: string[], at: number, of: { app?: string | null; only?: string[]; files?: Record<string, string> } = {}): BeforeAfter {
   const out = join(repo, OUT_DIR);
   rmSync(out, { recursive: true, force: true }); // only ever holds what this command wrote
   mkdirSync(out, { recursive: true });
+  const answers = loadScreenAnswers(repo);
   const names = [...new Set([...after, ...before].map((t) => t.screen))];
   const used = new Set<string>();
   const screens = names.map((screen): Compared => {
@@ -322,6 +353,13 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
         c.moves = !!again && difference(pa, again).pixels >= 20;
         c.verdict = d.pixels >= 20 ? "changed" : "same"; // fewer is a stray edge, not something a person would see
         [c.share, c.box] = [d.share, d.box];
+        // answered already? The same screen can come out a little different when part of it moves
+        const said = answers.get(of.app ? `${of.app} ${screen}` : screen)?.after;
+        const kept = said ? keptPicture(repo, said, extname(c.after)) : null;
+        if (kept && c.verdict === "changed" && existsSync(kept)) {
+          const p = readPng(readFileSync(kept));
+          if (p && difference(p, pa, { moving: again, ignoreTop: how.ignoreTop }).pixels < 20) c.like = said!;
+        }
       } else c.verdict = fa!.equals(fb!) ? "same" : "couldn't compare";
     } else if (!b && c.after) c.verdict = "new";
     else if (!a && c.before) c.verdict = "removed";
@@ -329,11 +367,13 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
       c.picture = join(out, `${slug}.png`);
       writeFileSync(c.picture, writePng(sideBySide(pb, pa, c.verdict === "changed" ? c.box : null)));
     }
+    if (c.before) c.printBefore = print(c.before);
+    if (c.after) c.print = print(c.after);
     return c;
   });
   const order: Verdict[] = ["changed", "new", "removed", "couldn't compare", "same"];
   screens.sort((x, y) => order.indexOf(x.verdict) - order.indexOf(y.verdict) || (y.share ?? 0) - (x.share ?? 0));
-  const res: BeforeAfter = { from: range.base.startsWith(range.baseRef) ? range.baseRef : `${range.baseRef} (${range.base.slice(0, 7)})`, to: range.headRef, opened: !!how.start, screens, page: join(out, "index.html"), notes, seconds: Math.round((Date.now() - at) / 1000) };
+  const res: BeforeAfter = { from: range.base.startsWith(range.baseRef) ? range.baseRef : `${range.baseRef} (${range.base.slice(0, 7)})`, to: range.headRef, opened: !!how.start, screens, page: join(out, "index.html"), notes, seconds: Math.round((Date.now() - at) / 1000), app: of.app ?? null, base: range.base, files: range.head ? null : (of.files ?? appFiles(repo, range.base)), only: of.only?.length ? of.only : null, taken: new Date(at).toISOString() };
   writeFileSync(res.page, page(res));
   writeFileSync(join(out, "result.json"), JSON.stringify(res, null, 1));
   return res;
@@ -358,7 +398,7 @@ ${same.length ? `<h2>Looks the same${r.opened ? " when opened" : ""}</h2><p>${sa
 </body></html>`;
 }
 
-function what(s: Compared): string {
+export function what(s: Compared): string {
   const pct = s.share === null ? "" : s.share < 0.001 ? "less than 0.1%" : `${(s.share * 100).toFixed(1)}%`;
   return [s.verdict === "changed" ? `${pct} of it changed` : s.verdict, ...(s.moves ? ["part of it moves by itself and wasn't counted"] : []), ...s.notes].join("; ");
 }
