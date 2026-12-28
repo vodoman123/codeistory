@@ -18,7 +18,7 @@ const junit = (r: string, names: string[], fail: string[] = []) => {
 test("test results: a partial run keeps the others; an edit elsewhere doesn't make them stale; a reworded criterion needs its test again", async () => {
   const r = mkdtempSync(join(tmpdir(), "cis-results-"));
   execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
-  const files: Record<string, string> = { "app/main.py": MAIN, "app/other.py": "def helper():\n    return 3\n", "tests/test_x.py": "def test_r001_a1_items():\n    pass\n\ndef test_r002_a1_users():\n    pass\n" };
+  const files: Record<string, string> = { "app/main.py": MAIN, "app/other.py": "def helper():\n    return 3\n", "tests/test_x.py": "def test_r001_a1_items():\n    assert True\n\ndef test_r002_a1_users():\n    assert True\n" };
   for (const [p, t] of Object.entries(files)) {
     mkdirSync(dirname(join(r, p)), { recursive: true });
     writeFileSync(join(r, p), t);

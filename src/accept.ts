@@ -10,6 +10,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { baseOf } from "./basetests.ts";
 import { appData, type AppCriterion, type AppReq, type Proof } from "./app.ts";
 import { coverage, loadReqs, parseReq, saveReq, setStatus } from "./reqs.ts";
 import { shotsBefore } from "./shots.ts";
@@ -51,19 +52,7 @@ function git(repo: string, args: string[]): string | null {
     return null;
   }
 }
-/** Where this branch started from: the merge base with the default branch (or HEAD on it). */
-export function baseOf(repo: string): { ref: string; sha: string; branch: string | null } {
-  const branch = git(repo, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const remoteHead = git(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  // the local default branch first: it's where agreed requirements live, and it may be ahead of the remote
-  const local = remoteHead?.replace(/^origin\//, "");
-  const candidates = [local, "main", "master", remoteHead, "origin/main", "origin/master"].filter((x): x is string => !!x && !!git(repo, ["rev-parse", "--verify", "--quiet", x]));
-  for (const ref of candidates) {
-    const mb = git(repo, ["merge-base", "HEAD", ref]);
-    if (mb) return { ref, sha: mb, branch };
-  }
-  return { ref: "HEAD", sha: git(repo, ["rev-parse", "HEAD"]) ?? "HEAD", branch };
-}
+export { baseOf };
 
 export interface AcceptView {
   req: AppReq;
@@ -151,20 +140,28 @@ export interface Outcome {
   proved: number;
   of: number;
   failing: string[]; // criteria that fail
+  why: string[]; // what a reader couldn't see from the test report: the base branch's version of an edited test
   changes: { id: string; kind: "changed" | "added" | "removed"; words: Word[] }[];
   accepted: boolean | null; // its words changed here: has a person accepted it (status confirmed)? null: nothing to accept
+  agreedBy: string | null; // the name on the latest agreement: a claim, not proof of who
+  gone: string[]; // flows it had when agreed, which this change removed
   codeOnly: boolean; // its code changed, its words didn't
 }
 
 /** What a change does to agreed outcomes: the requirements it touches, their words against the base, their proof. */
 export function outcomeReview(repo: string, db: DB, base: string, ids: string[]): Outcome[] {
   if (!ids.length) return [];
-  const cov = coverage(repo, db);
+  const cov = coverage(repo, db, { base: { ref: "the base branch", sha: base, branch: null } });
+  // what this change takes out: a flow it removed is its doing; one that was already missing isn't
+  const takenOut = [git(repo, ["diff", "-U0", "--no-renames", base]) ?? ""].flatMap((d) => d.split("\n").filter((l) => l.startsWith("-"))).join("\n").toLowerCase();
+  const byThis = (flow: string) => (flow.split(/[^\w-]+/).filter((w, i, all) => w.length > 1 && !new RegExp(`[:{\\[]${w}`).test(flow) && (i > 0 || all.length === 1)).pop() ?? flow).toLowerCase();
   const out: Outcome[] = [];
   for (const r of cov.reqs.filter((x) => ids.includes(x.id))) {
     const oldText = git(repo, ["show", `${base}:${r.path}`]);
     const old = oldText ? parseReq(oldText, r.path) : null;
     const changes: Outcome["changes"] = [];
+    if (old && old.title !== r.title) changes.push({ id: "Title", kind: "changed", words: wordDiff(old.title, r.title) });
+    if (old && old.outcome.trim() !== r.outcome.trim()) changes.push({ id: "Outcome", kind: "changed", words: wordDiff(old.outcome.trim(), r.outcome.trim()) });
     for (const c of r.criteria) {
       const was = old?.criteria.find((x) => x.id === c.id);
       if (!was || was.text.trim() !== c.text.trim()) changes.push({ id: c.id, kind: was ? "changed" : "added", words: wordDiff(was?.text ?? "", c.text) });
@@ -177,8 +174,12 @@ export function outcomeReview(repo: string, db: DB, base: string, ids: string[])
       proved: r.verified,
       of: r.criteria.length,
       failing: r.criteria.filter((c) => c.state === "failing").map((c) => c.id),
+      why: r.criteria.flatMap((c) => c.evidence.filter((e) => e.old).map((e) => `${r.id} ${c.id}: ${e.text}`)),
       changes,
-      accepted: changes.length || !old ? r.status === "confirmed" : null,
+      // the status in the file isn't enough: these exact words have to be on record as agreed (src/agreed.ts)
+      accepted: changes.length || !old || r.unagreed.length ? r.status === "confirmed" : null,
+      agreedBy: r.agreedBy?.by ?? null,
+      gone: r.gone.filter((f) => takenOut.includes(byThis(f))),
       codeOnly: !changes.length && !!old,
     });
   }

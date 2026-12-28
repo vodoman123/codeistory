@@ -14,6 +14,7 @@
  *              done (/codeistory:build hands it to the agent). Done means every criterion proved.
  */
 
+import { agree } from "./agreed.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -212,6 +213,7 @@ export function confirmNew(repo: string, opts: { commit?: boolean } = {}): { wri
       };
       r.path = pathFor(r);
       saveReq(repo, r);
+      agree(repo, r, []);
       reqs.push(r);
       ids[d.key] = r.id;
       written.push(r.path);

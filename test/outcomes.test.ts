@@ -18,7 +18,7 @@ test("outcome review: the PR comment leads with what changes for agreed requirem
   git("init", "-q", "-b", "main");
   git("config", "user.email", "t@t");
   git("config", "user.name", "t");
-  for (const [p, t] of Object.entries({ "app/main.py": MAIN, "tests/test_items.py": "def test_r001_a1_lists():\n    pass\n", ".gitignore": ".codeistory/\n" })) {
+  for (const [p, t] of Object.entries({ "app/main.py": MAIN, "tests/test_items.py": "def test_r001_a1_lists():\n    assert True\n", ".gitignore": ".codeistory/\n" })) {
     mkdirSync(dirname(join(r, p)), { recursive: true });
     writeFileSync(join(r, p), t);
   }

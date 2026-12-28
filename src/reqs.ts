@@ -25,22 +25,33 @@
  * Evidence per criterion: tests that name it (R-012/A1, test_r012_a1_…) and their results from a JUnit report;
  * a model's verdict on the code, a screenshot or an API response, checked against the lines it cites and kept
  * only while the code and captures are unchanged; for metrics, whether the flow emits it and an alert watches it.
+ *
+ * "Verified" is decided here, once, for the app, the terminal and the pull request. It needs something codeistory
+ * ran or read itself: a test that has a check in it and passed since anything it or the feature uses last changed.
+ * One failing match fails it. A model's word alone never does. On a branch, a test that was edited while its
+ * criterion's words weren't has to pass as the main branch has it too (src/basetests.ts). And nothing is verified
+ * for a flow that has gone.
  * Coverage runs both ways: flows no confirmed requirement covers, requirements with no flow, criteria with no
  * evidence. Drift: flows whose code changed since their requirement was confirmed.
  */
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, extname, join, relative } from "node:path";
+import { agree, differing, loadAgreed, wordsOf } from "./agreed.ts";
 import { emittedNames, findRules, matchAlerts } from "./alerts.ts";
+import { baseOf, changedTests, loadBaseResults, type BaseRef } from "./basetests.ts";
 import { chartKey } from "./chart.ts";
+import { changedAfter, dataFiles, reachOf } from "./depends.ts";
 import { e2eFlowSync, renderE2E, type E2E } from "./e2e.ts";
 import { current } from "./infer.ts";
 import { loadMonitors } from "./monitors.ts";
 import { globalHandlers, readinessOfFlow } from "./readiness.ts";
 import { loadShots, SHOTS_DIR, type Shot } from "./shots.ts";
 import { bundleResults } from "./xcresult.ts";
+import { git, revParse, showFile } from "./gitlog.ts";
 import { UserError, type DB } from "./store.ts";
+import { hasCheck } from "./testbody.ts";
 import * as views from "./views.ts";
 
 export const REQS_DIR = "reqs";
@@ -315,42 +326,42 @@ export interface TestRef {
   name: string;
   keys: string[];
 }
-export function testsNaming(repo: string, db: DB): TestRef[] {
+/** The tests in a file whose own names carry an ID. A comment beside a test doesn't count: link it with `tests:`. */
+export function namedIn(text: string, file: string): TestRef[] {
+  if (!/[Rr]-?\d{3}/.test(text)) return [];
   const out: TestRef[] = [];
-  const tests = (db.prepare("SELECT path FROM files WHERE is_test = 1").all() as { path: string }[]).map((r) => r.path);
-  for (const p of tests) {
-    let t = "";
-    try {
-      t = readFileSync(join(repo, p), "utf8");
-    } catch {
-      continue;
-    }
-    if (!/[Rr]-?\d{3}/.test(t)) continue;
-    const lines = t.split("\n");
-    lines.forEach((line, i) => {
-      const def = /^\s*(?:async\s+)?def\s+(test\w*)|\b(?:it|test)\(\s*['"`]([^'"`]+)/.exec(line);
-      if (!def) return;
-      const name = def[1] ?? def[2];
-      // the test's name, or a comment or docstring right next to it
-      const near = [lines[i - 1] ?? "", line, lines[i + 1] ?? "", lines[i + 2] ?? ""].join(" ");
-      const keys = idsIn(name).length ? idsIn(name) : idsIn(near);
-      if (keys.length) out.push({ file: p, line: i + 1, name, keys });
-    });
-  }
+  text.split("\n").forEach((line, i) => {
+    const def = /^\s*(?:async\s+)?def\s+(test\w*)|\b(?:it|test)\(\s*(['"`])((?:\\.|(?!\2).)+)\2/.exec(line);
+    if (!def) return;
+    const name = def[1] ?? def[3].replace(/\\(.)/g, "$1");
+    const keys = idsIn(name);
+    if (keys.length) out.push({ file, line: i + 1, name, keys });
+  });
   return out;
+}
+export function testsNaming(repo: string, db: DB): TestRef[] {
+  const tests = (db.prepare("SELECT path FROM files WHERE is_test = 1").all() as { path: string }[]).map((r) => r.path);
+  return tests.flatMap((p) => {
+    try {
+      return namedIn(readFileSync(join(repo, p), "utf8"), p);
+    } catch {
+      return [];
+    }
+  });
 }
 
 /** "backend/tests/api/test_items.py::test_delete_item" → where that test is defined. */
 export function testRef(repo: string, ref: string): TestRef | null {
   const [file, name] = ref.split("::");
   if (!file || !name) return null;
-  let t = "";
   try {
-    t = readFileSync(join(repo, file), "utf8");
+    return testIn(readFileSync(join(repo, file), "utf8"), file, name);
   } catch {
     return null;
   }
-  const lines = t.split("\n");
+}
+export function testIn(text: string, file: string, name: string): TestRef | null {
+  const lines = text.split("\n");
   const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Swift and Kotlin name a test method by its class: ShopTests.testBuy → func testBuy() / fun `buys a pack`()
   const method = /\.(swift|kts?)$/.test(file) ? name.split(".").pop()! : name;
@@ -363,6 +374,7 @@ export interface TestResult {
   name: string;
   file: string | null;
   status: "pass" | "fail" | "skip";
+  message?: string; // why it failed, the start of it
 }
 const RESULTS = join(".codeistory", "req-test-results.json");
 /** Test outcomes from JUnit XML (pytest --junitxml, Vitest/Jest/Playwright junit reporters). Kept for later runs. */
@@ -371,9 +383,16 @@ function codeHash(db: DB): string {
   const rows = db.prepare("SELECT path, blob FROM file_cache ORDER BY path").all() as { path: string; blob: string }[];
   return createHash("sha1").update(rows.map((r) => `${r.path}:${r.blob}`).join("\n")).digest("hex").slice(0, 16);
 }
-export function readJunit(repo: string, paths: string[], db?: DB): TestResult[] {
+const unescape = (s: string) => s.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(\w+));/g, (m, d, h, n) => (d ? String.fromCodePoint(Number(d)) : h ? String.fromCodePoint(parseInt(h, 16)) : ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" } as Record<string, string>)[n] ?? m));
+/**
+ * `justRan`: the tests ran in this same job, on this checkout (CI). Otherwise a file changed since a report was
+ * written wasn't what its tests ran against, and those results say nothing about it.
+ */
+export function readJunit(repo: string, paths: string[], db?: DB, opts: { justRan?: boolean } = {}): TestResult[] {
   const out: TestResult[] = [];
+  let written = Infinity;
   for (const p of paths) {
+    written = Math.min(written, statSync(p).mtimeMs);
     if (/\.xcresult\/?$/.test(p)) {
       // an Xcode result bundle: each XCTest's result, named "<Suite> <test>" like a JUnit classname + name
       out.push(...bundleResults(p));
@@ -381,9 +400,12 @@ export function readJunit(repo: string, paths: string[], db?: DB): TestResult[] 
     }
     const x = readFileSync(p, "utf8");
     for (const m of x.matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
-      const attr = (k: string) => new RegExp(`\\b${k}="([^"]*)"`).exec(m[1])?.[1] ?? null;
+      const attr = (k: string) => {
+        const v = new RegExp(`\\b${k}="([^"]*)"`).exec(m[1])?.[1];
+        return v === undefined ? null : unescape(v);
+      };
       const inner = m[3] ?? "";
-      out.push({ name: `${attr("classname") ?? ""} ${attr("name") ?? ""}`.trim(), file: attr("file"), status: /<(failure|error)\b/.test(inner) ? "fail" : /<skipped\b/.test(inner) ? "skip" : "pass" });
+      out.push({ name: `${attr("classname") ?? ""} ${attr("name") ?? ""}`.trim(), file: attr("file"), ...(/<(failure|error)\b/.test(inner) ? { status: "fail" as const, message: unescape(inner.replace(/<!\[CDATA\[|\]\]>/g, "")).trim().slice(0, 1500) } : { status: /<skipped\b/.test(inner) ? ("skip" as const) : ("pass" as const) }) });
     }
   }
   // merged with earlier runs: a run of some tests (a re-check on save) keeps the others' results (#69). Each run
@@ -391,8 +413,9 @@ export function readJunit(repo: string, paths: string[], db?: DB): TestResult[] 
   const prev = lastResults(repo);
   const run = new Date().toISOString();
   const runs: Results["runs"] = { ...(prev?.runs ?? {}) };
-  runs[run] = { at: run, blobs: db ? blobsOf(db) : null };
-  const results = [...(prev?.results ?? []).filter((r) => !out.some((o) => o.name === r.name)), ...out.map((o) => ({ ...o, run }))];
+  runs[run] = { at: run, ...(db ? inputsOf(repo, db, opts.justRan ? Infinity : written) : { blobs: null }) };
+  const same = (a: TestResult, b: TestResult) => a.name === b.name && (!a.file || !b.file || a.file === b.file);
+  const results = [...(prev?.results ?? []).filter((r) => !out.some((o) => same(o, r))), ...out.map((o) => ({ ...o, run }))];
   for (const k of Object.keys(runs)) if (!results.some((r) => r.run === k)) delete runs[k];
   mkdirSync(join(repo, ".codeistory"), { recursive: true });
   writeFileSync(join(repo, RESULTS), JSON.stringify({ at: run, runs, results } satisfies Results));
@@ -400,8 +423,35 @@ export function readJunit(repo: string, paths: string[], db?: DB): TestResult[] 
 }
 interface Results {
   at: string;
-  runs: Record<string, { at: string; blobs: Record<string, string> | null }>;
+  runs: Record<string, Inputs & { at: string }>;
   results: (TestResult & { run: string })[];
+}
+/** What the tests ran against: each code file's content, and each settings or data file's. */
+export interface Inputs {
+  blobs: Record<string, string> | null;
+  data?: Record<string, string>;
+}
+export function inputsOf(repo: string, db: DB, ranAt = Infinity): Inputs {
+  const [blobs, data] = [blobsOf(db), dataFiles(repo)];
+  if (ranAt !== Infinity) for (const m of [blobs, data]) for (const p of Object.keys(m)) if (changedAfter(repo, [p], ranAt)) m[p] = "changed since";
+  return { blobs, data };
+}
+/** Which of its inputs changed since a run, if any: "src/limits.js". */
+export function changedSince(ran: Inputs, now: Inputs, uses: Iterable<string>): string | null {
+  for (const p of uses) if (ran.blobs?.[p] !== now.blobs?.[p]) return p;
+  // one that git didn't have yet isn't a change: the first commit adds them all
+  for (const p of Object.keys(ran.data ?? {})) if (ran.data![p] !== now.data?.[p]) return p;
+  return null;
+}
+/** Every result that is this test's: by name, and by file when the report says which. */
+export function resultsOf<T extends TestResult>(all: T[], t: Pick<TestRef, "file" | "name">): T[] {
+  // "ShopTests.testAskToBuy" (how Swift and Kotlin name a test method) is "ShopTests testAskToBuy" in results
+  const dotted = (n: string) => n.replace(/[\s:]+/g, ".");
+  const named = all.filter((x) => x.name.split(/[\s.:]+/).includes(t.name) || x.name.endsWith(t.name) || dotted(x.name).endsWith(dotted(t.name)));
+  const file = (x: T) => (x.file ? x.file.split("\\").join("/") : null);
+  const stem = basename(t.file, extname(t.file));
+  const here = named.filter((x) => (file(x) ? file(x)!.endsWith(t.file) || t.file.endsWith(file(x)!) : x.name.includes(stem)));
+  return here.length ? here : named.filter((x) => !file(x));
 }
 function blobsOf(db: DB): Record<string, string> {
   return Object.fromEntries((db.prepare("SELECT path, blob FROM file_cache").all() as { path: string; blob: string }[]).map((r) => [r.path, r.blob]));
@@ -431,7 +481,7 @@ function shotFingerprint(repo: string, s: Shot | undefined): string {
   if (!s) return "-";
   let img = "";
   try {
-    if (s.image) img = String(statSync(join(repo, SHOTS_DIR, s.image)).size);
+    if (s.image) img = createHash("sha1").update(readFileSync(join(repo, SHOTS_DIR, s.image))).digest("hex");
   } catch {}
   return `${s.status}|${s.body ?? ""}|${s.image ?? ""}|${img}`;
 }
@@ -450,12 +500,17 @@ function basisOf(r: Req, c: Criterion, infos: FlowInfo[], shots: Shot[], repo: s
 export type CriterionState = "verified" | "failing" | "unverified";
 export interface CriterionView extends Criterion {
   state: CriterionState;
-  evidence: { kind: "test" | "model" | "metric" | "alert" | "capture"; text: string; at?: string; ok: boolean | null }[];
+  /** blocks: until this is settled the criterion isn't verified, whatever else passed. old: about the base branch's version of a test. */
+  evidence: { kind: "test" | "model" | "metric" | "alert" | "capture"; text: string; at?: string; ok: boolean | null; blocks?: boolean; old?: boolean }[];
+  modelOnly: boolean; // a model's reading says it holds, and nothing codeistory ran does
 }
 export interface ReqView extends Omit<Req, "criteria"> {
   criteria: CriterionView[];
   flowsFound: { app: string; name: string; path: string; line: number; label: string; kind: string }[];
   flowsMissing: string[];
+  gone: string[]; // flows that carried it out when it was agreed, and aren't there now
+  unagreed: string[]; // words nobody has agreed to: "title", "outcome", "A1"; its status reads "changed" until they are
+  agreedBy: { by: string; at: string } | null;
   drift: boolean; // confirmed, and the flows' code changed since
   hashNow: string;
   verified: number;
@@ -471,7 +526,10 @@ export interface Coverage {
   totals: { flows: number; covered: number; reqs: number; confirmed: number; inferred: number; criteria: number; verified: number; failing: number; drift: number; testsRun: string | null };
 }
 
-export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Coverage {
+const NO_CODE = createHash("sha1").update("").digest("hex").slice(0, 16);
+
+/** `base`: what the branch is compared with, when it isn't where it left the default branch (a pull request's base). */
+export function coverage(repo: string, db: DB, opts: { app?: string; base?: BaseRef } = {}): Coverage {
   const reqs = loadReqs(repo).filter((r) => !opts.app || !r.app || r.app === opts.app);
   const all = flowsOfRepo(db).filter((f) => !opts.app || f.app === opts.app);
   const files = new Map<string, string[]>();
@@ -483,19 +541,31 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
   };
   const tests = testsNaming(repo, db);
   const results = lastResults(repo);
-  // results from before the code last changed say nothing about it now
-  const blobsNow = blobsOf(db);
+  // results from before anything they depend on changed say nothing about it now
+  const now: Inputs = results || existsSync(join(repo, ".codeistory", "base-results.json")) ? inputsOf(repo, db) : { blobs: {} };
+  const reach = reachOf(repo, db);
   const edits = loadEdits(repo);
   const codeNow = codeHash(db);
-  /** A result ran against other code than its flows have now. */
-  const staleFor = (run: string, paths: string[]) => {
-    const r = results?.runs[run] as { blobs: Record<string, string> | null; code?: string } | undefined;
-    if (!r) return false;
-    if (!r.blobs) return !!r.code && r.code !== codeNow;
-    return paths.some((p) => r.blobs![p] !== blobsNow[p]);
+  /** What changed since a run, among what its flows and test use: that result ran against something else. */
+  const staleFor = (run: string, uses: Iterable<string>): string | null => {
+    const r = results?.runs[run] as (Inputs & { code?: string }) | undefined;
+    if (!r) return null;
+    if (!r.blobs) return r.code && r.code !== codeNow ? "the code" : null;
+    return changedSince(r, now, uses);
   };
   const latestRun = results ? Object.values(results.runs).sort((a, b) => b.at.localeCompare(a.at))[0] : null;
-  const stale = !!latestRun && staleFor(Object.keys(results!.runs).find((k) => results!.runs[k] === latestRun)!, Object.keys(blobsNow));
+  const stale = !!latestRun && !!staleFor(Object.keys(results!.runs).find((k) => results!.runs[k] === latestRun)!, Object.keys(now.blobs!));
+  const agreements = loadAgreed(repo);
+  const base = opts.base ?? baseOf(repo);
+  const editedReqs = reqsEdited(repo, base);
+  const edited = changedTests(repo, db, base, reqs, agreements);
+  const baseRun = loadBaseResults(repo, base);
+  const checks = new Map<string, boolean>();
+  const checked = (t: TestRef) => {
+    const k = `${t.file}:${t.line}`;
+    if (!checks.has(k)) checks.set(k, hasCheck(repo, db, t.file, t.line));
+    return checks.get(k)!;
+  };
   const shots = loadShots(repo);
   const verdicts = db.prepare("SELECT verdict, reason, citations, model FROM req_verdicts WHERE req = ? AND criterion = ? AND basis = ? ORDER BY created_at DESC LIMIT 1");
   // metrics on a flow, and whether an alert watches them
@@ -522,21 +592,50 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
     const infos = found.map(info).filter((x): x is FlowInfo => !!x);
     const hashNow = createHash("sha1").update(infos.map((i) => i.hash).join(",")).digest("hex").slice(0, 16);
     const reqShots = shots.filter((s) => found.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
-    // the files its flows run through: a test result is stale only if one of these changed since it ran
-    const flowPaths = [...new Set(infos.flatMap((i) => i.fns.map((f) => f.path)))];
+    // everything its flows use, however deep: evidence is out of date when any of it changed
+    const flowFiles = found.map((f) => f.path).concat(infos.flatMap((i) => i.fns.map((f) => f.path)));
+    const flowUses = reach([...new Set(flowFiles)]);
+    const was = agreements.get(r.id);
+    const oldFlows = was ? was.flows : r.status === "confirmed" && r.confirmed && !["none", NO_CODE].includes(r.confirmed.hash) ? missing : [];
+    const gone = r.status === "rejected" ? [] : oldFlows.filter((n) => !all.some((f) => f.name === n || f.label === n));
+    const unagreed = r.status === "confirmed" ? unagreedWords(repo, r, was?.words, base, editedReqs) : [];
     const criteria: CriterionView[] = r.criteria.map((c) => {
       const ev: CriterionView["evidence"] = [];
       const key = `${r.id}/${c.id}`;
       const named = c.tests.map((ref) => testRef(repo, ref)).filter((x): x is TestRef => !!x);
-      for (const t of [...tests.filter((t) => t.keys.includes(key) || t.keys.includes(r.id)), ...named.filter((n) => !tests.some((t) => t.file === n.file && t.name === n.name && (t.keys.includes(key) || t.keys.includes(r.id))))]) {
-        // "ShopTests.testAskToBuy" (how Swift and Kotlin name a test method) is "ShopTests testAskToBuy" in results
-        const dotted = (n: string) => n.replace(/[\s:]+/g, ".");
-        const res = results?.results.find((x) => x.name.split(/[\s.:]+/).includes(t.name) || x.name.endsWith(t.name) || dotted(x.name).endsWith(dotted(t.name)));
-        const old = !!res && staleFor(res.run, flowPaths);
+      const mine = tests.filter((t) => t.keys.includes(key) || t.keys.includes(r.id));
+      for (const t of [...mine, ...named.filter((n) => !mine.some((t) => t.file === n.file && t.name === n.name))]) {
+        const uses = reach([t.file]);
+        for (const p of flowUses) uses.add(p);
         const edit = edits[key];
-        const reworded = !!res && !!edit && edit.text === c.text.trim() && (results!.runs[res.run]?.at ?? "") < edit.at;
-        const why = old ? " before the code changed: run the tests again" : reworded ? " before the criterion was reworded: run the tests again" : "";
-        ev.push({ kind: "test", text: `${t.name}${res ? ` ${res.status === "pass" ? "passed" : res.status === "fail" ? "failed" : "skipped"}${why}` : " (no result yet)"}`, at: `${t.file}:${t.line}`, ok: res && !old && !reworded ? (res.status === "pass" ? true : res.status === "fail" ? false : null) : null });
+        // each result with this test's name, and why it can't be used, if it can't
+        const got = resultsOf(results?.results ?? [], t).map((res) => {
+          const changed = staleFor(res.run, uses);
+          const reworded = !!edit && edit.text === c.text.trim() && (results!.runs[res.run]?.at ?? "") < edit.at;
+          return { status: res.status, why: changed ? ` before ${changed} changed: run the tests again` : reworded ? " before the criterion was reworded: run the tests again" : "" };
+        });
+        // the one that says the worst speaks for all: a fresh failure, then one that's out of date, then a pass
+        const res = got.find((g) => g.status === "fail" && !g.why) ?? got.find((g) => g.why) ?? got.find((g) => g.status === "pass") ?? got[0];
+        const empty = res?.status === "pass" && !res.why && !checked(t);
+        ev.push({
+          kind: "test",
+          text: `${t.name}${res ? ` ${res.status === "pass" ? "passed" : res.status === "fail" ? "failed" : "skipped"}${res.why}${empty ? ", but it has no check in it" : ""}` : " (no result yet)"}`,
+          at: `${t.file}:${t.line}`,
+          ok: res && !res.why && !empty ? (res.status === "pass" ? true : res.status === "fail" ? false : null) : null,
+          ...(empty ? { blocks: true } : {}),
+        });
+      }
+      // a test edited on this branch while the criterion's words weren't: the main branch's version has to pass too
+      for (const t of edited.filter((x) => x.key === key)) {
+        const at = `${t.file}:${t.line}`;
+        const ran = baseRun?.results.find((x) => x.key === key && x.file === t.file && x.name === t.name && x.body === t.body);
+        const uses = reach([t.file]);
+        for (const p of flowUses) uses.add(p);
+        const old = ran ? changedSince(baseRun!, now, uses) : null;
+        const its = `${base.ref}'s version of ${t.name}`;
+        if (ran && !old && ran.outcome === "pass") ev.push({ kind: "test", text: `${its} passed too`, at, ok: true });
+        else if (ran && !old && ran.outcome === "fail") ev.push({ kind: "test", text: `${its} failed, and the criterion's words haven't changed. If they should, change them; if the new test is right, agree to ${r.id} again`, at, ok: false, old: true });
+        else if (t.how !== "same") ev.push({ kind: "test", text: `${its} ${ran && !old ? "failed to start here: check the new test still checks the same thing, then agree to " + r.id + " again" : `hasn't run: the test was ${t.how === "gone" ? "removed" : "changed"} here (cis reqs verify --base)`}`, at, ok: null, blocks: true, old: true });
       }
       const v = verdicts.get(r.id, c.id, basisOf(r, c, infos, reqShots, repo)) as { verdict: string; reason: string; citations: string; model: string } | undefined;
       if (v) {
@@ -544,7 +643,8 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
         ev.push({ kind: "model", text: `${v.verdict === "pass" ? "Holds" : "Doesn't hold"}: ${v.reason}`, at: cites[0] ? `${cites[0].path}:${cites[0].start}` : undefined, ok: v.verdict === "pass" });
       }
       // a UI test's screenshot shows the screen but doesn't judge it: a model's reading (or a person) says whether it holds
-      if (c.verify === "screen" || c.verify === "api") for (const s of reqShots) ev.push(s.source === "tests" ? { kind: "capture", text: `${(s.gallery ?? []).length} UI-test screenshot${(s.gallery ?? []).length === 1 ? "" : "s"} of ${s.label.replace(/^screen /, "")} (to judge: /codeistory:reqs)`, ok: null } : { kind: "capture", text: `${s.url}: ${s.status ?? "not taken"}${s.note ? ` (${s.note})` : ""}`, ok: s.status === null ? null : s.ok });
+      const older = (s: Shot) => (changedAfter(repo, flowUses, Date.parse(s.at)) ? ", taken before the code changed" : "");
+      if (c.verify === "screen" || c.verify === "api") for (const s of reqShots) ev.push(s.source === "tests" ? { kind: "capture", text: `${(s.gallery ?? []).length} UI-test screenshot${(s.gallery ?? []).length === 1 ? "" : "s"} of ${s.label.replace(/^screen /, "")} (to judge: /codeistory:reqs)`, ok: null } : { kind: "capture", text: `${s.url}: ${s.status ?? "not taken"}${s.note ? ` (${s.note})` : ""}${older(s)}`, ok: s.status === null || older(s) ? null : s.ok });
       if (c.verify === "metric") {
         metricsSetup();
         const want = r.metric ?? /`([\w.:-]+)`/.exec(c.text)?.[1] ?? null;
@@ -554,8 +654,11 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
       }
       // what decides: a failing test or verdict fails it; a passing one of the kind it asks for verifies it
       const decisive = ev.filter((e) => e.ok !== null && (c.verify === "test" ? e.kind === "test" : c.verify === "metric" ? e.kind === "metric" || e.kind === "alert" : e.kind === "model" || e.kind === "test"));
-      const state: CriterionState = decisive.some((e) => e.ok === false) ? "failing" : decisive.length && (c.verify !== "metric" || decisive.every((e) => e.ok)) ? "verified" : "unverified";
-      return { ...c, state, evidence: ev };
+      const holds = decisive.length > 0 && (c.verify !== "metric" || decisive.every((e) => e.ok));
+      // a model's reading counts only beside something codeistory ran: a test, or the running app it read
+      const modelOnly = holds && !ev.some((e) => e.kind !== "model" && e.ok);
+      const state: CriterionState = decisive.some((e) => e.ok === false) ? "failing" : holds && !modelOnly && !gone.length && !ev.some((e) => e.blocks) ? "verified" : "unverified";
+      return { ...c, state, evidence: ev, modelOnly };
     });
     const alarms = matched
       .filter((m) => m.feeds.some((fd) => inFns(fd.at, infos)))
@@ -566,6 +669,10 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
       criteria,
       flowsFound: found.map((f) => ({ app: f.app, name: f.name, path: f.path, line: f.line, label: f.label, kind: f.kind })),
       flowsMissing: missing,
+      gone,
+      unagreed,
+      agreedBy: was ? { by: was.by, at: was.at } : null,
+      status: unagreed.length ? "changed" : r.status,
       drift: !!r.confirmed && r.confirmed.hash !== hashNow && infos.length > 0,
       hashNow,
       verified: criteria.filter((c) => c.state === "verified").length,
@@ -598,6 +705,28 @@ export function coverage(repo: string, db: DB, opts: { app?: string } = {}): Cov
   };
 }
 
+/** Words of a confirmed requirement nobody agreed to. With no record of agreeing, the base branch's words are what's agreed. */
+function unagreedWords(repo: string, r: Req, words: Record<string, string> | undefined, base: BaseRef, edited: Set<string> | null): string[] {
+  if (words) return differing(words, wordsOf(r));
+  if (!edited?.has(r.path)) return []; // as it was, or no history to compare with
+  const old = reqAt(repo, base.sha, r.path);
+  return old?.status === "confirmed" ? differing(wordsOf(old), wordsOf(r)) : Object.keys(wordsOf(r));
+}
+/** Requirement files that differ from the base branch's, new ones included. Null when there's no commit to compare with. */
+export function reqsEdited(repo: string, base: BaseRef): Set<string> | null {
+  if (!revParse(repo, base.sha)) return null;
+  const lines = [["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base.sha, "--", REQS_DIR], ["ls-files", "--others", "--", REQS_DIR]].map((a) => git(repo, a, false));
+  return new Set(lines.join("\n").split("\n").filter(Boolean));
+}
+export function reqAt(repo: string, sha: string, path: string): Req | null {
+  const t = showFile(repo, sha, path);
+  try {
+    return t ? parseReq(t, path) : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------- confirm, change, reject
 
 export function setStatus(repo: string, db: DB, id: string, status: Status): Req {
@@ -608,7 +737,13 @@ export function setStatus(repo: string, db: DB, id: string, status: Status): Req
     // record what the flows' code was when people agreed it does what they want: drift is measured from here
     const all = flowsOfRepo(db);
     const files = new Map<string, string[]>();
-    const infos = matchFlows(r, all).found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x);
+    const found = matchFlows(r, all).found;
+    const infos = found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x);
+    // the words, what carries them out, and any test that was changed on the way (src/agreed.ts)
+    const base = baseOf(repo);
+    const tests = Object.fromEntries(changedTests(repo, db, base, [r], new Map()).filter((t) => t.how !== "same").map((t) => [t.key.split("/")[1], t.now]));
+    const old = reqAt(repo, base.sha, r.path);
+    agree(repo, r, [...new Set(found.map((f) => f.name))], tests, old?.status === "confirmed" ? wordsOf(old) : {});
     r.confirmed = { date: new Date().toISOString().slice(0, 10), hash: createHash("sha1").update(infos.map((i) => i.hash).join(",")).digest("hex").slice(0, 16) };
   }
   saveReq(repo, r);
@@ -840,10 +975,12 @@ export function renderCoverage(c: Coverage): string {
   if (t.drift) out.push(`Changed since confirmed: ${t.drift} requirement${t.drift === 1 ? "" : "s"} whose flows' code changed after people agreed to them`);
   out.push("");
   for (const r of c.reqs) {
-    const mark = r.status === "rejected" ? "✗" : r.failing ? "✗" : r.verified === r.criteria.length && r.criteria.length ? "✓" : "·";
+    const mark = r.status === "rejected" ? "✗" : r.failing || r.gone.length ? "✗" : r.verified === r.criteria.length && r.criteria.length ? "✓" : "·";
     out.push(`${mark} ${r.id} ${r.title}  [${r.status}${r.drift ? ", code changed since confirmed" : ""}]  ${r.verified}/${r.criteria.length} verified`);
-    for (const m of r.flowsMissing) out.push(`    no flow "${m}" (not built yet, or renamed)`);
-    for (const cr of r.criteria.filter((x) => x.state !== "verified")) out.push(`    ${cr.state === "failing" ? "✗" : "·"} ${cr.id} ${cr.text.slice(0, 90)}  (${cr.verify}${cr.evidence.length ? `: ${cr.evidence.map((e) => e.text).join("; ").slice(0, 80)}` : ": no evidence"})`);
+    if (r.unagreed.length) out.push(`    nobody has agreed to its words as they are now: ${r.unagreed.join(", ")}`);
+    for (const m of r.gone) out.push(`    ✗ ${m} is gone: removed or renamed since this was agreed`);
+    for (const m of r.flowsMissing.filter((x) => !r.gone.includes(x))) out.push(`    no flow "${m}" (not built yet, or renamed)`);
+    for (const cr of r.criteria.filter((x) => x.state !== "verified")) out.push(`    ${cr.state === "failing" ? "✗" : "·"} ${cr.id} ${cr.text.slice(0, 90)}  (${cr.verify}${cr.evidence.length ? `: ${[...cr.evidence].sort((a, b) => Number(b.ok === false) - Number(a.ok === false)).map((e) => e.text).join("; ").slice(0, 160)}` : ": no evidence"})`);
   }
   const loose = c.flows.filter((f) => !f.covered);
   if (loose.length) {
@@ -857,16 +994,19 @@ export function renderCoverage(c: Coverage): string {
 // ---------------------------------------------------------------- what a change does to requirements (the card)
 
 export interface ReqImpact {
-  touched: { id: string; title: string; status: Status; verified: number; criteria: number; failing: number; reqChanged: boolean }[];
+  touched: { id: string; title: string; status: Status; verified: number; criteria: number; failing: number; reqChanged: boolean; gone: string[] }[];
+  /** Requirements that use code this changes further down than their flows are drawn, and aren't proved for it now. */
+  reached: string[];
   unspecified: string[]; // flows the change touches that no requirement governs
 }
 /** Requirements whose flows run functions this change touches; flows it touches that no requirement covers. */
-export function reqImpact(repo: string, db: DB, changedIds: string[], changedReqFiles: string[]): ReqImpact | null {
+export function reqImpact(repo: string, db: DB, changedIds: string[], changedReqFiles: string[], changedFiles: string[] = [], base?: BaseRef): ReqImpact | null {
   if (!loadReqs(repo).length) return null;
   const fnRow = db.prepare("SELECT path, start, end FROM functions WHERE id = ?");
   const changed = changedIds.map((id) => fnRow.get(id) as { path: string; start: number; end: number } | undefined).filter((x): x is { path: string; start: number; end: number } => !!x);
-  if (!changed.length && !changedReqFiles.length) return { touched: [], unspecified: [] };
-  const cov = coverage(repo, db);
+  if (!changed.length && !changedReqFiles.length && !changedFiles.length) return { touched: [], reached: [], unspecified: [] };
+  const cov = coverage(repo, db, { base });
+  const reach = reachOf(repo, db);
   const all = flowsOfRepo(db);
   const files = new Map<string, string[]>();
   const memo = new Map<string, FlowInfo | null>();
@@ -877,26 +1017,33 @@ export function reqImpact(repo: string, db: DB, changedIds: string[], changedReq
   };
   const hits = (f: (typeof all)[number]) => !!info(f)?.fns.some((fn) => changed.some((c) => c.path === fn.path && c.start <= fn.end && c.end >= fn.start));
   const touched: ReqImpact["touched"] = [];
+  const reached: string[] = [];
   for (const r of cov.reqs.filter((x) => x.status !== "rejected")) {
     const flows = all.filter((f) => r.flowsFound.some((x) => x.app === f.app && x.label === f.label && x.path === f.path));
     const reqChanged = changedReqFiles.includes(r.path);
-    if (reqChanged || flows.some(hits)) touched.push({ id: r.id, title: r.title, status: r.status, verified: r.verified, criteria: r.criteria.length, failing: r.failing, reqChanged });
+    const uses = reach([...flows.map((f) => f.path), ...r.criteria.flatMap((c) => c.evidence).filter((e) => e.kind === "test" && e.at).map((e) => e.at!.replace(/:\d+$/, ""))]);
+    const deep = changedFiles.some((f) => uses.has(f));
+    if (reqChanged || flows.some(hits) || r.gone.length || (deep && r.failing)) touched.push({ id: r.id, title: r.title, status: r.status, verified: r.verified, criteria: r.criteria.length, failing: r.failing, reqChanged, gone: r.gone });
+    // proved on the code as it is now: a change underneath that broke nothing isn't worth a line
+    else if (deep && r.verified < r.criteria.length) reached.push(r.id);
   }
   const covered = new Set(cov.flows.filter((f) => f.reqs.length).map((f) => `${f.app}\t${f.label}\t${f.path}`));
   const unspecified = all.filter((f) => !covered.has(`${f.app}\t${f.label}\t${f.path}`) && hits(f)).map((f) => f.name);
-  return { touched, unspecified };
+  return { touched, reached, unspecified };
 }
 
 export function renderImpact(m: ReqImpact): string[] {
   const out: string[] = [];
   for (const t of m.touched) {
     const state = `${t.verified}/${t.criteria} verified${t.failing ? `, ${t.failing} failing` : ""}`;
-    if (t.reqChanged) out.push(`  ${t.failing ? "✗" : t.verified === t.criteria ? "✓" : "·"}  ${t.id} ${t.title}: requirement changed in this change (${state})`);
+    if (t.gone.length) out.push(`  ✗  ${t.id} ${t.title}: ${t.gone.join(", ")} is gone`);
+    else if (t.reqChanged) out.push(`  ${t.failing ? "✗" : t.verified === t.criteria ? "✓" : "·"}  ${t.id} ${t.title}: requirement changed in this change (${state})`);
     // outcome-based (#66): a code change only matters if an agreed criterion stops holding
     else if (t.failing) out.push(`  ✗  ${t.id} ${t.title}: ${t.failing} criteri${t.failing === 1 ? "on fails" : "a fail"} after this change (${state})`);
     else if (t.criteria && t.verified === t.criteria) out.push(`  ✓  ${t.id} ${t.title}: its code changed; every criterion still holds`);
     else out.push(`  ·  ${t.id} ${t.title}: its code changed; ${t.criteria - t.verified} criteri${t.criteria - t.verified === 1 ? "on" : "a"} to re-prove (run the tests with a JUnit report)`);
   }
+  if (m.reached.length) out.push(`  ·  ${m.reached.join(", ")}: use${m.reached.length === 1 ? "s" : ""} code this changes further down; not proved since (run the tests with a JUnit report)`);
   for (const f of m.unspecified) out.push(`  ?  ${f}: changed, and no requirement says what it should do`);
   return out;
 }

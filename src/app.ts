@@ -57,6 +57,9 @@ export interface AppReq {
   /** Pages first, then the endpoints they call; bad: a failing criterion's lines are in it. */
   flows: { name: string; kind: string; path: string; line: number; screen: string | null; bad: boolean }[];
   flowsMissing: string[];
+  unagreed: string[]; // words nobody has agreed to
+  editedTests: string[]; // what the main branch's version of a test edited here says, until a person agrees to the edit
+  gone: string[]; // flows that carried it out when it was agreed, and aren't there now
   criteria: AppCriterion[];
   alarms: { tool: string; name: string; state: string | null; watches: string }[];
   metric: string | null;
@@ -68,7 +71,7 @@ export interface AppReq {
 }
 export interface InboxItem {
   group: "broken" | "needs";
-  kind: "failing" | "alarm" | "draft" | "empty" | "question" | "conflict" | "accept";
+  kind: "failing" | "gone" | "alarm" | "draft" | "empty" | "question" | "conflict" | "accept";
   title: string;
   sub: string;
   req: string | null;
@@ -117,21 +120,22 @@ function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion 
     }
   }
   const ran = c.evidence.filter((e) => e.kind !== "model" && e.ok !== null);
-  const modelOnly = c.state === "verified" && !ran.some((e) => e.ok) && c.evidence.some((e) => e.kind === "model" && e.ok);
-  const stale = c.evidence.some((e) => e.kind === "test" && e.ok === null && /before the code changed/.test(e.text));
+  const { modelOnly } = c;
+  const blocked = c.evidence.find((e) => e.blocks);
+  const stale = c.evidence.some((e) => e.kind === "test" && e.ok === null && / before .+ changed: run the tests again$/.test(e.text));
   const reworded = c.evidence.some((e) => e.kind === "test" && e.ok === null && /before the criterion was reworded/.test(e.text));
   let state: State;
   let why: string;
   if (c.state === "failing") {
     state = "broken";
     const bad = c.evidence.find((e) => e.ok === false);
-    why = bad ? (bad.kind === "test" ? `${bad.text.split(" ")[0]} failed` : bad.text) : "a check fails";
-  } else if (c.state === "verified" && !modelOnly) {
+    why = bad ? (bad.kind === "test" ? (/^\S.*'s version of .* failed, and /.test(bad.text) ? bad.text : `${bad.text.split(" ")[0]} failed`) : bad.text) : "a check fails";
+  } else if (c.state === "verified") {
     state = "done";
     why = `proved by ${ran.filter((e) => e.ok).map((e) => (e.kind === "test" ? "a test" : e.kind === "capture" ? "the running app" : e.kind)).filter((x, i, a) => a.indexOf(x) === i).join(" and ") || "a check"}`;
   } else {
     state = "progress";
-    why = modelOnly ? "a model's reading says it holds; nothing codeistory ran proves it yet" : stale ? "re-checking: the code changed since the test last ran" : reworded ? "reworded: its test hasn't run since" : c.verify === "test" ? "no test proves it yet" : c.verify === "screen" && shots.some((x) => x.source === "tests") ? "UI-test screenshots to judge: a model's reading (/codeistory:reqs) or yours" : c.verify === "screen" || c.verify === "api" ? "nothing captured from the running app yet" : "not checked yet";
+    why = r.gone.length ? `${r.gone.join(", ")} is gone` : blocked ? blocked.text : modelOnly ? "a model's reading says it holds; nothing codeistory ran proves it yet" : stale ? "re-checking: the code changed since the test last ran" : reworded ? "reworded: its test hasn't run since" : c.verify === "test" ? "no test proves it yet" : c.verify === "screen" && shots.some((x) => x.source === "tests") ? "UI-test screenshots to judge: a model's reading (/codeistory:reqs) or yours" : c.verify === "screen" || c.verify === "api" ? "nothing captured from the running app yet" : "not checked yet";
   }
   return { id: c.id, text: c.text, verify: c.verify, state, why, proof };
 }
@@ -144,7 +148,10 @@ function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; h
   const failing = criteria.filter((c) => c.state === "broken");
   let state: State;
   let why: string;
-  if (failing.length || firing.length) {
+  if (r.gone.length) {
+    state = "broken";
+    why = `${r.gone.join(", ")} is gone: removed or renamed since this was agreed`;
+  } else if (failing.length || firing.length) {
     state = "broken";
     why = [failing.length ? `${failing.map((c) => c.id).join(", ")} ${failing.length === 1 ? "fails" : "fail"}` : "", firing.length ? `${firing.map((a) => a.name).join(", ")} firing` : ""].filter(Boolean).join("; ");
   } else if (!criteria.length) {
@@ -165,7 +172,7 @@ function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; h
     why = "built and proved: accept the change";
   } else if (r.status === "changed") {
     state = "progress";
-    why = "agreed change: the code must follow";
+    why = r.unagreed.length ? "reworded, and not agreed yet: the code must follow first" : "agreed change: the code must follow";
   } else if (proved === criteria.length) {
     state = "done";
     why = `all ${criteria.length} criteria proved`;
@@ -190,6 +197,9 @@ function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; h
       .map((f) => ({ name: f.name, kind: f.kind, path: f.path, line: f.line, screen: screenOf(f), bad: r.criteria.some((c) => c.state === "failing" && (c.at.some((a) => a.split(":")[0] === f.path) || (!c.at.length && r.flowsFound.length === 1))) }))
       .sort((a, b) => Number(!PAGE_KINDS.has(a.kind)) - Number(!PAGE_KINDS.has(b.kind))),
     flowsMissing: r.flowsMissing,
+    gone: r.gone,
+    unagreed: r.unagreed,
+    editedTests: r.criteria.flatMap((c) => c.evidence.filter((e) => e.old).map((e) => `${c.id}: ${e.text}`)),
     criteria,
     alarms: r.alarms,
     metric: r.metric ?? null,
@@ -217,6 +227,7 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
       const after = caught ? `caught after your edit to ${re!.files.length === 1 ? re!.files[0] : `${re!.files.length} files`} · ` : "";
       inbox.push({ group: "broken", kind: "failing", title: `${r.title}: ${lower(c.text)} no longer holds`, sub: `${after}${r.id} · ${c.id} · ${c.why}`, req: r.id, criterion: c.id, question: null });
     }
+    for (const f of r.gone) inbox.push({ group: "broken", kind: "gone", title: `${f} is gone`, sub: `${r.id} ${r.title} · agreed, and removed or renamed since. If that's right, change the requirement and agree to it again`, req: r.id, criterion: null, question: null });
     for (const a of r.alarms.filter((x) => x.state === "firing")) inbox.push({ group: "broken", kind: "alarm", title: `${a.name} is firing`, sub: `${r.id} ${r.title} · ${a.tool}`, req: r.id, criterion: null, question: null });
   }
   // then what only a person can decide

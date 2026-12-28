@@ -111,7 +111,7 @@ test("before-after from UI tests: changed, new, removed and same; the repo isn't
   assert.ok(!existsSync(join(r, "out/Shop.png")), "its tests ran in the copies");
   const shop = readPng(readFileSync(res.screens[0].picture!))!;
   assert.ok(shop.width > 120);
-  assert.match(renderBeforeAfter(res), /Shop {2}24\.7% of it changed\n {4}.*shop\.png[^]*1 other looks the same/);
+  assert.match(renderBeforeAfter(res), /Shop {2}24\.7% of it changed\n {4}.*shop\.png[^]*1 other looks the same\./);
   const html = readFileSync(res.page, "utf8");
   assert.match(html, /data:image\/png;base64/);
   assert.match(html, /Looks the same<\/h2><p>Home</);

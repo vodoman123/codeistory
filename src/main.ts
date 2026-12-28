@@ -51,6 +51,7 @@ Commands:
   reqs push <id> [--to jira]       create a ticket for a requirement written here
   reqs link [--record f]           imported requirements to link to flows and lines, for a model; --record checks
   reqs verify [--junit report.xml|Run.xcresult|build/test-results/**/*.xml] test results for criteria; then what a model should judge (code, screens, API)
+  reqs verify --base                      also run the main branch's version of the tests this branch changed
   reqs verdict --record f          check and store a model's verdicts
   reqs confirm|change|reject <id>  set a requirement's status (confirm records the code it was agreed against)
   reqs new "<title>" [--flow F]    write a proposed requirement
@@ -166,6 +167,7 @@ export async function main(argv: string[]): Promise<number> {
       note: { type: "string" },
       to: { type: "string" },
       "dry-run": { type: "boolean", default: false },
+      base: { type: "boolean", default: false },
       only: { type: "string" },
       "allow-remote": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -489,6 +491,13 @@ export async function main(argv: string[]): Promise<number> {
           const res = R.readJunit(repo, values.junit.map((p) => resolve(p)), db);
           if (!values.json) print(`Read ${res.length} test results (${res.filter((x) => x.status === "fail").length} failed).`);
         }
+        if (values.base) {
+          // tests this branch edited while their criteria stayed the same: the main branch's version has to pass too
+          const B = await import("./basetests.ts");
+          const base = B.baseOf(repo);
+          const b = await B.runBaseTests(repo, db, base, R.loadReqs(repo), (await import("./agreed.ts")).loadAgreed(repo));
+          if (!values.json) print(b.ran || b.note ? `Ran ${base.ref}'s version of ${b.ran} test${b.ran === 1 ? "" : "s"} this branch changes${b.failed.length ? `; failed: ${b.failed.join(", ")}` : ""}${b.note ? ` (${b.note})` : ""}.` : `This branch changes no test behind a criterion it leaves as it was.`);
+        }
         const work = R.verdictWork(repo, db, { app: values.app, limit: limit ?? 20 });
         if (values.json) printJson(work);
         else print(`${R.renderCoverage(R.coverage(repo, db, { app: values.app }))}\n\n${work.items.length ? `${work.items.length} criteria for a model to judge (code, screens, API responses): /codeistory:reqs in Claude Code, or cis reqs verify --json` : "Nothing waiting for a model's verdict."}`);
@@ -503,6 +512,8 @@ export async function main(argv: string[]): Promise<number> {
       }
       if (sub === "confirm" || sub === "change" || sub === "reject") {
         if (!rest[1]) throw new UserError(`cis reqs ${sub} <id>`);
+        const agent = sub === "confirm" ? (await import("./agreed.ts")).runningAgent() : null;
+        if (agent) throw new UserError(`Agreeing to a requirement is a person's to do, and this is running under ${agent}. Ask them to accept ${rest[1]} in \`cis serve\`, or to run this in their own terminal.`);
         const r = R.setStatus(repo, db, rest[1], sub === "confirm" ? "confirmed" : sub === "change" ? "changed" : "rejected");
         print(`${r.id} is ${r.status}${r.confirmed && sub === "confirm" ? ` (against the code as it is: ${r.confirmed.hash})` : ""}: ${r.path}`);
         return 0;

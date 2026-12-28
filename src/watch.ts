@@ -21,12 +21,20 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, rmSync, watch as fsWatch, writeFileSync, mkdirSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { appData, type AppData, type State } from "./app.ts";
+import { loadAgreed } from "./agreed.ts";
+import { baseOf, runBaseTests } from "./basetests.ts";
 import { build } from "./indexer.ts";
-import { loadReqs, readJunit, reqImpact, testRef, testsNaming } from "./reqs.ts";
+import { loadReqs, readJunit, reqImpact, testRef, testsNaming, type TestResult } from "./reqs.ts";
 import { connect, UserError, type DB } from "./store.ts";
 
 export const TESTS_FILE = "codeistory.tests.json";
 const RECHECK_FILE = join(".codeistory", "recheck.json");
+
+/** What a project's tests get to see: in a GitHub Action, not the token this runs with. */
+export function testEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const ours = (k: string) => k === "NODE_TEST_CONTEXT" || (!!env.GITHUB_ACTIONS && /^(INPUT_|ACTIONS_|GITHUB_TOKEN$|GH_TOKEN$)/.test(k));
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !ours(k)));
+}
 
 export interface Suite {
   kind: "pytest" | "vitest" | "custom";
@@ -91,16 +99,16 @@ export function suites(repo: string, testFiles: string[]): Suite[] {
 
 function sh(cmd: string, cwd: string): Promise<{ code: number; out: string }> {
   return new Promise((ok) => {
-    execFile("sh", ["-c", cmd], { cwd, maxBuffer: 1 << 26, timeout: 600_000 }, (err, stdout, stderr) => ok({ code: err ? ((err as any).code ?? 1) : 0, out: `${stdout}${stderr}` }));
+    execFile("sh", ["-c", cmd], { cwd, maxBuffer: 1 << 26, timeout: 600_000, env: testEnv() }, (err, stdout, stderr) => ok({ code: err ? ((err as any).code ?? 1) : 0, out: `${stdout}${stderr}` }));
   });
 }
 
 /** Run these tests (file + name), suite by suite, and read their results. */
-export async function runTests(repo: string, db: DB, tests: { file: string; name: string }[]): Promise<{ ran: number; note: string | null }> {
-  if (!tests.length) return { ran: 0, note: null };
+export async function runTests(repo: string, db: DB, tests: { file: string; name: string }[]): Promise<{ ran: number; note: string | null; results: TestResult[] }> {
+  if (!tests.length) return { ran: 0, note: null, results: [] };
   const all = suites(repo, [...new Set(tests.map((t) => t.file))]);
-  if (!all.length) return { ran: 0, note: `no test runner found for ${[...new Set(tests.map((t) => t.file))].slice(0, 2).join(", ")}: name one in ${TESTS_FILE}` };
-  let ran = 0;
+  if (!all.length) return { ran: 0, results: [], note: `no test runner found for ${[...new Set(tests.map((t) => t.file))].slice(0, 2).join(", ")}: name one in ${TESTS_FILE}` };
+  const results: TestResult[] = [];
   const notes: string[] = [];
   mkdirSync(join(repo, ".codeistory"), { recursive: true });
   for (const [i, s] of all.entries()) {
@@ -126,10 +134,9 @@ export async function runTests(repo: string, db: DB, tests: { file: string; name
       notes.push(`${s.kind} in ${s.root} wrote no report (exit ${r.code}): ${r.out.trim().split("\n").slice(-2).join(" ").slice(0, 200)}`);
       continue;
     }
-    const res = readJunit(repo, [report], db);
-    ran += res.length;
+    results.push(...readJunit(repo, [report], db));
   }
-  return { ran, note: notes.join("; ") || null };
+  return { ran: results.length, note: notes.join("; ") || null, results };
 }
 
 /** "ShopTests.testBuy" → ["ShopTests", "testBuy"]; a bare name is its own class part. */
@@ -176,12 +183,17 @@ export async function recheck(repo: string, files: string[]): Promise<Recheck> {
     const touched = reqImpact(repo, db, ids, reqFiles)?.touched.map((t) => t.id) ?? [];
     // tests that changed run too, when they prove a criterion
     const named = testsNaming(repo, db).filter((t) => files.includes(t.file)).map((t) => t.keys[0].split("/")[0]);
-    const reqIds = [...new Set([...touched, ...named])];
+    // and requirements that use what was saved further down: their results are out of date now
+    const mid = await appData(repo, db);
+    const lost = mid.reqs.filter((r) => r.criteria.some((c) => c.state !== "done" && before?.reqs.find((x) => x.id === r.id)?.criteria.find((x) => x.id === c.id)?.state === "done")).map((r) => r.id);
+    const reqIds = [...new Set([...touched, ...named, ...lost])];
     const tests = testsFor(repo, db, reqIds).filter((t) => existsSync(join(repo, t.file)));
     const { ran, note } = await runTests(repo, db, tests);
+    // a test edited while its criterion wasn't: the main branch's version has to pass as well
+    const base = await runBaseTests(repo, db, baseOf(repo), loadReqs(repo).filter((r) => reqIds.includes(r.id)), loadAgreed(repo));
     const after = await appData(repo, db);
     const changes = before ? diff(before, after) : [];
-    const r: Recheck = { at: new Date().toISOString(), files, ran, seconds: Math.round((Date.now() - t0) / 100) / 10, changes, note: note ?? (reqIds.length && !tests.length ? `no test names ${reqIds.join(", ")}'s criteria yet` : null) };
+    const r: Recheck = { at: new Date().toISOString(), files, ran, seconds: Math.round((Date.now() - t0) / 100) / 10, changes, note: note ?? base.note ?? (reqIds.length && !tests.length ? `no test names ${reqIds.join(", ")}'s criteria yet` : null) };
     mkdirSync(join(repo, ".codeistory"), { recursive: true });
     writeFileSync(join(repo, RECHECK_FILE), JSON.stringify(r, null, 1));
     return r;

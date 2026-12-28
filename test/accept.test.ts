@@ -31,7 +31,7 @@ test("accept: a changed requirement, built and proved, waits for a person; the r
   git("init", "-q", "-b", "main");
   git("config", "user.email", "t@t");
   git("config", "user.name", "t");
-  for (const [p, t] of Object.entries({ "app/main.py": ROUTES, "tests/test_items.py": "def test_r001_a1_lists_items():\n    pass\n\ndef test_r001_a2_shows_created_date():\n    pass\n" })) {
+  for (const [p, t] of Object.entries({ "app/main.py": ROUTES, "tests/test_items.py": "def test_r001_a1_lists_items():\n    assert True\n\ndef test_r001_a2_shows_created_date():\n    assert True\n" })) {
     mkdirSync(dirname(join(r, p)), { recursive: true });
     writeFileSync(join(r, p), t);
   }

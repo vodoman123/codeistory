@@ -78,15 +78,49 @@ The loop:
 3. **Build** (`/codeistory:build R-003`): the agent reads the requirement and the flows it touches, changes the
    code, writes a test per criterion named by its ID (`test_r003_a5_blank_title_refused`, `it("R-003/A5 …")`),
    runs them, captures screens, and loops until every criterion is verified. People confirm it as built.
-4. **Verify**: tests that name a criterion, or that it names, pass or fail from a JUnit report (`cis reqs
-   verify --junit report.xml`), and results go stale when the code changes. A model's verdict on the code, a
-   screenshot or an API response cites its lines (quotes checked) and holds until the code, the criterion or
-   the capture changes. Metrics: the flow emits it, and an alert watches it.
+4. **Verify**: tests whose name carries a criterion's ID, or that it lists under `tests:`, pass or fail from a
+   JUnit report (`cis reqs verify --junit report.xml`). A model's verdict on the code, a screenshot or an API
+   response cites its lines (quotes checked) and holds until the code, the criterion or the capture changes.
+   Metrics: the flow emits it, and an alert watches it. [What counts as proved](#what-counts-as-proved) is one rule.
 5. **Coverage, both ways** (`cis reqs`, the Overview and the Requirements view): flows no confirmed requirement
    covers, requirements whose flows don't exist yet, criteria with no evidence.
 6. **Drift on every change**: the PR card lists requirements whose flows the change touches. "Its code
    changed, the requirement didn't; check it still holds" catches behaviour that moved without anyone agreeing.
    The launch review leads with requirements: failing criteria are high risks.
+
+### What counts as proved
+
+One rule, the same in the app, the terminal and the pull request. A criterion is proved when a test that checks
+something passed, or the running app was captured and read, and nothing it depends on has changed since. So:
+
+- **A model's word alone never counts.** It's shown, labelled, and needs a test or a capture beside it.
+- **A test with nothing to check doesn't count**, and neither does an ID in a comment beside a test.
+- **A result goes out of date** when any file the test or the feature imports changes, however deep, or a package,
+  settings or data file git tracks does. An edit to anything else changes nothing. Swift and Kotlin import modules,
+  not files, so there any app file counts. A report older than the code is out of date from the start.
+- **When several tests share a name, one that fails is enough.**
+- **A flow that was there when people agreed, and is gone, breaks its requirement**, and the pull request says so.
+- **An edited test doesn't judge itself.** When a branch changes or removes a test and leaves the criterion's words
+  as they were, the main branch's version of the test has to pass on the new code too. It runs in a copy, from the
+  GitHub Action, on save, or with `cis reqs verify --base`. If it fails, either the words should change or the code
+  is wrong; if the new test is right, a person agrees to the requirement again. A version that can't start on the
+  new code (something was renamed) is said, and isn't called a failure.
+
+It can't tell a weak test from a strong one: a test that checks the wrong thing still passes.
+
+### What counts as agreed
+
+Each time a person confirms or accepts a requirement, a small file is added to `reqs/agreed/` with the words that
+were new, before and after. Commit it with the requirement. The words in those files are what's agreed: change a
+title, outcome or criterion by any route, and the requirement reads `changed` until a person agrees again, whatever
+its `status:` line says. Requirements confirmed before these files existed count while their words match the main
+branch's.
+
+An agent can't agree for you: `cis reqs confirm` refuses to run under Claude Code, Cursor, Gemini CLI or Codex. That
+stops a mistake, not a determined program, and the name in the file is whatever git is set to. On a team, an approval
+on the pull request is what says who agreed.
+
+## Trackers
 
 **Bring your existing features, and keep them in step.** `cis reqs import` (also run by `cis import`, and
 **Sync now** in `cis serve`) finds the trackers your team uses with no setup: the git remote (GitHub, GitLab,

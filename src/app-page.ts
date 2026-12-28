@@ -471,6 +471,11 @@ main{flex:1;min-height:0;display:flex}
       no.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "rejected" }), r.id + " marked not intended"); };
       add(acts, yes, no); b.appendChild(acts); main.appendChild(b);
     }
+    if (r.editedTests.length && !r.unagreed.length) {
+      var eb = el("div", "banner"); eb.appendChild(el("span", null, "A test was edited and the words it proves weren't. " + r.editedTests.join(". ") + "."));
+      var ea = el("button", "btn sm", "Agree to the new test"); ea.onclick = function () { act(api("/api/reqs/" + r.id + "/status", { status: "confirmed" }), r.id + " agreed with its tests as they are now"); };
+      eb.appendChild(add(el("span", "acts"), ea)); main.appendChild(eb);
+    }
     if (r.asks.length) {
       // the agent builds what was decided (#74): answer here, without leaving the page
       var qb = el("div", "banner"); qb.appendChild(el("span", null, (buildable ? "Build this waits on " : "") + r.asks.length + " open question" + (r.asks.length === 1 ? "" : "s") + (buildable ? ": the agent builds what was decided, not what it guesses." : " about it.")));
