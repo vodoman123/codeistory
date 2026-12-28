@@ -172,6 +172,31 @@ test("tests that drive the app from outside reach entry points: tRPC paths, URLs
   assert.deepEqual(links.map((l) => l.label).sort(), ["mutation distributeEnvelope", "mutation signEnvelopeField", "screen /sign/:token"]);
 });
 
+test("the function behind an address a test asks for has a test; another module's private function isn't what d.prepare() calls", async () => {
+  const r = mkdtempSync(join(tmpdir(), "cis-http-fn-"));
+  const files: Record<string, string> = {
+    "package.json": JSON.stringify({ name: "web", dependencies: { next: "15" } }),
+    "app/api/rooms/route.ts": 'import { db } from "../../../lib/db";\nexport async function POST() {\n  return Response.json(db().prepare("x").all());\n}\n',
+    "app/api/quiet/route.ts": "export async function POST() {\n  return Response.json(1);\n}\n",
+    "lib/db.ts": 'import { open } from "sqlite";\n// prepare the tables\nfunction prepare(d) {\n  d.exec("a");\n}\nexport function db() {\n  const d = open();\n  prepare(d);\n  return d;\n}\n',
+    "lib/names.ts": 'import { db } from "./db";\nexport const names = () => db().prepare("y").all();\n',
+    "tests/rooms.test.ts": "test('rooms', async () => {\n  await fetch(`${base}/api/rooms`, { method: 'POST' });\n});\n",
+  };
+  for (const [p, t] of Object.entries(files)) {
+    mkdirSync(dirname(join(r, p)), { recursive: true });
+    writeFileSync(join(r, p), t);
+  }
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  await build(r);
+  const db = connect(r);
+  const fn = (id: string) => db.prepare("SELECT tests, gaps, callers FROM functions WHERE id = ?").get(id) as { tests: string; gaps: string; callers: number };
+  assert.deepEqual([fn("app/api/rooms/route.ts::POST").tests, fn("app/api/rooms/route.ts::POST").gaps.includes("no-tests")], ['["tests/rooms.test.ts"]', false]);
+  assert.ok(fn("app/api/quiet/route.ts::POST").gaps.includes("no-tests"));
+  assert.equal(fn("lib/db.ts::prepare").callers, 0);
+  assert.equal(fn("lib/db.ts::db").callers, 2);
+  db.close();
+});
+
 test("a catch that passes its error on as it came isn't one more failure; one that throws something of its own is", async () => {
   const r = mkdtempSync(join(tmpdir(), "cis-again-"));
   execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);

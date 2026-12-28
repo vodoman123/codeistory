@@ -55,6 +55,17 @@ export interface EntryTest {
   test: string;
 }
 
+/** The function that answers each address, with the tests that ask for it. Mount points and the like have none of their own. */
+export function httpTestsByFn(links: EntryTest[], entries: Entry[]): Map<string, string[]> {
+  const fn = new Map(entries.filter((e) => e.targetId).map((e) => [`${e.app}\t${e.label}\t${e.path}`, e.targetId!]));
+  const out = new Map<string, string[]>();
+  for (const l of links) {
+    const id = fn.get(`${l.app}\t${l.label}\t${l.path}`);
+    if (id) out.set(id, [...new Set([...(out.get(id) ?? []), l.test])]);
+  }
+  return out;
+}
+
 export function linkHttpTests(repo: string, facts: Map<string, FileFacts>, entries: Entry[]): EntryTest[] {
   // OpenAPI meta: which procedure serves which REST path
   const openapi: { method: string; path: string; metaName: string }[] = [];

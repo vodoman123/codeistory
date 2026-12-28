@@ -8,7 +8,7 @@
 
 import { entryUrls } from "./mounts.ts";
 import { buildSearch } from "./search.ts";
-import { linkHttpTests } from "./httptests.ts";
+import { httpTestsByFn, linkHttpTests } from "./httptests.ts";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -327,10 +327,11 @@ export async function build(
   // tests that reach entry points from outside (HTTP, a browser, a tRPC client): #53
   db.exec("DELETE FROM entry_tests");
   const insEntryTest = db.prepare("INSERT INTO entry_tests VALUES (?,?,?,?)");
-  for (const t of linkHttpTests(repo, facts, allEntries)) insEntryTest.run(t.app, t.label, t.path, t.test);
+  const http = linkHttpTests(repo, facts, allEntries);
+  for (const t of http) insEntryTest.run(t.app, t.label, t.path, t.test);
   // UI tests and browser scripts: they run a screen or page from outside, so no call links them (#R-06)
   const ui = linkUiTests(facts, allEntries, loadShots(repo));
-  const uiByFn = new Map<string, Set<string>>();
+  const uiByFn = new Map<string, Set<string>>([...httpTestsByFn(http, allEntries)].map(([id, tests]) => [id, new Set(tests)]));
   const seenUi = new Set<string>();
   for (const t of ui) {
     const k = `${t.entry.app}\t${t.entry.label}\t${t.entry.path}\t${t.test}`;

@@ -87,6 +87,7 @@ export interface Fn {
   docLines?: [number, number]; // where the doc comment or docstring sits, for staleness (#17)
   exported: boolean;
   nested: boolean; // defined inside another function: not reachable from other files
+  own?: boolean; // of a JavaScript module that never exports it or hands it on, only calls it: no other file can call it
   calls: string[];
 }
 
@@ -979,6 +980,20 @@ export function osGuards(source: string): [number, number, string[]][] {
   return out;
 }
 
+/** Functions only their own module can call: not exported, and named nowhere in it except where they're called. */
+function markOwn(source: string, functions: Fn[]) {
+  const lines = source.replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
+  if (!/^\s*(import|export)\b/m.test(lines)) return; // a plain script's functions are everybody's
+  for (const fn of functions) {
+    if (fn.exported || fn.nested || fn.kind === "method" || fn.name !== fn.short || !/^[A-Za-z_$][\w$]*$/.test(fn.name)) continue;
+    const word = fn.name.replace(/\$/g, "\\$&");
+    const named = [...lines.matchAll(new RegExp(`(?<![\\w$.])${word}(?![\\w$])`, "g"))];
+    const called = named.filter((m) => /^\s*\(/.test(lines.slice(m.index + fn.name.length, m.index + fn.name.length + 20)));
+    const made = named.filter((m) => /\b(const|let|var)\s+$/.test(lines.slice(Math.max(0, m.index - 12), m.index)));
+    if (named.length === called.length + made.length) fn.own = true;
+  }
+}
+
 export function parseFile(path: string, source: string): FileFacts | null {
   const lang = langFor(path);
   if (!lang) return null;
@@ -998,7 +1013,10 @@ export function parseFile(path: string, source: string): FileFacts | null {
   const reexports: string[] = [];
   if (lang === "python") pyWalk(tree.rootNode, functions, fileCalls, imports, aliases);
   else if (isNative(lang)) nativeWalk(tree.rootNode, lang, functions, fileCalls, imports, aliases);
-  else tsWalk(tree.rootNode, functions, fileCalls, imports, aliases, reexports);
+  else {
+    tsWalk(tree.rootNode, functions, fileCalls, imports, aliases, reexports);
+    markOwn(source, functions);
+  }
   // A package's __init__.py is its barrel: `from .client import Client` makes Client importable from the package.
   if (lang === "python" && /(^|\/)__init__\.py$/.test(path)) reexports.push(...imports);
   const { entries, defaultExport } = isNative(lang) ? { entries: nativeEntries(tree.rootNode, lang), defaultExport: undefined } : findEntries(tree.rootNode, lang);
