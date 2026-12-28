@@ -145,6 +145,11 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
   and no test was found that uses the second after the first: work marked done, then made free. Each side's tests pass
   without it. Read from the SQL in the code and the addresses the tests ask for, so it says nothing about an endpoint no
   test calls by its address, and doesn't look at how a new feature meets an older one.
+- **Two features changed the same code.** Branches put together that each changed how the same function works, for different
+  rules: a tax and a sale, in the one place that works out a price. It names both
+  features, and says whether a test was written since they met. Two features built one after the other count when each
+  commit brings its requirement's words and its code. Read from `git blame`, so it doesn't see two features that meet in the
+  data without touching the same function, nor whose code it was when a branch's commits were squashed together.
 - **Values that changed in the code.** A limit, a price, how long something lasts, a switch: `DAYS is 365, was 14`, and
   whose code uses it. These needn't show on any screen, and tests rarely say them. There's nothing to agree to; **Not
   this** sends back the requirement it belongs to. Sample data, scripts and sizes in the layout aren't listed.

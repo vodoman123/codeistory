@@ -85,6 +85,17 @@ export function onlyInLoop(repo: string, file: string, line: number): string | n
   } catch {
     return null;
   }
+  // the same text says the same thing: asked again for every look at the requirements
+  const key = `${file}\t${line}`;
+  const had = loops.get(key);
+  if (had?.text === text) return had.over;
+  const over = loopIn(text, file, line);
+  if (loops.size > 5000) loops.clear();
+  loops.set(key, { text, over });
+  return over;
+}
+const loops = new Map<string, { text: string; over: string | null }>();
+function loopIn(text: string, file: string, line: number): string | null {
   const python = file.endsWith(".py");
   const body = bodyOf(text, line, file);
   if (body === null) return null;

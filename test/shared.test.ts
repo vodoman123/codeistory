@@ -1,0 +1,114 @@
+/** Two features of one change that changed how the same function works. */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { baseOf } from "../src/basetests.ts";
+import { initParsers } from "../src/parse.ts";
+import { sharedCode, sharedSays, sideName } from "../src/shared.ts";
+import { shop } from "./helpers/shop.ts";
+
+const PRICE = (tax: string, off: string) => `export function price(item) {
+  const base = item.price;
+  const tax = ${tax};
+  const shown = item.name.trim();
+  const off = ${off};
+  return { shown, total: base + tax - off };
+}
+export function label(item) {
+  return item.name;
+}
+`;
+const REQ = (id: string, title: string, rule: string) => `---\nid: ${id}\ntitle: ${title}\nstatus: proposed\n---\n\n${title}.\n\n## Acceptance criteria\n\n- **A1** ${rule}\n  - verify: test\n`;
+
+async function start() {
+  await initParsers();
+  const s = await shop();
+  s.write("src/price.js", PRICE("0", "0"));
+  s.git("add", "-A");
+  s.git("commit", "-qm", "price");
+  const main = s.git("rev-parse", "--abbrev-ref", "HEAD").toString().trim();
+  const commit = (m: string) => (s.git("add", "-A"), s.git("commit", "-qm", m));
+  const found = async () => {
+    await s.index();
+    return s.using((db) => sharedCode(s.dir, db, baseOf(s.dir).sha));
+  };
+  return { s, main, commit, found };
+}
+
+test("shared: two branches put together that both changed one function, until a test is written since", async () => {
+  const { s, main, commit, found } = await start();
+  s.git("checkout", "-qb", "tax", main);
+  s.write("reqs/R-101-tax.md", REQ("R-101", "Tax is added", "A price includes tax"));
+  s.write("src/price.js", PRICE("base * 0.2", "0"));
+  commit("tax");
+  s.git("checkout", "-qb", "sale", main);
+  s.write("reqs/R-102-sale.md", REQ("R-102", "Sale prices", "A sale takes five off"));
+  commit("words first");
+  s.write("src/price.js", PRICE("0", "5"));
+  commit("sale");
+  assert.deepEqual(await found(), [], "one feature meets nothing");
+  s.git("checkout", "-qb", "both", main);
+  s.git("merge", "-q", "--no-ff", "--no-edit", "tax");
+  s.git("merge", "-q", "--no-ff", "--no-edit", "sale");
+  const [x, ...more] = await found();
+  assert.equal(more.length, 0);
+  assert.deepEqual([x.sides.map((a) => a[0].id), x.fns.map((f) => `${f.name} ${f.at}`), x.since], [["R-101", "R-102"], ["price src/price.js:1"], []]);
+  assert.match(sharedSays(x), /each was built without the other\. No test has been written since/);
+  assert.equal(sideName(x.sides[0], () => "Tax is added"), "R-101 Tax is added");
+  s.write("test/setup2.js", "export const item = { name: 'a', price: 1 };\n");
+  commit("a helper isn't a test");
+  assert.deepEqual((await found())[0].since, []);
+  s.write("test/price.test.js", 'import { test } from "node:test";\ntest("a sale price with tax", () => {});\n');
+  commit("together");
+  assert.deepEqual((await found())[0].since, ["test/price.test.js"]);
+});
+
+test("shared: lines a merge had to settle still say whose they were", async () => {
+  const { s, main, commit, found } = await start();
+  for (const [branch, id, tax] of [["tax", "R-101", "base * 0.2"], ["duty", "R-102", "base * 0.1"]]) {
+    s.git("checkout", "-qb", branch, main);
+    s.write(`reqs/${id}-${branch}.md`, REQ(id, branch, `A price includes ${branch}`));
+    s.write("src/price.js", PRICE(tax, "0"));
+    commit(branch);
+  }
+  s.git("checkout", "-qb", "both", main);
+  s.git("merge", "-q", "--no-ff", "--no-edit", "tax");
+  assert.throws(() => s.git("merge", "-q", "--no-ff", "--no-edit", "duty"));
+  s.write("src/price.js", PRICE("base * 0.3", "0"));
+  commit("both");
+  assert.deepEqual((await found()).map((x) => [x.sides.map((a) => a[0].id), x.fns.map((f) => f.name)]), [[["R-101", "R-102"], ["price"]]]);
+});
+
+test("shared: nothing is said of one feature in several commits, of different functions, or of a branch with no words of its own", async () => {
+  const { s, main, commit, found } = await start();
+  s.git("checkout", "-qb", "tax", main);
+  s.write("reqs/R-101-tax.md", REQ("R-101", "Tax", "A price includes tax"));
+  s.write("src/price.js", PRICE("base * 0.2", "0"));
+  commit("tax");
+  s.write("reqs/R-101-tax.md", REQ("R-101", "Tax", "A price includes tax and says so"));
+  s.write("src/price.js", PRICE("base * 0.2", "1"));
+  commit("more of it");
+  assert.deepEqual(await found(), []);
+  s.git("checkout", "-qb", "label", main);
+  s.write("reqs/R-102-label.md", REQ("R-102", "Labels", "A label is in capitals"));
+  s.write("src/price.js", PRICE("0", "0").replace("return item.name;", "return item.name.toUpperCase();"));
+  commit("label");
+  s.git("checkout", "-qb", "tidy", main);
+  s.write("src/price.js", PRICE("0", "0 * 1"));
+  commit("no words");
+  s.git("checkout", "-qb", "both", main);
+  s.git("merge", "-q", "--no-ff", "--no-edit", "label");
+  s.git("merge", "-q", "--no-ff", "--no-edit", "tax");
+  assert.deepEqual(await found(), [], "label and price are different functions");
+  // two features one after the other, each with its words and code
+  s.git("checkout", "-qb", "line", main);
+  s.write("reqs/R-101-tax.md", REQ("R-101", "Tax", "A price includes tax"));
+  s.write("src/price.js", PRICE("base * 0.2", "0"));
+  commit("tax");
+  s.write("reqs/R-102-sale.md", REQ("R-102", "Sale", "A sale takes five off"));
+  s.write("src/price.js", PRICE("base * 0.2", "5"));
+  commit("sale");
+  const [x] = await found();
+  assert.deepEqual([x.sides.map((a) => a[0].id), x.since], [["R-101", "R-102"], null]);
+  assert.match(sharedSays(x), /one after the other/);
+});

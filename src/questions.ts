@@ -27,7 +27,7 @@ import { dirname, join } from "node:path";
 import { leaks, races } from "./edges.ts";
 import { guardsOf, missingGuards } from "./guards.ts";
 import { globalHandlers, readinessOfFlow, unloggedPath } from "./readiness.ts";
-import { coverage, flowInfo, flowsOfRepo, loadReqs, newReq, saveReq, REQS_DIR, type FlowInfo, type Req, type Verify } from "./reqs.ts";
+import { type Coverage, coverage, flowInfo, flowsOfRepo, loadReqs, newReq, saveReq, REQS_DIR, type FlowInfo, type Req, type Verify } from "./reqs.ts";
 import { UserError, type DB } from "./store.ts";
 
 export const DECISIONS = join(REQS_DIR, "decisions.json");
@@ -418,9 +418,11 @@ export function todos(repo: string, db: DB): Todo[] {
   const decided = loadDecisions(repo);
   const tickets = loadWorkTickets(repo);
   const finish = (ts: Work[]): Todo[] => ts.map((t) => ({ ...t, ticket: tickets.get(t.id) ?? null })).sort((a, b) => Number(a.done) - Number(b.done));
-  const back = [...wordsBack(repo, db), ...screenWork(repo, db)];
+  let seen: Coverage | null = null;
+  const covOf = () => (seen ??= coverage(repo, db)); // once for all of it
+  const back = [...wordsBack(repo, db, covOf), ...screenWork(repo, covOf)];
   if (!Object.keys(decided).length) return finish(back);
-  const cov = coverage(repo, db);
+  const cov = covOf();
   const state = (key?: string) => {
     if (!key) return null;
     const [rid, cid] = key.split("/");
@@ -444,16 +446,17 @@ export function todos(repo: string, db: DB): Todo[] {
   return finish([...out, ...back]);
 }
 /** Requirements a person sent back, until the code changes. */
-function wordsBack(repo: string, db: DB): Work[] {
-  return Object.entries(loadSent(repo)).map(([req, s]) => ({ id: todoId("fix", req, s.note), kind: "fix", text: `${req}: ${s.note}`, req, done: !sentBackOf(repo, db, req), why: "sent back" }));
+function wordsBack(repo: string, db: DB, covOf: () => Coverage): Work[] {
+  const now = (id: string) => covOf().reqs.find((r) => r.id === id)?.hashNow ?? "not here any more";
+  return Object.entries(loadSent(repo)).map(([req, s]) => ({ id: todoId("fix", req, s.note), kind: "fix", text: `${req}: ${s.note}`, req, done: !sentBackOf(repo, db, req, now(req)), why: "sent back" }));
 }
 /** Screens a person sent back, until they come out differently (src/screens.ts). */
-function screenWork(repo: string, db: DB): Work[] {
+function screenWork(repo: string, covOf: () => Coverage): Work[] {
   const asked = (m: ReturnType<typeof loadScreenAnswers> | ReturnType<typeof loadApiAnswers>): Asked[] => [...m].flatMap(([subject, a]) => a.asks.map((x) => ({ subject, ...x })));
   const back = asked(loadScreenAnswers(repo));
   const calls = asked(loadApiAnswers(repo));
   if (!back.length && !calls.length) return [];
-  const { covers } = coversOf(repo, coverage(repo, db).reqs.map((r) => ({ ...r, file: r.path, flows: r.flowsFound })));
+  const { covers } = coversOf(repo, covOf().reqs.map((r) => ({ ...r, file: r.path, flows: r.flowsFound })));
   return [...screensBack(repo, back, covers), ...apiBack(repo, calls, covers)];
 }
 type Asked = Ask & { subject: string };

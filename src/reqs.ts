@@ -396,7 +396,7 @@ export interface TestResult {
 const RESULTS = join(".codeistory", "req-test-results.json");
 /** Test outcomes from JUnit XML (pytest --junitxml, Vitest/Jest/Playwright junit reporters). Kept for later runs. */
 /** The code as indexed: test results are only evidence for the code they ran against. */
-function codeHash(db: DB): string {
+export function codeHash(db: DB): string {
   const rows = db.prepare("SELECT path, blob FROM file_cache ORDER BY path").all() as { path: string; blob: string }[];
   return createHash("sha1").update(rows.map((r) => `${r.path}:${r.blob}`).join("\n")).digest("hex").slice(0, 16);
 }
