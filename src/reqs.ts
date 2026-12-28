@@ -625,7 +625,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
     const was = agreements.get(r.id);
     const oldFlows = was ? was.flows : r.status === "confirmed" && r.confirmed && !["none", NO_CODE].includes(r.confirmed.hash) ? missing : [];
     const gone = r.status === "rejected" ? [] : oldFlows.filter((n) => !all.some((f) => f.name === n || f.label === n));
-    const unagreed = r.status === "confirmed" ? unagreedWords(repo, r, was?.words, base, editedReqs) : [];
+    const unagreed = r.status === "confirmed" || (r.status === "changed" && was) ? unagreedWords(repo, r, was?.words, base, editedReqs) : [];
     const criteria: CriterionView[] = r.criteria.map((c) => {
       const ev: CriterionView["evidence"] = [];
       const key = `${r.id}/${c.id}`;
@@ -1011,7 +1011,7 @@ export function renderCoverage(c: Coverage): string {
   const toAgree = changed.filter((r) => r.criteria.length > 0 && r.verified === r.criteria.length);
   const behind = changed.filter((r) => !toAgree.includes(r));
   const out = [
-    `Requirements: ${t.reqs} (${t.confirmed} agreed${behind.length ? `, of which ${behind.length} changed and waiting for the code` : ""}${toAgree.length ? `, ${behind.length ? "" : "of which "}${toAgree.length} built and proved, with words somebody still has to agree to` : ""}; ${t.inferred} drafted from code and waiting to be confirmed)`,
+    `Requirements: ${t.reqs} (${t.confirmed} agreed${behind.length ? `, of which ${behind.length} changed: ${behind.length === 1 ? "its" : "their"} words aren't agreed as they are now, and not everything in ${behind.length === 1 ? "it" : "them"} is proved` : ""}${toAgree.length ? `, ${behind.length ? "" : "of which "}${toAgree.length} built and proved, with words somebody still has to agree to` : ""}; ${t.inferred} drafted from code and waiting to be confirmed)`,
     `Flows covered by a confirmed requirement: ${t.covered} of ${t.flows}`,
     `Criteria verified: ${t.verified} of ${t.criteria}${t.failing ? `, ${t.failing} failing` : ""}${t.testsRun ? ` (test results from ${localTime(t.testsRun)}${t.testsOld ? ", before the code changed: run the tests again" : ""})` : " (no test results yet: cis reqs verify --junit <report.xml>)"}`,
   ];

@@ -93,7 +93,8 @@ function write(repo: string, a: { subject: string; at: string }): string {
   writeFileSync(join(repo, path), text);
   return path;
 }
-const who = (repo: string) => gitlog.git(repo, ["config", "user.name"], false).trim() || "unknown";
+/** The name an answer is saved under: git's, whoever is at the keyboard. */
+export const who = (repo: string) => gitlog.git(repo, ["config", "user.name"], false).trim() || "unknown";
 /** Always later than what it adds to, even on a clock that's behind. */
 const after = (at?: string) => new Date(Math.max(Date.now(), at ? Date.parse(at) + 1 : 0)).toISOString();
 

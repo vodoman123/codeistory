@@ -12,6 +12,7 @@ import { beforeAfter, saysNow } from "./beforeafter.ts";
 import { changeRange } from "./card.ts";
 import { todos, type Todo } from "./questions.ts";
 import { meetings, type Meeting } from "./meet.ts";
+import { who } from "./agreed.ts";
 import { settle } from "./reviewed.ts";
 import { coversOf, screensOf, type ScreenItem, type Screens, namesOfScreens } from "./screens.ts";
 import type { DB } from "./store.ts";
@@ -23,6 +24,7 @@ import { changedValues, valueLine, type ChangedValue } from "./values.ts";
 export interface ChangeView {
   base: { ref: string; branch: string | null };
   open: number; // what still needs an answer
+  as: string; // the name answers are saved under
   sentBack: number; // answered "not this", and not put right yet
   /** The tickets this branch names, or its changed requirements came from. null: this repo doesn't use any. */
   tickets: { key: string; title: string | null; url: string | null; reqs: string[] }[] | null;
@@ -72,6 +74,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
   return {
     base: { ref, branch },
     open: d.change?.open ?? 0,
+    as: who(repo),
     sentBack: d.change?.sentBack ?? 0,
     tickets: await askedIn(repo, db, d),
     words,
@@ -167,6 +170,8 @@ export const usedBy = (x: ChangedValue) => (x.reqs.length > 4 ? `${x.reqs.length
 /** How much of a requirement is proved; with no test results read, that nobody has looked yet. */
 export const provedText = (r: { proved: number; of: number; checked: boolean }) => (!r.proved && r.of && !r.checked ? "not checked yet: no test results" : `${r.proved} of ${r.of} proved`);
 
+const diffed = (words: { t: string; op: string }[]) => words.map((x) => (x.op === "=" ? x.t : x.op === "+" ? `{+${x.t}+}` : `[-${x.t}-]`)).join("");
+
 export function renderChange(v: ChangeView): string {
   const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   const screen = (i: ScreenItem) => {
@@ -192,8 +197,9 @@ export function renderChange(v: ChangeView): string {
     out.push("", `${w.req.id} ${w.req.title}  (${w.agreed ? `words agreed` : w.sentBack ? `sent back: ${w.sentBack.note}` : "words waiting for an answer"}; ${provedText(w.req)})`);
     for (const t of w.twice) out.push(`  ! ${t}`);
     for (const e of w.elsewhere) out.push(`  ! ${e.line}`, ...e.changes.filter((c) => c.clash).map((c) => `      ${c.id} there: ${c.now ?? "(removed)"}`));
-    for (const c of [...w.about.map((a) => ({ ...a, kind: "changed" })), ...w.changed]) out.push(`  ${c.id}${c.kind === "added" ? " (new)" : ""}: ${c.words.map((x) => (x.op === "=" ? x.t : x.op === "+" ? `{+${x.t}+}` : `[-${x.t}-]`)).join("")}`);
+    for (const c of [...w.about.map((a) => ({ ...a, kind: "changed" })), ...w.changed]) out.push(`  ${c.id}${c.kind === "added" ? " (new)" : ""}: ${diffed(c.words)}`);
     for (const c of w.removed) out.push(`  ${c.id} (removed): [-${c.text}-]`);
+    if (w.waiting.length) out.push(`  Not changed here. Already on ${v.base.ref}, and nobody has agreed to it as it is now:`, ...w.waiting.map((c) => `  ${c.id}: ${diffed(c.words)}`));
     out.push(...v.screens.items.filter((i) => i.asked[0] === w.req.id).map(screen), ...v.api.items.filter((i) => i.asked[0] === w.req.id).flatMap(api));
   }
   for (const b of v.built) out.push("", `${b.id} ${b.title}  (agreed before, built here; ${provedText(b)})`, ...v.screens.items.filter((i) => i.asked[0] === b.id).map(screen), ...v.api.items.filter((i) => i.asked[0] === b.id).flatMap(api));
@@ -202,6 +208,6 @@ export function renderChange(v: ChangeView): string {
   const line = [screensLine(v.screens), apiLine(v.api)].filter(Boolean).join("\n");
   if (line) out.push("", line);
   if (v.todos.length) out.push("", "To do", ...v.todos.map((t) => `  · ${t.text}  ${t.ticket ? `${t.ticket.key} ${t.ticket.status}` : `[${t.id}]`}`));
-  if (v.open) out.push("", "A person answers on the page: cis serve, then This change.");
+  if (v.open) out.push("", `A person answers on the page: cis serve, then This change. Answers are saved under the name git has: ${v.as}.`);
   return out.join("\n");
 }

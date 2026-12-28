@@ -1057,7 +1057,9 @@ main{flex:1;min-height:0;display:flex}
       w.appendChild(b);
     });
     v.removed.forEach(function (c) { w.appendChild(diffLine(c.id, "Removed", [{ op: "-", t: c.text }])); });
-    if (!v.changed.length && !v.removed.length && !v.about.length) w.appendChild(el("p", "muted", "Its words are the same as on " + ref + "."));
+    if (v.waiting.length) w.appendChild(el("p", "muted", "Not changed here: already on " + ref + ", and nobody has agreed to it as it is now."));
+    v.waiting.forEach(function (c) { w.appendChild(diffLine(c.id, "Not agreed yet", c.words)); });
+    if (!v.changed.length && !v.removed.length && !v.about.length && !v.waiting.length) w.appendChild(el("p", "muted", "Its words are the same as on " + ref + "."));
     else if (v.unchanged.length) w.appendChild(el("p", "muted", v.unchanged.map(function (c) { return c.id; }).join(", ") + " unchanged"));
     var st = v.agreed ? "agreed" : v.sentBack ? "sent back" : "open";
     if (v.sentBack) w.appendChild(el("div", "saidwas", "“" + v.sentBack.note + "”"));
@@ -1076,7 +1078,7 @@ main{flex:1;min-height:0;display:flex}
       m.innerHTML = ""; m.appendChild(sc);
       if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
       var S = v.screens, A = v.api, stale = S.state !== "ready", partToo = A.items.filter(function (i) { return i.asked.length && i.state === "open"; }).length;
-      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" + (partToo ? ", " + (partToo === v.open ? "all" : partToo) + " of them for an engineer" : "") : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "")));
+      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" + (partToo ? ", " + (partToo === v.open ? "all" : partToo) + " of them for an engineer" : "") : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "")), v.open ? el("p", "muted", "Your answers are saved under the name git has here: " + v.as + ".") : null);
       if (v.tickets) {
         var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
         v.tickets.forEach(function (t, i) {
@@ -1088,14 +1090,14 @@ main{flex:1;min-height:0;display:flex}
       // in short: what changed, the most first, each a click away
       var part = A.items.filter(function (i) { return i.asked.length; }), partOpen = part.filter(function (i) { return i.state === "open"; }).length, existing = v.stored.filter(function (x) { return x.existing; }).length;
       var many = function (n, a) { return n + " " + a + (n === 1 ? "" : "s"); }, screensOf = function (id) { return S.items.filter(function (i) { return i.asked[0] === id; }).length; };
-      var ruleCount = function (x) { return x.changed.length + x.removed.length + x.about.length; };
+      var ruleCount = function (x) { return x.changed.length + x.removed.length + x.about.length; }; // what was already there comes last
       var techSays = [v.stored.length ? (existing ? "changes data that's already stored" : many(v.stored.length, "new table")) : "", part.length ? many(part.length, "endpoint") + (partOpen ? ", " + partOpen + " to answer" : "") : ""].filter(Boolean).join(" · ");
       var words = v.words.slice().sort(function (x, y) { return (x.agreed ? 1 : 0) - (y.agreed ? 1 : 0) || ruleCount(y) - ruleCount(x); });
       if (words.length + v.built.length > 1) {
         var short = el("ul", "short"), jump = function (name, says, to) { var li = el("li"), b = el("button", "link", name); b.onclick = function () { var t = [].filter.call(w.querySelectorAll("h2,summary"), function (h) { return h.textContent.indexOf(to) === 0; })[0]; if (!t) return; if (t.tagName === "SUMMARY") t.parentNode.open = true; t.scrollIntoView(); }; short.appendChild(add(li, b, el("span", "muted", " " + says))); return li; };
         words.forEach(function (x) {
           var n = function (k) { return x.changed.filter(function (c) { return c.kind === k; }).length; }, sc = screensOf(x.req.id);
-          var li = jump(x.req.title, [n("added") ? many(n("added"), "new rule") : "", n("changed") ? many(n("changed"), "rule") + " reworded" : "", x.removed.length ? many(x.removed.length, "rule") + " removed" : "", sc ? many(sc, "screen") : "", x.agreed ? "words agreed" : x.sentBack ? "sent back" : "words waiting for you"].filter(Boolean).join(" · "), x.req.id + " ");
+          var li = jump(x.req.title, [n("added") ? many(n("added"), "new rule") : "", n("changed") ? many(n("changed"), "rule") + " reworded" : "", x.removed.length ? many(x.removed.length, "rule") + " removed" : "", x.waiting.length ? (ruleCount(x) ? "" : "not changed here · ") + x.waiting.length + " from before, never agreed" : "", sc ? many(sc, "screen") : "", x.agreed ? "words agreed" : x.sentBack ? "sent back" : "words waiting for you"].filter(Boolean).join(" · "), x.req.id + " ");
           // its title may not say what's new: the first of its new rules do
           x.changed.filter(function (c) { return c.kind === "added"; }).slice(0, 2).forEach(function (c) { var t = c.words.map(function (p) { return p.op === "-" ? "" : p.t; }).join(""); li.appendChild(el("div", "cwhy", "New: " + (t.length > 130 ? t.slice(0, 130).replace(/\s+\S*$/, "") + "…" : t))); });
         });

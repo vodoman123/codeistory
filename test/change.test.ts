@@ -94,3 +94,30 @@ test("change: says which ticket asked, from the branch, its commits or the requi
   assert.deepEqual(v.tickets!.map((t) => t.key), ["#9", "PAY-12", "PAY-7"]);
   assert.match(renderChange(v), /Asked for in #9, PAY-12, PAY-7 \S/);
 });
+
+test("change: words already on main that nobody agreed to are shown, not just asked about; and marking it changed keeps them", async () => {
+  const { shop } = await import("./helpers/shop.ts");
+  const { changeView } = await import("../src/change.ts");
+  const { loadReqs, setStatus } = await import("../src/reqs.ts");
+  const s = await shop();
+  // reworded straight on main, by someone who didn't ask
+  s.edit(s.REQ, "answers 403 and the item stays", "answers 404 and the item stays");
+  s.git("add", "-A");
+  s.git("commit", "-qm", "reword");
+  s.git("checkout", "-qb", "other");
+  s.write("reqs/shop/R-002-list.md", "---\nid: R-002\ntitle: List your items\nstatus: proposed\nflows: []\n---\nYou see what's yours.\n\n## Acceptance\n\n- **A1** The list has your items only\n  - verify: test\n");
+  s.git("add", "-A");
+  await s.index();
+  const v = await s.using((db) => changeView(s.dir, db));
+  assert.equal(v.as, "Pat");
+  const w = v.words.find((x) => x.req.id === "R-001")!;
+  assert.deepEqual([w.agreed, w.changed.length, w.waiting.map((c) => c.id)], [false, 0, ["A1"]]);
+  assert.match(renderChange(v), /Not changed here\. Already on main.*\n  A1: .*\[-403 ?-\]\{\+404 ?\+\}/);
+  assert.match(renderChange(v), /saved under the name git has: Pat\./);
+  assert.deepEqual(v.words.find((x) => x.req.id === "R-002")!.waiting, []);
+  s.using((db) => setStatus(s.dir, db, "R-001", "changed"));
+  assert.equal(loadReqs(s.dir)[0].status, "changed");
+  assert.deepEqual(s.req().unagreed, ["A1"], "still said after its file reads changed");
+  await s.using((db) => accept(s.dir, db, "R-001"));
+  assert.deepEqual(s.req().unagreed, []);
+});
