@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 export type DB = DatabaseSync;
 
-const SCHEMA_VERSION = "21"; // bump whenever parse output or the schema changes, to drop stale cache
+const SCHEMA_VERSION = "22"; // bump whenever parse output or the schema changes, to drop stale cache
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -51,6 +51,10 @@ CREATE INDEX IF NOT EXISTS functions_path ON functions(path);
 -- like inferences: they come from a network fetch and don't depend on how code is parsed.
 CREATE TABLE IF NOT EXISTS tickets (key TEXT PRIMARY KEY, source TEXT, title TEXT, body TEXT, url TEXT, labels TEXT, state TEXT);
 CREATE TABLE IF NOT EXISTS change_tickets (sha TEXT, key TEXT, how TEXT, PRIMARY KEY (sha, key));
+
+-- What cis noticed found (src/noticed.ts): decisions turned round while the tests ran. Kept across schema changes:
+-- each is a test run's worth of work, and it only counts while the function's text is the same (hash).
+CREATE TABLE IF NOT EXISTS noticed (fid TEXT, hash TEXT, line INTEGER, cond TEXT, outcome TEXT, at INTEGER, PRIMARY KEY (fid, line, cond));
 
 -- The inferred layer (#37): what a model wrote, with verified citations. Separate from the facts, keyed by
 -- the target's content hash and the prompt version, so it's never stale and never mistaken for a fact.

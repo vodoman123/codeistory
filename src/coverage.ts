@@ -1,12 +1,12 @@
 /**
- * Read line coverage from LCOV and Cobertura reports.
+ * Read line coverage from LCOV, Cobertura and JaCoCo reports (Kover writes JaCoCo's format).
  *
  * Result: path → (line → hits). Only lines the report lists as executable appear, so a
  * missing line means "not executable", not "missed".
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 
 export type Coverage = Map<string, Map<number, number>>;
 
@@ -18,7 +18,16 @@ export const DEFAULT_REPORTS = [
   "cobertura.xml",
 ];
 
-export const findReports = (repo: string) => DEFAULT_REPORTS.map((p) => join(repo, p)).filter((p) => existsSync(p));
+// where Gradle and Maven put theirs, in the repo and in each module
+const JVM_REPORTS = ["build/reports/jacoco/test/jacocoTestReport.xml", "build/reports/kover/report.xml", "target/site/jacoco/jacoco.xml"];
+
+/** The reports that are there. `files`: the repo's files, to know where its modules are. */
+export function findReports(repo: string, files: Iterable<string> = []): string[] {
+  const modules = new Set([""]);
+  for (const f of files) if (/(?:^|\/)(?:build\.gradle(?:\.kts)?|pom\.xml)$/.test(f)) modules.add(f.slice(0, f.lastIndexOf("/") + 1));
+  const jvm = [...modules].sort().flatMap((m) => JVM_REPORTS.map((r) => m + r));
+  return [...DEFAULT_REPORTS, ...jvm].map((p) => join(repo, p)).filter((p) => existsSync(p));
+}
 
 function relativize(path: string, repo: string, known: Set<string>): string | null {
   path = path.replaceAll("\\", "/");
@@ -83,14 +92,47 @@ export function readCobertura(xml: string, repo: string, known: Set<string>): Co
   return result;
 }
 
+const isJacoco = (xml: string) => /<report\b/.test(xml.slice(0, 2000)) && /<sourcefile\b/.test(xml);
+
+interface JacocoLine {
+  line: number;
+  hits: number; // 1 or 0: JaCoCo says whether a line ran, not how often
+  missed: number; // branch outcomes
+  covered: number;
+}
+
+/** JaCoCo and Kover name a file by its package and file name, without the source folder. */
+function* readJacoco(xml: string, known: Set<string>): Generator<[string, JacocoLine[]]> {
+  const byName = new Map<string, string[]>();
+  for (const k of known) if (/\.(?:kts?|java)$/.test(k)) byName.set(basename(k), [...(byName.get(basename(k)) ?? []), k]);
+  for (const p of xml.matchAll(/<package\b[^>]*?(?<!\/)>([\s\S]*?)<\/package>/g)) {
+    const pkg = attr(p[0].slice(0, p[0].indexOf(">") + 1), "name") ?? "";
+    for (const f of p[1].matchAll(/<sourcefile\b[^>]*?(?<!\/)>([\s\S]*?)<\/sourcefile>/g)) {
+      const name = attr(f[0].slice(0, f[0].indexOf(">") + 1), "name") ?? "";
+      const all = byName.get(name) ?? [];
+      const inPackage = all.filter((k) => `/${k}`.endsWith(`/${pkg ? `${pkg}/` : ""}${name}`));
+      // Kotlin lets a file leave out its package's folders: then the name decides, if only one file has it
+      const path = pkg && inPackage.length === 1 ? inPackage[0] : all.length === 1 ? all[0] : null;
+      if (!path) continue;
+      const num = (tag: string, a: string) => Number(attr(tag, a) ?? "0");
+      yield [path, [...f[1].matchAll(/<line\b[^>]*>/g)].map(([t]) => ({ line: num(t, "nr"), hits: num(t, "ci") > 0 ? 1 : 0, missed: num(t, "mb"), covered: num(t, "cb") }))];
+    }
+  }
+}
+
 export function readReport(report: string, repo: string, known: Set<string>): Coverage {
   const text = readFileSync(report, "utf8");
+  if (isJacoco(text)) {
+    const result: Coverage = new Map();
+    for (const [path, lines] of readJacoco(text, known)) for (const l of lines) add(result, path, l.line, l.hits);
+    return result;
+  }
   return text.trimStart().startsWith("<") ? readCobertura(text, repo, known) : readLcov(text, repo, known);
 }
 
 // ---------------------------------------------------------------- branches (#33)
 
-/** Per line: how often each branch outcome ran (LCOV), or just covered/total (Cobertura: arms unknown). */
+/** Per line: how often each branch outcome ran (LCOV), or just covered/total (Cobertura, JaCoCo: arms unknown). */
 export interface BranchLine {
   arms: number[] | null; // LCOV BRDA order: for an if, [then, else]
   covered: number;
@@ -110,6 +152,16 @@ function addBranch(out: Branches, path: string, line: number, f: (b: BranchLine)
 export function readBranches(report: string, repo: string, known: Set<string>): Branches {
   const text = readFileSync(report, "utf8");
   const out: Branches = new Map();
+  if (isJacoco(text)) {
+    for (const [path, lines] of readJacoco(text, known))
+      for (const l of lines)
+        if (l.missed + l.covered)
+          addBranch(out, path, l.line, (b) => {
+            b.covered += l.covered;
+            b.total += l.missed + l.covered;
+          });
+    return out;
+  }
   if (!text.trimStart().startsWith("<")) {
     let current: string | null = null;
     for (const raw of text.split("\n")) {

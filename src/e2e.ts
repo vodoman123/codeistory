@@ -487,6 +487,7 @@ export function renderE2E(e: E2E): string {
     if (!o.coverage) h.push("no coverage report: untested branches unknown");
     else if (o.untestedBranches || o.untestedLines) h.push(`${o.untestedBranches} untested branch${o.untestedBranches === 1 ? "" : "es"}, ${o.untestedLines} untested line${o.untestedLines === 1 ? "" : "s"}`);
     else h.push("every branch shown is tested");
+    if (o.unnoticed) h.push(`${o.unnoticed} decision${o.unnoticed === 1 ? "" : "s"} no test would miss`);
     if (o.changed) h.push(`${o.changed} changed on this branch`);
     if (o.fixed) h.push(`${o.fixed} last touched by a fix`);
     lines.push(...(notes.length ? [] : [""]), h.join(" · "));

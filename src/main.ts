@@ -89,7 +89,12 @@ Commands:
                                    expected (4xx) failures, success metrics, tested functions on the path
   search <words>                   find code by what it says and what it means: names, code words, error
                                    messages, docs, and what models wrote (summaries, chart boxes)
-  edges [path]                     edge cases: state left set on some path; check-then-act races
+  edges [path]                     edge cases: state left set on some path; check-then-act races; endpoints and
+                                   classes missing what most of their siblings have
+  noticed <function|file> --test "<command>" [--limit N]
+                                   would a test notice? turns each decision round, in a copy of the repo, and runs
+                                   the tests: the ones that still pass aren't checking it
+  siblings [class]                 classes of a kind side by side: which one handles what, and what each leaves out
   tickets sync                     link changes to their PRs, issues and tracker keys (GitHub via gh or GITHUB_TOKEN)
   why <function|commit>            why a function's changes happened (a reason trail), or why one commit did
   trend [path] [--every week|month] [--since <date>]
@@ -149,6 +154,7 @@ export async function main(argv: string[]): Promise<number> {
       out: { type: "string" },
       junit: { type: "string", multiple: true },
       record: { type: "string" },
+      test: { type: "string" },
       model: { type: "string" },
       flow: { type: "string", multiple: true },
       port: { type: "string" },
@@ -192,6 +198,10 @@ export async function main(argv: string[]): Promise<number> {
           const what = stats.skipped.slice(0, 4).map(([ext, c]) => `${c} ${ext}`).join(", ") + (stats.skipped.length > 4 ? ", …" : "");
           print(`Skipped ${n} file${n === 1 ? "" : "s"} codeistory can't read yet (${what}): it reads ${SUPPORTED_LANGUAGES}.`);
           if (n > stats.files) print("Most of this repo's code isn't in the index, so the map, cards and flows leave it out.");
+        }
+        if (stats.unread.length) {
+          const n = stats.unread.reduce((a, [, c]) => a + c, 0);
+          print(`Couldn't read ${n} line${n === 1 ? "" : "s"} in ${stats.unread.length} file${stats.unread.length === 1 ? "" : "s"}, so what's there isn't in the index: ${stats.unread.slice(0, 3).map(([p, c]) => `${p} (${c})`).join(", ")}${stats.unread.length > 3 ? ", …" : ""}.`);
         }
         const h = stats.history;
         if (!h) print("Change map: not built. `cis index --history` replays every commit (add --since <date> on big repos).");
@@ -734,12 +744,30 @@ export async function main(argv: string[]): Promise<number> {
       await initParsers();
       const { races, renderRaces } = await import("./edges.ts");
       const { missingGuards, renderMissingGuards } = await import("./guards.ts");
+      const { missingHooks, renderMissingHooks } = await import("./siblings.ts");
       const db = connect(repo);
       const ls = leaks(repo, db, rest[0] ?? "");
       const rs = races(repo, db, rest[0] ?? "");
       const gs = missingGuards(repo, db, { app: values.app });
-      if (values.json) printJson({ leaks: ls, races: rs, guards: gs });
-      else print(`${renderLeaks(ls, limit ?? 30)}\n\n${renderRaces(rs, limit ?? 30)}\n\n${renderMissingGuards(gs, limit ?? 30)}`);
+      const hs = missingHooks(db, rest[0] ?? "");
+      if (values.json) printJson({ leaks: ls, races: rs, guards: gs, siblings: hs });
+      else print(`${renderLeaks(ls, limit ?? 30)}\n\n${renderRaces(rs, limit ?? 30)}\n\n${renderMissingGuards(gs, limit ?? 30)}\n\n${renderMissingHooks(hs, limit ?? 30)}`);
+      return 0;
+    }
+    case "noticed": {
+      const { noticed, renderNoticed } = await import("./noticed.ts");
+      if (!rest[0] || !values.test) fail('usage: cis noticed <function|file> --test "<command that runs its tests>" [--limit N]', 2);
+      await initParsers();
+      const r = await noticed(repo, connect(repo), rest[0], { test: values.test!, limit, say: (s) => process.stderr.write(s + "\n") });
+      if (values.json) printJson(r);
+      else print(`\n${renderNoticed(r)}`);
+      return 0;
+    }
+    case "siblings": {
+      const { families, renderFamily } = await import("./siblings.ts");
+      const all = families(connect(repo));
+      if (values.json) printJson(rest[0] ? all.filter((f) => [f.base, ...f.members.map((m) => m.name)].some((n) => n === rest[0] || n.endsWith(`.${rest[0]}`))) : all);
+      else print(renderFamily(all, rest[0], limit ?? 30));
       return 0;
     }
     case "docs": {
@@ -844,7 +872,7 @@ export async function main(argv: string[]): Promise<number> {
       const s = views.status(connect(repo));
       if (values.json) printJson(s);
       else {
-        for (const [k, v] of Object.entries(s)) {
+        for (const [k, v] of Object.entries({ ...s, unread: s.unread.map(([p, n]) => `${p} (${n} line${n === 1 ? "" : "s"})`) })) {
           const label = k.replace(/[A-Z]/g, (c) => " " + c.toLowerCase());
           print(`${label.padEnd(22)} ${Array.isArray(v) ? v.join(", ") || "—" : v}`);
         }

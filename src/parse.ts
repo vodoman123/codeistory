@@ -9,8 +9,8 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { Language, Parser, type Node } from "web-tree-sitter";
-import { nativeEntries, nativeWalk } from "./parse-native.ts";
+import { Language, Parser, type Node, type Tree } from "web-tree-sitter";
+import { nativeEntries, nativeWalk, supertypes } from "./parse-native.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url);
  * Bumped whenever what parseFile returns changes (a new language, entry kind or field), so an upgrade re-parses
  * instead of serving facts cached by the old version.
  */
-export const FACTS_VERSION = "11";
+export const FACTS_VERSION = "12";
 
 export type Lang = "python" | "typescript" | "tsx" | "swift" | "kotlin";
 
@@ -103,7 +103,18 @@ export interface FileFacts {
   defaultExport?: { name?: string; start: number; end: number; fetch?: boolean }; // file-route frameworks use it
   pageRefs?: string[]; // HTML files it names by file name ("phone.html")
   guards?: [number, number, string[]][]; // Swift: lines inside #if os(…) blocks and the platforms they build for
+  unread?: number; // lines the parser couldn't make sense of, so what's in them isn't in the index
+  types?: TypeFact[]; // classes and what they extend, to compare ones of a kind (src/siblings.ts)
   skippedScripts?: string[]; // in an HTML file: script blocks of types it doesn't read (<script type="text/x-template">)
+}
+
+/** A class, struct, interface or protocol, and what it extends or implements, as written. */
+export interface TypeFact {
+  name: string; // qualified as its methods are: Outer.Inner
+  line: number;
+  supers: string[]; // bare names: `extends ui.Panel<T>` → Panel
+  abstract: boolean; // never made itself: an interface, a protocol, an abstract class
+  hooks: string[]; // methods it defines that do nothing, for others to fill in: `open fun left(name: String) {}`
 }
 
 /** A local name an import introduces: `import { supabase as db } from './lib'` → { name: "db", spec: "./lib", imported: "supabase" }. */
@@ -698,15 +709,217 @@ export function sharedTree(path: string, source: string) {
 }
 
 /** The raw syntax tree, for views that need more than the facts (control flow). Caller must `tree.delete()`. */
+// Kotlin's soft keywords, modifiers in front of a declaration and ordinary names anywhere else
+const NAMES = "open|sealed|data|inner|value|inline|enum|annotation|final|operator|infix|external|internal|const|abstract|expect|actual";
+// used as a name: an operator, a bracket or the end of an argument comes next, or it ends a line that was mid-expression
+const SOFT = new RegExp(`\\b(?:${NAMES})\\b(?=\\s*(?:[.,?)\\]};:=<>*/%+\\-|&\\[({]|!=|!!|(?:in|is|as|to|until|downTo|step|and|or|else)\\b))|(?<=[=(,.:?&|+\\-]\\s*|\\breturn\\s+)(?:${NAMES})(?=[ \\t]*(?:\\r?\\n|$))`, "g");
+
+const errorLines = (root: Node): number => {
+  let n = 0;
+  const walk = (x: Node) => {
+    if (x.isError) n += x.endPosition.row - x.startPosition.row + 1;
+    else if (x.isMissing) n += 1;
+    else if (x.hasError) for (const c of x.children) if (c) walk(c);
+  };
+  walk(root);
+  return n;
+};
+
+/**
+ * Parse, working around what a grammar gets wrong. tree-sitter's Kotlin grammar reads `open.votes`, with `open` a
+ * variable, as the modifier of a declaration that never comes, and can lose the rest of the file to it. A Kotlin or
+ * Swift file with errors is parsed again from a repaired copy. Every character keeps its place in the copy, so node
+ * positions are the same, and the tree's text is read from the real source.
+ */
+function parseWith(lang: Lang, source: string): { tree: Tree; unread: number } | null {
+  const parser = parsers.get(lang);
+  if (!parser) throw new Error("initParsers() has not run");
+  const tree = parser.parse(source);
+  if (!tree) return null;
+  if (!tree.rootNode.hasError) return { tree, unread: 0 };
+  const errors = errorLines(tree.rootNode);
+  if (!isNative(lang)) return { tree, unread: errors };
+  let fixed = repairs.get(source);
+  if (!fixed) {
+    fixed = repair(lang, parser, source, errors);
+    if (repairs.size >= 500) repairs.delete(repairs.keys().next().value!);
+    repairs.set(source, fixed);
+  }
+  const again = fixed.text === source ? null : parser.parse(fixed.text);
+  if (!again) return { tree, unread: errors };
+  tree.delete();
+  (again as unknown as { textCallback: (at: number) => string }).textCallback = (at) => source.slice(at);
+  return { tree: again, unread: fixed.unread };
+}
+
+interface Repair {
+  text: string;
+  unread: number; // lines the parser still can't use
+}
+const repairs = new Map<string, Repair>(); // by source, so each file is worked out once
+
+/** The same file with as little of it changed as the parser needs, every character in its place. */
+function repair(lang: Lang, parser: Parser, source: string, errors: number): Repair {
+  const measure = (text: string) => {
+    const t = parser.parse(text);
+    if (!t) return Infinity;
+    const n = errorLines(t.rootNode);
+    t.delete();
+    return n;
+  };
+  let best = source;
+  if (lang === "kotlin") {
+    const swapped = source.replace(SOFT, (w) => `${w.slice(0, -1)}_`);
+    const n = swapped === source ? errors : measure(swapped);
+    if (n < errors) [best, errors] = [swapped, n];
+  }
+  if (errors < 3) return { text: best, unread: errors };
+  // In a long file the parser can lose its way over code it reads fine alone. Start with every body and
+  // value blank, then put back all that don't bring errors with them.
+  const parts = pieces(best, lang);
+  const blank = (skip: Set<number>) => {
+    let out = "";
+    let at = 0;
+    parts.forEach((p, i) => {
+      if (!skip.has(i)) return;
+      const empty = best.slice(p.from, p.to).replace(/[^\r\n]/g, " ");
+      out += best.slice(at, p.from) + (p.value ? empty.replace(" ", "0") : empty);
+      at = p.to;
+    });
+    return out + best.slice(at);
+  };
+  const out = new Set(parts.keys());
+  const floor = measure(blank(out));
+  if (floor >= errors) return { text: best, unread: errors };
+  let tries = 150; // a file that's hopeless isn't worth more
+  const putBack = (group: number[]) => {
+    if (tries-- <= 0) return;
+    for (const i of group) out.delete(i);
+    if (measure(blank(out)) <= floor) return;
+    for (const i of group) out.add(i);
+    if (group.length === 1) return;
+    const half = group.length >> 1;
+    putBack(group.slice(0, half));
+    putBack(group.slice(half));
+  };
+  putBack([...parts.keys()]);
+  const lost = [...out].reduce((n, i) => n + best.slice(parts[i].from, parts[i].to).split("\n").length, 0);
+  return floor + lost < errors ? { text: blank(out), unread: floor + lost } : { text: best, unread: errors };
+}
+
+interface Piece {
+  from: number;
+  to: number;
+  value: boolean; // an expression after "=", which can't be left empty
+}
+
+/** The bodies and values in a file, outermost only, found without a parser: what's between a function's braces, or after a declaration's "=". */
+function pieces(source: string, lang: Lang): Piece[] {
+  // comments and strings can hold braces: blank them first (a template's ${…} goes with its string)
+  const code = source
+    .replace(/\/\*[^]*?\*\/|\/\/[^\n]*|"""[^]*?"""|"(?:\\[^]|\$\{(?:[^{}]|\{[^{}]*\})*\}|[^"\\\n])*"|'(?:\\u[0-9a-fA-F]{4}|\\.|[^'\\\n])'/g, (m) => m.replace(/[^\r\n]/g, "_"))
+    // a comma between type arguments doesn't end anything: Map<String, Int>()
+    .replace(/(?<=\w)<[\w ,.?*<>]*>/g, (m) => "_".repeat(m.length));
+  const starts = lang === "kotlin" ? /\b(?:fun|val|var|get|set)\b/g : /\b(?:func|init|let|var)\b/g;
+  const out: Piece[] = [];
+  const CLOSE = ")]}";
+  for (let m = starts.exec(code); m; m = starts.exec(code)) {
+    let depth = 0;
+    let i = m.index + m[0].length;
+    let found = "";
+    for (; i < code.length && !found; i++) {
+      const c = code[i];
+      if (c === "(" || c === "[") depth++;
+      else if (CLOSE.includes(c) && --depth < 0) break;
+      else if (depth === 0) {
+        if (c === "," || c === ";") break;
+        if (c === "{" || (c === "=" && code[i + 1] !== "=")) found = c;
+        else if (c === "\n" && !/^\s*(?:where\b|:|=|\{)/.test(code.slice(i + 1, i + 200))) break;
+      }
+    }
+    if (!found) continue;
+    const from = i;
+    if (found === "{") {
+      for (depth = 1; i < code.length && depth; i++) depth += code[i] === "{" ? 1 : code[i] === "}" ? -1 : 0;
+      if (depth) continue;
+      out.push({ from, to: i - 1, value: false });
+    } else {
+      // to the end of the expression: a line break that nothing carries on from
+      for (; i < code.length; i++) {
+        const c = code[i];
+        if ("([{".includes(c)) depth++;
+        else if (CLOSE.includes(c)) {
+          if (--depth < 0) break;
+        } else if (depth === 0 && (c === ";" || c === ",")) break;
+        else if (depth === 0 && c === "\n" && !/(?:[=+\-*/%(,.?:&|<>]|\b(?:in|is|as|else|return))\s*$/.test(code.slice(Math.max(from, i - 40), i)) && code.slice(from, i).trim() && !/^\s*(?:[.?:*/%]|&&|\|\||[+-]\s|else\b|as\b|in\b)/.test(code.slice(i + 1, i + 200))) break;
+      }
+      if (code.slice(from, i).trim()) out.push({ from, to: i, value: true });
+    }
+    starts.lastIndex = i;
+  }
+  return out;
+}
+
 export function parseTree(path: string, source: string) {
   if (/\.html?$/i.test(path)) source = htmlScripts(source).js;
   const lang = langFor(path);
-  const parser = lang ? parsers.get(lang) : undefined;
-  if (!parser) throw new Error("initParsers() has not run");
-  return parser.parse(source);
+  if (!lang) throw new Error(`no grammar for ${path}`);
+  return parseWith(lang, source)?.tree ?? null;
 }
 
-const extra = (pageRefs: string[], skippedScripts: string[], guards: [number, number, string[]][] = []) => ({ ...(pageRefs.length ? { pageRefs } : {}), ...(skippedScripts.length ? { skippedScripts } : {}), ...(guards.length ? { guards } : {}) });
+const TYPE_NODES = new Set(["class_declaration", "abstract_class_declaration", "interface_declaration", "object_declaration", "protocol_declaration", "class_definition", "class"]);
+const bareType = (t: string) => t.replace(/<[^]*$/, "").split(".").at(-1)!.trim();
+
+/** Every named type in a file, for siblings.ts. An extension adds to a type instead of being one, so it's left out. */
+function typesOf(root: Node, lang: Lang): TypeFact[] {
+  const out: TypeFact[] = [];
+  const walk = (n: Node, prefix: string) => {
+    let inside = prefix;
+    const name = TYPE_NODES.has(n.type) && !/^extension\b/.test(n.text.slice(0, 300).replace(/^(?:@\w+\s+|(?:public|private|fileprivate|internal|open)\s+)*/, "")) ? text(field(n, "name")) : "";
+    if (name) {
+      inside = `${prefix}${name}.`;
+      const head = n.text.slice(0, (field(n, "body") ?? n.namedChildren.find((c) => c && /_body$/.test(c.type)))?.startIndex! - n.startIndex || undefined);
+      let supers: string[];
+      if (lang === "python") supers = namedKids(field(n, "superclasses") ?? n).filter((c) => field(n, "superclasses") && (c.type === "identifier" || c.type === "attribute" || c.type === "subscript")).map((c) => bareType(c.text.replace(/\[[^]*$/, "")));
+      else if (isNative(lang)) supers = supertypes(n, lang).map(bareType);
+      else {
+        const parts = n.descendantsOfType(["extends_clause", "implements_clause", "extends_type_clause"]).filter((c): c is Node => !!c && (c.parent?.id === n.id || c.parent?.parent?.id === n.id));
+        supers = parts.flatMap((c) => namedKids(c).filter((k) => k.type !== "type_arguments").map((k) => bareType(k.text)));
+      }
+      const pyAbstract = lang === "python" && (supers.includes("ABC") || supers.includes("Protocol") || /metaclass\s*=\s*\w*ABCMeta/.test(head));
+      out.push({
+        name: inside.slice(0, -1),
+        line: n.startPosition.row + 1,
+        supers: [...new Set(supers.filter((x) => /^\w+$/.test(x)))],
+        abstract: pyAbstract || n.type === "protocol_declaration" || n.type === "interface_declaration" || n.type === "abstract_class_declaration" || (lang === "kotlin" && /(?:^|\s)(?:abstract|sealed|interface)\s/.test(head.split("(")[0])),
+        hooks: hooksOf(n, lang),
+      });
+    }
+    for (const c of namedKids(n)) walk(c, inside);
+  };
+  walk(root, "");
+  return out;
+}
+
+const PY_NOTHING = /^(?:pass|\.\.\.|return(?:\s+None)?)$/;
+
+/** Methods a type defines with nothing in them. */
+function hooksOf(type: Node, lang: Lang): string[] {
+  const body = field(type, "body") ?? type.namedChildren.find((c) => c && /_body$/.test(c.type)) ?? null;
+  const out: string[] = [];
+  for (const m of body ? namedKids(body) : []) {
+    const fn = m.type === "decorated_definition" ? field(m, "definition") : m;
+    if (!fn || !["function_declaration", "method_definition", "function_definition"].includes(fn.type)) continue;
+    const name = text(field(fn, "name")).replace(/^`|`$/g, "");
+    const code = field(fn, "body") ?? namedKids(fn).find((c) => c.type === "function_body");
+    if (!name || !code || /^(?:constructor|init|__\w+__)$/.test(name) || (lang === "python" && /@\w*\.?abstract/.test(m.text.slice(0, 200)))) continue;
+    const lines = lang === "python" ? namedKids(code).filter((c) => c.type !== "comment" && !(c.type === "expression_statement" && namedKids(c)[0]?.type === "string")).map((c) => c.text) : [];
+    if (lang === "python" ? lines.every((l) => PY_NOTHING.test(l)) : /^\{\s*(?:return;?\s*)?\}$/.test(code.text.replace(/\/\*[^]*?\*\/|\/\/[^\n]*/g, ""))) out.push(name);
+  }
+  return out;
+}
+
+const extra = (pageRefs: string[], skippedScripts: string[], guards: [number, number, string[]][] = [], unread = 0, types: TypeFact[] = []) => ({ ...(unread ? { unread } : {}), ...(types.length ? { types } : {}), ...(pageRefs.length ? { pageRefs } : {}), ...(skippedScripts.length ? { skippedScripts } : {}), ...(guards.length ? { guards } : {}) });
 
 const APPLE = ["iOS", "tvOS", "macOS", "watchOS", "visionOS"];
 
@@ -775,10 +988,9 @@ export function parseFile(path: string, source: string): FileFacts | null {
   let skippedScripts: string[] = [];
   if (/\.html?$/i.test(path)) ({ js: source, skipped: skippedScripts } = htmlScripts(source));
   const guards = lang === "swift" ? osGuards(source) : [];
-  const parser = parsers.get(lang);
-  if (!parser) throw new Error("initParsers() has not run");
-  const tree = parser.parse(source);
-  if (!tree) return null;
+  const parsed = parseWith(lang, source);
+  if (!parsed) return null;
+  const { tree, unread } = parsed;
   const functions: Fn[] = [];
   const fileCalls: string[] = [];
   const imports: string[] = [];
@@ -792,11 +1004,12 @@ export function parseFile(path: string, source: string): FileFacts | null {
   const { entries, defaultExport } = isNative(lang) ? { entries: nativeEntries(tree.rootNode, lang), defaultExport: undefined } : findEntries(tree.rootNode, lang);
   // Swift imports name whole modules and Kotlin's name packages, not files: no per-name bindings
   const bindings = isNative(lang) ? [] : importBindings(tree.rootNode, lang);
+  const types = typesOf(tree.rootNode, lang);
   tree.delete(); // WASM memory isn't garbage-collected
   if (aliases.size) {
     const real = (c: string) => aliases.get(c) ?? c;
     for (const fn of functions) fn.calls = fn.calls.map(real);
-    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts, guards) };
+    return { path, lang, isTest: isTestPath(path), functions, fileCalls: fileCalls.map(real), imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts, guards, unread, types) };
   }
-  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts, guards) };
+  return { path, lang, isTest: isTestPath(path), functions, fileCalls, imports, reexports, entries, defaultExport, bindings, ...extra(pageRefs, skippedScripts, guards, unread, types) };
 }

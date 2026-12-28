@@ -37,6 +37,7 @@ export interface IndexStats {
   coverageReports: string[];
   seconds: number;
   history: ReplayStats | null; // null when no change map was built or updated
+  unread: [string, number][]; // files with lines the parser couldn't make sense of, and how many, most first
   skipped: [string, number][]; // files of code in languages it can't read, by extension: [[".go", 120]]
   shared?: { imported: number; known: number; stale: number; rejected: number }; // codeistory-ai.jsonl
 }
@@ -88,7 +89,7 @@ export async function build(
   const repo = gitlog.repoRoot(repoArg);
   await initParsers();
   const db = connect(repo, true);
-  const stats: IndexStats = { files: 0, parsed: 0, blamed: 0, functions: 0, testFiles: 0, coverageReports: [], seconds: 0, history: null, skipped: [] };
+  const stats: IndexStats = { files: 0, parsed: 0, blamed: 0, functions: 0, testFiles: 0, coverageReports: [], seconds: 0, history: null, unread: [], skipped: [] };
 
   // facts cached by an older parser are re-parsed (a new codeistory may read more of the same file)
   const factsVersion = (db.prepare("SELECT value FROM meta WHERE key = 'facts_version'").get() as { value: string } | undefined)?.value;
@@ -174,9 +175,11 @@ export async function build(
   for (const ff of facts.values()) for (const t of ff.skippedScripts ?? []) scriptTypes.set(t, (scriptTypes.get(t) ?? 0) + 1);
   stats.skipped.push(...[...scriptTypes].sort((a, b) => b[1] - a[1]));
 
+  stats.unread = [...facts].filter(([, ff]) => ff.unread).map(([p, ff]): [string, number] => [p, ff.unread!]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
   // ---- coverage
   const known = new Set(facts.keys());
-  const reports = opts.reports ?? coverage.findReports(repo);
+  const reports = opts.reports ?? coverage.findReports(repo, allFiles);
   const cov: coverage.Coverage = new Map();
   for (const rep of reports) {
     for (const [path, lines] of coverage.readReport(rep, repo, known)) {
@@ -375,6 +378,7 @@ export async function build(
 
   stats.seconds = Math.round((Date.now() - t0) / 10) / 100;
   setMeta(db, {
+    unread: stats.unread,
     scope: opts.app ?? "",
     repo,
     head: gitlog.head(repo) ?? "",

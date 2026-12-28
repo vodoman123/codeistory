@@ -379,6 +379,7 @@ export function status(db: DB) {
     functionsWithGaps: one("SELECT COUNT(*) FROM functions WHERE gaps != '[]'"),
     coverageReports: JSON.parse(meta.coverage_reports ?? "[]") as string[],
     codeowners: meta.codeowners === "yes",
+    unread: JSON.parse(meta.unread ?? "[]") as [string, number][], // files with lines the parser couldn't read, and how many
     changeMap: changeMap(db, meta),
   };
 }
