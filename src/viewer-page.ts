@@ -1660,10 +1660,12 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     }
     c.appendChild(h);
     // what the last sync wrote back, and what it couldn't because both sides changed
-    var pushed = [], conflicts = [], posted = 0;
-    if (S.last) S.last.results.forEach(function (x) { pushed = pushed.concat(x.pushed || []); conflicts = conflicts.concat(x.conflicts || []); posted += x.comments || 0; });
+    var pushed = [], conflicts = [], differs = [], gone = [], posted = 0;
+    if (S.last) S.last.results.forEach(function (x) { pushed = pushed.concat(x.pushed || []); conflicts = conflicts.concat(x.conflicts || []); differs = differs.concat(x.differs || []); gone = gone.concat(x.gone || []); posted += x.comments || 0; });
     if (pushed.length || posted) c.appendChild(el("div", "small muted", "Written back: " + (pushed.length ? "criteria of " + pushed.join(", ") : "") + (pushed.length && posted ? "; " : "") + (posted ? posted + " status comment" + (posted === 1 ? "" : "s") + " updated" : "") + "."));
     if (conflicts.length) c.appendChild(el("div", "small bad", "Changed here and in the tracker, so neither was overwritten: " + conflicts.join(", ") + ". Make one side match the other, then sync."));
+    if (differs.length) c.appendChild(el("div", "small muted", "Changed here, and the ticket still says the old one: " + differs.join(", ") + ". Only criteria are written back: change it there too."));
+    if (gone.length) c.appendChild(el("div", "small muted", "Linked tickets not found (deleted, moved, or this login can't see them): " + gone.join(", ") + "."));
     p.appendChild(c);
   }
   function drawReqs() {
