@@ -1,0 +1,367 @@
+/**
+ * Before and after pictures of what a change does to the screens.
+ *
+ * Two copies of the repo, one as it was (the commit this branch left the default branch at) and one as it is now,
+ * are each run and photographed the same way, then compared pixel by pixel. Each screen that changed gets one
+ * picture with both sides. The real files, index and screenshots aren't touched.
+ *
+ * How to run the app is in codeistory.shots.json, one of:
+ *   "compare": { "start": "npm run dev -- --port {port}", "app": "web", "cwd": "apps/web" }
+ *       a web app: started in each copy, every screen opened in a browser (with "login" and "params" as cis shots)
+ *   "compare": { "run": "npx playwright test shots", "images": "test-results" }
+ *       anything whose own tests save pictures (XCUITest, Compose, Maestro…): run in each copy, and the pictures
+ *       in "images" (a folder, or an .xcresult) are matched by name
+ *
+ * The new version is photographed twice ("once": true under "compare" for one take of slow UI tests): what differs between the two takes moves by itself (a carousel, a
+ * random avatar) and isn't counted as a change.
+ */
+
+import { spawn } from "node:child_process";
+import { cpSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import type { CardRange } from "./card.ts";
+import * as gitlog from "./gitlog.ts";
+import { build } from "./indexer.ts";
+import { copyRepo, run, tail } from "./noticed.ts";
+import { difference, readPng, sideBySide, writePng, type Box } from "./png.ts";
+import { CONFIG_FILE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
+import { connect, UserError } from "./store.ts";
+import { bundleShots } from "./xcresult.ts";
+
+export const OUT_DIR = join(".codeistory", "before-after");
+
+export type Verdict = "changed" | "new" | "removed" | "same" | "couldn't compare";
+export interface Compared {
+  screen: string;
+  verdict: Verdict;
+  share: number | null; // of the picture's pixels
+  box: Box | null;
+  before: string | null; // absolute paths, so an agent can open them
+  after: string | null;
+  picture: string | null; // both sides in one image
+  moves: boolean; // part of it changes by itself, and was left out
+  notes: string[];
+}
+export interface BeforeAfter {
+  from: string;
+  to: string;
+  screens: Compared[];
+  page: string;
+  notes: string[];
+  seconds: number;
+}
+
+interface Taken {
+  screen: string;
+  file: string | null;
+  again?: string | null;
+  note?: string;
+}
+
+const freePort = () =>
+  new Promise<number>((ok, bad) => {
+    const s = createServer();
+    s.on("error", bad);
+    s.listen(0, () => {
+      const { port } = s.address() as { port: number };
+      s.close(() => ok(port));
+    });
+  });
+
+/** Start the app, and wait until it answers. */
+async function start(command: string, cwd: string, port: number, seconds: number): Promise<{ stop: () => Promise<void> }> {
+  const win = process.platform === "win32";
+  const child = spawn(command.replaceAll("{port}", String(port)), { cwd, shell: true, detached: !win, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PORT: String(port), BROWSER: "none", NODE_TEST_CONTEXT: undefined } });
+  let output = "";
+  let gone = false;
+  const keep = (b: Buffer) => (output = (output + b).slice(-50_000));
+  child.stdout.on("data", keep);
+  child.stderr.on("data", keep);
+  const closed = new Promise<void>((done) => {
+    child.on("error", (e) => ((output += e.message), (gone = true), done()));
+    child.on("exit", () => ((gone = true), done()));
+  });
+  const kill = () => {
+    try {
+      if (win) spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      else process.kill(-child.pid!, "SIGKILL");
+    } catch {} // already gone
+  };
+  process.once("exit", kill);
+  const stop = async () => {
+    kill();
+    await Promise.race([closed, new Promise((r) => setTimeout(r, 3000))]);
+    process.removeListener("exit", kill);
+  };
+  const until = Date.now() + seconds * 1000;
+  while (Date.now() < until && !gone) {
+    if (await fetch(`http://localhost:${port}/`, { signal: AbortSignal.timeout(30_000), redirect: "manual" }).then(() => true, () => false)) return { stop };
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  await stop();
+  const said = output.trim() ? `\n${tail(output)}` : "";
+  throw new UserError(gone ? `\`${command}\` stopped before it answered:${said}` : `\`${command}\` didn't answer on port ${port} within ${seconds}s. It has to listen on {port} (also in $PORT).${said}`);
+}
+
+const LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
+
+/** The repo at a commit, with what git doesn't keep but running it needs: installed packages and .env files. */
+function checkout(repo: string, sha: string, dir: string, notes: string[]): { stale: boolean } {
+  // shares the repo's objects, and only reads them
+  gitlog.git(repo, ["clone", "--quiet", "--shared", "--no-checkout", repo, dir]);
+  gitlog.git(dir, ["checkout", "--quiet", "--detach", sha]);
+  const files = gitlog.git(dir, ["ls-files"]).split("\n").filter(Boolean);
+  let stale = false;
+  const roots = new Set(["", ...files.filter((f) => /(^|\/)package\.json$/.test(f)).map((f) => f.slice(0, -"package.json".length))]);
+  for (const r of roots) {
+    const modules = join(repo, r, "node_modules");
+    if (existsSync(modules)) cpSync(modules, join(dir, r, "node_modules"), { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+    for (const l of LOCKS) {
+      const [a, b] = [join(repo, r, l), join(dir, r, l)].map((p) => (existsSync(p) ? readFileSync(p, "utf8") : null));
+      if (a !== b && (a !== null || b !== null)) stale = true;
+    }
+    if (!existsSync(join(repo, r))) continue;
+    for (const f of readdirSync(join(repo, r))) {
+      const to = join(dir, r, f);
+      if (/^\.env(\.|$)/.test(f) && !existsSync(to) && statSync(join(repo, r, f)).isFile()) cpSync(join(repo, r, f), to);
+    }
+  }
+  if (stale) notes.push("The installed packages changed too.");
+  return { stale };
+}
+
+const IMAGE = /\.(png|jpe?g|webp|heic)$/i;
+function picturesIn(where: string): Taken[] {
+  if (!existsSync(where)) return [];
+  if (/\.xcresult$/.test(where)) {
+    const b = bundleShots(where);
+    const name = (s: { path: string }) => basename(s.path, extname(s.path));
+    const twice = (n: string) => b.shots.filter((s) => name(s) === n).length > 1;
+    return b.shots.map((s) => ({ screen: twice(name(s)) ? `${name(s)} (${s.test})` : name(s), file: s.path }));
+  }
+  const out: Taken[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(join(d, e.name));
+      else if (IMAGE.test(e.name)) out.push({ screen: relative(where, join(d, e.name)).replace(IMAGE, "").split(sep).join("/"), file: join(d, e.name) });
+    }
+  };
+  walk(where);
+  return out;
+}
+
+export interface Options {
+  screens?: string[];
+  app?: string;
+  playwright?: string;
+  allowRemote?: boolean;
+  wait?: number; // seconds for the app to start
+  say?: (s: string) => void;
+}
+
+export async function beforeAfter(repo: string, range: CardRange, opts: Options = {}): Promise<BeforeAfter> {
+  const at = Date.now();
+  const say = opts.say ?? (() => {});
+  const cfg = loadConfig(repo);
+  const how = cfg?.compare;
+  if (!cfg || !how || (!how.start && !how.run)) {
+    throw new UserError(`${cfg ? `${CONFIG_FILE} doesn't say` : `No ${CONFIG_FILE} to say`} how to run the app. Add one of:\n  "compare": { "start": "npm run dev -- --port {port}" }           a web app (with its address under "apps": cis shots --init)\n  "compare": { "run": "<command>", "images": "<folder or .xcresult>" }   UI tests that save pictures`);
+  }
+  if (how.run && !how.images) throw new UserError(`"compare" has "run" but not "images": the folder (or .xcresult) the command saves its pictures in`);
+  const notes: string[] = [];
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cis-before-after-")));
+  const interrupted = () => {
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(130);
+  };
+  process.once("SIGINT", interrupted);
+  process.once("SIGTERM", interrupted);
+  try {
+    // the same folder name on both sides: some apps show it
+    const sides = (["before", "after"] as const).map((s) => join(dir, s, basename(repo)));
+    for (const s of sides) mkdirSync(dirname(s));
+    say("Copying the app as it was and as it is now…");
+    const { stale } = checkout(repo, range.base, sides[0], notes);
+    if (range.head) checkout(repo, range.head, sides[1], []);
+    else {
+      copyRepo(repo, sides[1]);
+      if (!existsSync(join(sides[1], ".git"))) gitlog.git(sides[1], ["init", "--quiet"]); // a worktree's isn't copied
+    }
+    if (stale && how.install) {
+      say("Installing the packages it had then…");
+      const r = await run(how.install, join(sides[0], how.cwd ?? ""), 15 * 60_000);
+      if (!r.ok) throw new UserError(`\`${how.install}\` failed for the version before:\n${tail(r.output)}`);
+    } else if (stale) notes[notes.length - 1] += ` Both sides ran with today's; set "install" (such as "npm ci") under "compare" if that matters.`;
+
+    const taken = how.start ? await photograph(repo, sides, cfg, opts, notes, say) : await fromTests(sides, how as { run: string; images: string }, say);
+    say("Comparing…");
+    return report(repo, range, taken, how, notes, at);
+  } finally {
+    process.removeListener("SIGINT", interrupted);
+    process.removeListener("SIGTERM", interrupted);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+
+/** A web app: start each side in turn on the same port, and open every screen. */
+async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts: Options, notes: string[], say: (s: string) => void): Promise<Taken[][]> {
+  const how = cfg.compare!;
+  const apps = Object.keys(cfg.apps ?? {});
+  const port = await freePort();
+  const taken: Taken[][] = [];
+  for (const [i, side] of sides.entries()) {
+    say(i ? "Running it as it is now…" : "Running it as it was…");
+    // what's already read doesn't need reading again
+    const index = join(repo, ".codeistory", "index.db");
+    mkdirSync(join(side, ".codeistory"), { recursive: true });
+    if (existsSync(index)) cpSync(index, join(side, ".codeistory", "index.db"), { mode: constants.COPYFILE_FICLONE });
+    await build(side, {});
+    const db = connect(side);
+    try {
+      const withScreens = (db.prepare("SELECT DISTINCT app FROM entries WHERE kind = 'screen'").all() as { app: string }[]).map((r) => r.app);
+      const app = opts.app ?? how.app ?? (apps.filter((a) => withScreens.includes(a)).length === 1 ? apps.find((a) => withScreens.includes(a))! : withScreens.length === 1 ? withScreens[0] : null);
+      if (!app) throw new UserError(`Which app does "start" run? Set "app" under "compare" to one of: ${(withScreens.length ? withScreens : apps).join(", ") || "(no app here has screens)"}`);
+      if (!withScreens.includes(app)) {
+        if (!i) {
+          notes.push("The app had no screens before this change.");
+          taken.push([]);
+          continue;
+        }
+        throw new UserError(`No screens in '${app}'. With screens: ${withScreens.join(", ") || "none"}`);
+      }
+      writeFileSync(join(side, CONFIG_FILE), JSON.stringify({ ...cfg, apps: { ...cfg.apps, [app]: `http://localhost:${port}` } }));
+      const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180);
+      try {
+        // the repo's own Playwright, for the side that may not have it yet
+        const take = async () => (await takeShots(side, db, { only: "screens", app, screens: opts.screens, still: true, allowRemote: opts.allowRemote, playwright: opts.playwright ?? process.env.CIS_PLAYWRIGHT ?? repo })).shots;
+        const shots = await take().catch((e) => {
+          if (!i && opts.screens?.length && /^Nothing to capture/.test((e as Error).message)) return [] as Shot[]; // a new screen
+          throw e;
+        });
+        const from = join(side, SHOTS_DIR);
+        const first = join(side, ".codeistory", "first");
+        if (i) {
+          cpSync(from, first, { recursive: true });
+          await take();
+        }
+        taken.push(shots.map((s) => ({ screen: s.label.replace(/^screen /, ""), file: s.image ? join(i ? first : from, s.image) : null, again: i && s.image ? join(from, s.image) : null, note: s.note ?? (s.console?.length && i ? `errors in the console: ${s.console[0]}` : undefined) })));
+      } finally {
+        await server.stop();
+      }
+    } finally {
+      db.close();
+    }
+  }
+  const others = apps.filter((a) => a !== (opts.app ?? how.app) && cfg.apps![a]);
+  if (others.length > 0 && apps.length > 1) notes.push(`Only one app was run from each version. Anything else it talks to was the same for both.`);
+  return taken;
+}
+
+/** Any app: run its own tests in each copy and collect the pictures they save. */
+async function fromTests(sides: string[], how: { run: string; images: string; cwd?: string; once?: boolean }, say: (s: string) => void): Promise<Taken[][]> {
+  const taken: Taken[][] = [];
+  for (const [i, side] of sides.entries()) {
+    const cwd = join(side, how.cwd ?? "");
+    const images = resolve(cwd, how.images);
+    if (!images.startsWith(side + sep)) throw new UserError(`"images" has to be a folder inside the repo, so that each version saves its own: ${how.images}`);
+    rmSync(images, { recursive: true, force: true }); // in the copy: pictures from an earlier run would pass for new ones
+    say(i ? "Running its tests as they are now…" : "Running its tests as it was…");
+    const r = await run(how.run, cwd, 60 * 60_000);
+    const pictures = picturesIn(images);
+    if (!pictures.length) throw new UserError(`\`${how.run}\` saved no pictures in ${how.images} for the version ${i ? "after" : "before"}:\n${tail(r.output)}`);
+    if (!r.ok) say(`  (the command failed there; using the ${pictures.length} pictures it saved)`);
+    if (i && !how.once) {
+      say("And once more, to see what moves by itself…");
+      const first = join(side, ".codeistory", `first${extname(images)}`);
+      mkdirSync(dirname(first), { recursive: true });
+      renameSync(images, first);
+      const kept = picturesIn(first);
+      await run(how.run, cwd, 60 * 60_000);
+      const again = picturesIn(images);
+      taken.push(kept.map((p) => ({ ...p, again: again.find((a) => a.screen === p.screen)?.file })));
+    } else taken.push(pictures);
+  }
+  return taken;
+}
+
+function report(repo: string, range: CardRange, [before, after]: Taken[][], how: NonNullable<ShotsConfig["compare"]>, notes: string[], at: number): BeforeAfter {
+  const out = join(repo, OUT_DIR);
+  rmSync(out, { recursive: true, force: true }); // only ever holds what this command wrote
+  mkdirSync(out, { recursive: true });
+  const names = [...new Set([...after, ...before].map((t) => t.screen))];
+  const used = new Set<string>();
+  const screens = names.map((screen): Compared => {
+    let slug = screen.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "home";
+    for (let n = 2; used.has(slug); n++) slug = `${slug.replace(/-\d+$/, "")}-${n}`;
+    used.add(slug);
+    const b = before.find((t) => t.screen === screen);
+    const a = after.find((t) => t.screen === screen);
+    const keep = (t: Taken | undefined, side: string) => {
+      if (!t?.file || !existsSync(t.file)) return null;
+      const to = join(out, `${slug}.${side}${extname(t.file).toLowerCase()}`);
+      cpSync(t.file, to);
+      return to;
+    };
+    const c: Compared = { screen, verdict: "couldn't compare", share: null, box: null, before: keep(b, "before"), after: keep(a, "after"), picture: null, moves: false, notes: [...(b?.note ? [`before: ${b.note}`] : []), ...(a?.note ? [`after: ${a.note}`] : [])] };
+    const [fb, fa] = [c.before, c.after].map((f) => (f ? readFileSync(f) : null));
+    const [pb, pa] = fa && fb && fa.equals(fb) ? [null, null] : [fb, fa].map((f) => (f ? readPng(f) : null));
+    if (c.before && c.after) {
+      if (pa && pb) {
+        const again = a!.again && existsSync(a!.again) ? readPng(readFileSync(a!.again)) : null;
+        const d = difference(pb, pa, { moving: again, ignoreTop: how.ignoreTop });
+        c.moves = !!again && difference(pa, again).pixels >= 20;
+        c.verdict = d.pixels >= 20 ? "changed" : "same"; // fewer is a stray edge, not something a person would see
+        [c.share, c.box] = [d.share, d.box];
+      } else c.verdict = fa!.equals(fb!) ? "same" : "couldn't compare";
+    } else if (!b && c.after) c.verdict = "new";
+    else if (!a && c.before) c.verdict = "removed";
+    if (c.verdict === "changed" || ((c.verdict === "new" || c.verdict === "removed") && (pa || pb))) {
+      c.picture = join(out, `${slug}.png`);
+      writeFileSync(c.picture, writePng(sideBySide(pb, pa, c.verdict === "changed" ? c.box : null)));
+    }
+    return c;
+  });
+  const order: Verdict[] = ["changed", "new", "removed", "couldn't compare", "same"];
+  screens.sort((x, y) => order.indexOf(x.verdict) - order.indexOf(y.verdict) || (y.share ?? 0) - (x.share ?? 0));
+  const res: BeforeAfter = { from: range.base.startsWith(range.baseRef) ? range.baseRef : `${range.baseRef} (${range.base.slice(0, 7)})`, to: range.headRef, screens, page: join(out, "index.html"), notes, seconds: Math.round((Date.now() - at) / 1000) };
+  writeFileSync(res.page, page(res));
+  writeFileSync(join(out, "result.json"), JSON.stringify(res, null, 1));
+  return res;
+}
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** One file that opens anywhere: the pictures are inside it. */
+function page(r: BeforeAfter): string {
+  const data = (f: string) => `data:image/${/\.jpe?g$/.test(f) ? "jpeg" : extname(f).slice(1)};base64,${readFileSync(f).toString("base64")}`;
+  const shown = r.screens.filter((s) => s.verdict !== "same");
+  const same = r.screens.filter((s) => s.verdict === "same");
+  const side = (f: string | null, label: string, none: string) => `<figure><figcaption>${label}</figcaption>${f ? `<img src="${data(f)}" alt="${label}">` : `<p>${none}</p>`}</figure>`;
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Before and after</title><style>
+:root{color-scheme:light dark;--ink:#1d1d1f;--soft:#5f6068;--paper:#fff;--line:#dcdce0}@media(prefers-color-scheme:dark){:root{--ink:#f2f2f4;--soft:#a5a6ae;--paper:#17171a;--line:#3a3a40}}
+body{margin:0 auto;max-width:1500px;padding:32px 20px;font:16px/1.5 system-ui,sans-serif;color:var(--ink);background:var(--paper)}h1{font-size:28px;margin:0}h2{font-size:19px;margin:48px 0 4px;overflow-wrap:anywhere}p{margin:4px 0;color:var(--soft)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:12px;align-items:start}figure{margin:0;min-width:0}figcaption{font-weight:600;margin-bottom:6px}img{max-width:100%;border:1px solid var(--line);display:block}
+@media(max-width:700px){.pair{gap:8px}body{padding:20px 12px}}</style></head><body>
+<h1>Before and after</h1><p>${esc(r.from)} → ${esc(r.to)}</p><p>${shown.length} of ${r.screens.length} screens to look at.</p>${r.notes.map((n) => `<p>${esc(n)}</p>`).join("")}
+${shown.map((s) => `<section><h2>${esc(s.screen)}</h2><p>${esc(what(s))}</p><div class="pair">${side(s.before, "Before", s.verdict === "new" ? "Not there before." : "No picture.")}${side(s.after, "After", s.verdict === "removed" ? "Gone." : "No picture.")}</div></section>`).join("\n")}
+${same.length ? `<h2>Looks the same</h2><p>${same.map((s) => esc(s.screen)).join(", ")}</p>` : ""}
+</body></html>`;
+}
+
+function what(s: Compared): string {
+  const pct = s.share === null ? "" : s.share < 0.001 ? "less than 0.1%" : `${(s.share * 100).toFixed(1)}%`;
+  return [s.verdict === "changed" ? `${pct} of it changed` : s.verdict, ...(s.moves ? ["part of it moves by itself and wasn't counted"] : []), ...s.notes].join("; ");
+}
+
+export function renderBeforeAfter(r: BeforeAfter): string {
+  const out = [`Before: ${r.from}. After: ${r.to}.`, ""];
+  const shown = r.screens.filter((s) => s.verdict !== "same");
+  for (const s of shown) out.push(`  ${s.screen}  ${what(s)}`, ...(s.picture ? [`    ${s.picture}`] : [s.before, s.after].filter(Boolean).map((f) => `    ${f}`)));
+  const same = r.screens.length - shown.length;
+  if (!shown.length) out.push(`All ${same} screens look the same.`);
+  else if (same) out.push("", `${same} other${same === 1 ? " looks" : "s look"} the same.`);
+  out.push(...r.notes, "", `All of them side by side: ${r.page}  (${r.seconds}s)`);
+  return out.join("\n");
+}

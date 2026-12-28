@@ -44,6 +44,8 @@ export interface ShotsConfig {
   skip?: string[];
   /** UI-test screenshots to screens, for names that don't say which screen: { "android-*-room*": "Room" } (glob → screen) */
   map?: Record<string, string>;
+  /** How `cis before-after` gets its pictures (src/beforeafter.ts) */
+  compare?: { start?: string; app?: string; cwd?: string; install?: string; run?: string; images?: string; once?: boolean; ignoreTop?: number };
 }
 
 export interface Shot {
@@ -202,7 +204,11 @@ export interface ShotsOptions {
   fetch?: typeof fetch;
   playwright?: string; // a directory with playwright-core / playwright in node_modules, or the package itself
   progress?: (msg: string) => void;
+  screens?: string[]; // only screens whose label or address contains one of these
+  still?: boolean; // for comparing: the whole page, animations off, the clock stopped
 }
+
+const STILL_TIME = new Date("2025-06-04T10:00:00Z");
 
 export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): Promise<{ shots: Shot[]; spec: string | null }> {
   const cfg = loadConfig(repo);
@@ -210,7 +216,8 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
   const e = opts.env ?? process.env;
   const say = opts.progress ?? (() => {});
   const f = opts.fetch ?? fetch;
-  const all = targets(db, cfg, opts.only, opts.app);
+  const wanted = (t: Target) => !opts.screens?.length || opts.screens.some((w) => t.label.toLowerCase().includes(w.toLowerCase()) || t.route === w);
+  const all = targets(db, cfg, opts.only, opts.app).filter(wanted);
   if (!all.length) throw new UserError(`Nothing to capture: no screens or API routes in the apps ${CONFIG_FILE} gives an address for (${Object.keys(cfg.apps ?? {}).join(", ") || "none"}).`);
   for (const t of all) if (!opts.allowRemote && !isLocal(t.base)) throw new UserError(`${t.base} isn't a local address. Shots send requests with your credentials: pass --allow-remote to use it anyway.`);
   const out = join(repo, SHOTS_DIR);
@@ -290,7 +297,8 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
     // gives them. Screens that send a visitor to sign in are visited again after logging in.
     const toLogin = (u: string) => (login ? new URL(u).pathname.replace(/\/$/, "") === login.path.replace(/\/$/, "") : false) || /\/(login|sign-?in|auth)\b/i.test(new URL(u).pathname);
     const session = async (logIn: boolean) => {
-      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...(opts.still ? { reducedMotion: "reduce" } : {}) });
+      if (opts.still) await ctx.clock?.setFixedTime(STILL_TIME); // Playwright 1.45 and later
       const page = await ctx.newPage();
       const errors: string[] = [];
       page.on("console", (m: any) => {
@@ -318,7 +326,8 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
         try {
           const res = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
           await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
-          await page.screenshot({ path: join(out, p.image) });
+          if (opts.still) await page.evaluate("document.fonts?.ready").catch(() => {});
+          await page.screenshot({ path: join(out, p.image), ...(opts.still ? { fullPage: true, animations: "disabled", caret: "hide" } : {}) });
           const finalUrl = page.url();
           const moved = new URL(finalUrl).pathname !== new URL(url).pathname;
           Object.assign(shot, { ok: !!res && res.status() < 400 && !(moved && toLogin(finalUrl)), status: res?.status() ?? null, ms: Date.now() - t0, image: p.image, title: await page.title(), finalUrl, console: [...errors] });

@@ -84,7 +84,7 @@ function didNotBuild(output: string, path: string): boolean {
   return new RegExp(`^e: .*${file}|${file}[:(]\\d+[:,]\\d+\\)?(?::| -)? ?error\\b`, "m").test(output);
 }
 
-interface Run {
+export interface Run {
   ok: boolean;
   hung: boolean;
   output: string;
@@ -92,11 +92,11 @@ interface Run {
 }
 
 /** Run the test command in the copy, and everything it started stops with it. */
-function run(command: string, cwd: string, timeout: number): Promise<Run> {
+export function run(command: string, cwd: string, timeout: number, env: Record<string, string> = {}): Promise<Run> {
   return new Promise((done) => {
     const at = Date.now();
     // Python would reuse compiled files between edits made in the same second
-    const child = spawn(command, { cwd, shell: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", CI: process.env.CI ?? "1", NODE_TEST_CONTEXT: undefined } });
+    const child = spawn(command, { cwd, shell: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", CI: process.env.CI ?? "1", NODE_TEST_CONTEXT: undefined, ...env } });
     let output = "";
     let hung = false;
     const keep = (b: Buffer) => (output = (output + b).slice(-200_000));
@@ -125,7 +125,24 @@ function run(command: string, cwd: string, timeout: number): Promise<Run> {
   });
 }
 
-const tail = (s: string) => s.trimEnd().split("\n").slice(-12).map((l) => `  ${l}`).join("\n");
+/** The repo as it is on disk, to change or run without touching the real one. */
+export function copyRepo(repo: string, copy: string) {
+  cpSync(repo, copy, {
+    recursive: true,
+    verbatimSymlinks: true,
+    mode: constants.COPYFILE_FICLONE, // instant where the disk can share blocks
+    filter: (from) => {
+      const rel = from.slice(repo.length + 1);
+      if (rel === ".codeistory") return false;
+      const st = lstatSync(from);
+      // a worktree's .git is a file that points back at the real repo: git commands in the copy would change it
+      if (rel.split(sep).at(-1) === ".git" && !st.isDirectory()) return false;
+      return st.isFile() || st.isDirectory() || st.isSymbolicLink(); // not sockets or pipes
+    },
+  });
+}
+
+export const tail = (s: string) => s.trimEnd().split("\n").slice(-12).map((l) => `  ${l}`).join("\n");
 
 export async function noticed(repo: string, db: DB, target: string, opts: { test: string; limit?: number; patience?: number; say?: (s: string) => void }): Promise<NoticedReport> {
   const at = Date.now();
@@ -155,19 +172,7 @@ export async function noticed(repo: string, db: DB, target: string, opts: { test
   try {
     const copy = join(dir, basename(repo));
     say("Copying the repo…");
-    cpSync(repo, copy, {
-      recursive: true,
-      verbatimSymlinks: true,
-      mode: constants.COPYFILE_FICLONE, // instant where the disk can share blocks
-      filter: (from) => {
-        const rel = from.slice(repo.length + 1);
-        if (rel === ".codeistory") return false;
-        const st = lstatSync(from);
-        // a worktree's .git is a file that points back at the real repo: git commands in the copy would change it
-        if (rel.split(sep).at(-1) === ".git" && !st.isDirectory()) return false;
-        return st.isFile() || st.isDirectory() || st.isSymbolicLink(); // not sockets or pipes
-      },
-    });
+    copyRepo(repo, copy);
     const file = join(copy, path);
     if (!realpathSync(file).startsWith(copy + sep)) throw new UserError(`${path} is a link to outside the repo, so it can't be changed in a copy`);
     let clock = Date.now() / 1000;

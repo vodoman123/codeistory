@@ -76,6 +76,10 @@ Commands:
   shots [--init] [--only screens|api] [--app A]
                                    screenshots of every screen (Playwright) and responses of API routes (GET only
                                    unless configured), from a running app; addresses and login in codeistory.shots.json
+  before-after [A..B] [--screen /x]...
+                                   what a change does to the screens: runs the app as it was and as it is now, in
+                                   copies, and makes a side-by-side picture of each screen that looks different
+                                   ("compare" in codeistory.shots.json says how to run it)
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
   docs --backtest                  were doc comments that later got fixed flagged before the fix?
@@ -155,6 +159,7 @@ export async function main(argv: string[]): Promise<number> {
       junit: { type: "string", multiple: true },
       record: { type: "string" },
       test: { type: "string" },
+      screen: { type: "string", multiple: true },
       model: { type: "string" },
       flow: { type: "string", multiple: true },
       port: { type: "string" },
@@ -752,6 +757,13 @@ export async function main(argv: string[]): Promise<number> {
       const hs = missingHooks(db, rest[0] ?? "");
       if (values.json) printJson({ leaks: ls, races: rs, guards: gs, siblings: hs });
       else print(`${renderLeaks(ls, limit ?? 30)}\n\n${renderRaces(rs, limit ?? 30)}\n\n${renderMissingGuards(gs, limit ?? 30)}\n\n${renderMissingHooks(hs, limit ?? 30)}`);
+      return 0;
+    }
+    case "before-after": {
+      const { beforeAfter, renderBeforeAfter } = await import("./beforeafter.ts");
+      const r = await beforeAfter(repo, resolveRange(repo, rest[0]), { screens: values.screen, app: values.app, allowRemote: values["allow-remote"], say: (s) => process.stderr.write(s + "\n") });
+      if (values.json) printJson(r);
+      else print(`\n${renderBeforeAfter(r)}`);
       return 0;
     }
     case "noticed": {

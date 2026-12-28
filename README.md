@@ -54,7 +54,11 @@ server starts with `npx`, which fetches and builds codeistory from GitHub the fi
 | `/codeistory:review [range]` | reviews a branch from its card: lane, where to look, untested and new branches; findings cite lines |
 | `/codeistory:hunt [app]` | looks for bugs in the riskiest code and reports only what a failing test proves |
 | `/codeistory:reqs [app]` | drafts requirements from the code that exists (citations checked), and judges criteria against code, screenshots and API responses |
+| `/codeistory:before-after [range]` | side-by-side pictures of each screen a change alters. Claude also runs it on its own after a change you could see |
 | `/codeistory:build <id>` | builds a requirement until every acceptance criterion is verified: plan from its flows, change the code, a test per criterion, run, capture, loop |
+
+Claude picks a skill by itself when what you're doing matches its description, so you don't have to know their names.
+Typing one always works too.
 
 Every claim a model makes is stored with line citations, and codeistory checks them itself (the lines exist,
 are inside the function, and contain any quoted text) before storing anything. A claim whose citation fails is
@@ -133,6 +137,7 @@ cis history parseInvoice                  # every change to one function, oldest
 cis flow serveStatic                      # how a function runs: branches, loops, early exits, calls
 cis view                                  # the codebase as a picture: overview, flows, files; one local HTML page
 cis shots                                 # screenshots of pages and responses of GET routes, from the running app
+cis before-after                          # what a change does to the screens, side by side
 cis launch                                # a launch readiness review per deployable app, drafted from the code
 cis reqs                                  # requirements: flows covered, criteria verified, drift
 cis reqs import                           # two-way sync with the trackers you use (found, no config)
@@ -488,6 +493,45 @@ is listed in groups, with the line that attaches each group:
 (`@ <path part>` picks between screens of one name on two platforms.) Test results come the same way:
 `cis reqs verify --junit` takes an `.xcresult` for XCTest pass/fail, and Gradle's JUnit XML
 (`build/test-results/**/*.xml`) as it is, so criteria linked to Swift or Kotlin tests become verified or failing.
+
+### Before and after
+
+`cis before-after` shows what a change does to the screens. It runs the app as it was (where this branch left the
+default branch) and as it is now, in two copies, photographs every screen the same way, and makes one side-by-side
+picture of each screen that looks different, with a line around what changed. `.codeistory/before-after/index.html`
+has them all in one file. Your folder, index and running app aren't touched.
+
+```sh
+cis before-after                       # this branch and uncommitted work, vs the default branch
+cis before-after main..feature         # or any range
+cis before-after --screen /pricing     # only some screens
+```
+
+`codeistory.shots.json` says how to run the app. For a web app, a command that listens on `{port}`:
+
+```json
+{ "apps": { "web": "http://localhost:3000" }, "compare": { "start": "npm run dev -- --port {port}" } }
+```
+
+`"cwd"` is the folder to run it in, `"app"` picks one of several, and `"install"` (such as `"npm ci"`) runs for the
+older version when the lock file changed. `login` and `params` work as they do for `cis shots`. Installed packages and
+`.env` files are copied along, and the copies are deleted at the end. The app talks to the same backend and database
+as when you run it yourself.
+
+For an iPhone, Apple TV or Android app, or anything whose own tests save pictures, a command and where it puts them:
+
+```json
+{ "compare": { "run": "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 17' -resultBundlePath shots.xcresult", "images": "shots.xcresult" } }
+```
+
+Pictures are matched by name. `"ignoreTop"` leaves out a strip at the top, in pixels, for a status bar with a clock.
+
+The new version is photographed twice. What differs between the two takes moves by itself, so it isn't counted, and
+neither is anything else that's different right beside it on the same line. Web pages also have their animations off
+and their clock stopped. If your UI tests are slow, `"once": true` skips the second take, but then whatever moves or is
+random shows as a change.
+
+In Claude Code, the plugin does this on its own after a change you could see.
 
 ### Drill down, and search
 
