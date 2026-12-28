@@ -130,6 +130,10 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
   stopped at, and whether the test was changed so that it passes.
 - **Nobody asked for this.** Screens that look different and endpoints that answer differently, with no requirement
   behind them whose words changed: either none covers it, or the one that does reads as it did.
+- **What's stored changes.** Tables made, altered, rebuilt, emptied or dropped, and rows a migration changes or deletes:
+  the part that putting the old code back doesn't undo. Read from SQL in the code or in `.sql` files, and from a Prisma
+  schema; what a library's own calls do to a database isn't read. It also says when a table is written differently but
+  nothing alters the one a database already has.
 - **Values that changed in the code.** A limit, a price, how long something lasts, a switch: `DAYS is 365, was 14`, and
   whose code uses it. These needn't show on any screen, and tests rarely say them. There's nothing to agree to; **Not
   this** sends back the requirement it belongs to. Sample data, scripts and sizes in the layout aren't listed.

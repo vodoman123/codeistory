@@ -15,6 +15,7 @@ import { coversOf, screensOf, type ScreenItem, type Screens } from "./screens.ts
 import type { DB } from "./store.ts";
 import { branchTickets } from "./tickets.ts";
 import { elsewhere, elsewhereLine, type Elsewhere } from "./elsewhere.ts";
+import { storedChanges, type StoredChange } from "./stored.ts";
 import { changedValues, valueLine, type ChangedValue } from "./values.ts";
 import { loadReqs } from "./reqs.ts";
 
@@ -30,6 +31,7 @@ export interface ChangeView {
   screens: Screens;
   api: Apis;
   values: (ChangedValue & { used: string })[]; // numbers and switches that changed in the code: whose words didn't change first
+  stored: StoredChange[]; // tables made, altered or dropped
   apiLine: string;
   todos: Todo[]; // what was sent back and isn't done, and its tickets
 }
@@ -75,6 +77,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     screens,
     api,
     values: changedValues(repo, db, sha, loadReqs(repo).filter((r) => r.status !== "rejected").map((r) => ({ ...r, changed: covers.some((c) => c.id === r.id && c.changed) }))).sort((a, b) => Number(a.reqs.some((r) => r.changed)) - Number(b.reqs.some((r) => r.changed))).map((x) => ({ ...x, used: x.reqs.length ? usedBy(x) : "" })),
+    stored: storedChanges(repo, sha),
     apiLine: apiLine(api),
     todos: todos(repo, db).filter((t) => !t.done || (t.about && ![...screens.items, ...api.items].some((i) => i.subject === t.about!.subject))),
   };
@@ -175,6 +178,7 @@ export function renderChange(v: ChangeView): string {
   const loose = v.screens.items.filter((i) => !i.asked.length);
   const looseApi = v.api.items.filter((i) => !i.asked.length);
   if (loose.length || looseApi.length) out.push("", "Nobody asked for this", ...loose.flatMap((i) => [screen(i), `      ${i.why}`]), ...looseApi.flatMap((i) => [...api(i), `      ${i.why}`]));
+  if (v.stored.length) out.push("", "What's stored changes", ...v.stored.map((x) => `  ${x.existing ? "!" : "·"} ${x.what}.  ${x.path}:${x.at}`));
   if (v.values.length) out.push("", "Values that changed in the code (they may not show on a screen)", ...v.values.flatMap((x) => [`  · ${valueLine(x)}  ${x.path}:${x.at}`, ...(x.used ? [`      used by ${x.used}`] : [])]));
   for (const w of v.words) {
     out.push("", `${w.req.id} ${w.req.title}  (${w.agreed ? `words agreed` : w.sentBack ? `sent back: ${w.sentBack.note}` : "words waiting for an answer"}; ${w.req.proved} of ${w.req.of} proved)`);
