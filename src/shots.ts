@@ -433,7 +433,7 @@ async function clickSubmit(page: any, submit?: string) {
 }
 
 /** Playwright from the repo's own install (any package's node_modules), or the directory CIS_PLAYWRIGHT names. */
-async function loadPlaywright(repo: string, hint?: string): Promise<any> {
+export async function loadPlaywright(repo: string, hint?: string): Promise<any> {
   const dirs: string[] = [];
   if (hint) dirs.push(resolve(hint));
   dirs.push(repo);

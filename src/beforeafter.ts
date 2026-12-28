@@ -32,7 +32,7 @@ import { build } from "./indexer.ts";
 import { isTestPath } from "./parse.ts";
 import { copyRepo, relink, run, tail } from "./noticed.ts";
 import { difference, readPng, sideBySide, writePng, type Box } from "./png.ts";
-import { shotName, CONFIG_FILE, STATE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
+import { loadPlaywright, shotName, CONFIG_FILE, STATE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
 import { connect, UserError } from "./store.ts";
 import { bundleShots } from "./xcresult.ts";
 
@@ -44,6 +44,7 @@ export interface Compared {
   verdict: Verdict;
   share: number | null; // of the picture's pixels
   box: Box | null;
+  web?: boolean; // opened in a browser, a point to a pixel: can be shown at its own size
   before: string | null; // absolute paths, so an agent can open them
   after: string | null;
   picture: string | null; // both sides in one image
@@ -222,6 +223,7 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
     throw new UserError(`${cfg ? `${CONFIG_FILE} doesn't say` : `No ${CONFIG_FILE} to say`} how to run the app. Add one of:\n  "compare": { "start": "npm run dev -- --port {port}" }           a web app (with its address under "apps": cis shots --init)\n  "compare": { "run": "<command>", "images": "<folder or .xcresult>" }   UI tests that save pictures`);
   }
   if (how.run && !how.images) throw new UserError(`"compare" has "run" but not "images": the folder (or .xcresult) the command saves its pictures in`);
+  if (!how.run) await loadPlaywright(repo, opts.playwright ?? process.env.CIS_PLAYWRIGHT); // before minutes of work: without it there are no pictures
   const notes: string[] = [];
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "cis-before-after-")));
   const interrupted = () => {
@@ -406,7 +408,7 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
       return to;
     };
     const [errB, errA] = [b, a].map((t) => (t?.status && t.status >= 400 ? t.status : null));
-    const c: Compared = { screen, verdict: "couldn't compare", share: null, box: null, before: keep(b, "before"), after: keep(a, "after"), picture: null, moves: false, notes: [...(b?.note ? [`before: ${b.note}`] : []), ...(a?.note ? [`after: ${a.note}`] : [])] };
+    const c: Compared = { screen, verdict: "couldn't compare", share: null, box: null, before: keep(b, "before"), after: keep(a, "after"), picture: null, moves: false, ...(how.start ? { web: true } : {}), notes: [...(b?.note ? [`before: ${b.note}`] : []), ...(a?.note ? [`after: ${a.note}`] : [])] };
     const [fb, fa] = [c.before, c.after].map((f) => (f ? readFileSync(f) : null));
     // the same file, both times it was looked at: nothing to compare
     const still = (t: Taken | undefined, first: Buffer) => !t?.again || !existsSync(t.again) || readFileSync(t.again).equals(first);

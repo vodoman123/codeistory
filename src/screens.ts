@@ -30,6 +30,7 @@ export interface ScreenItem {
   before: string | null; // file names in .codeistory/before-after
   after: string | null;
   box: { x: number; y: number; width: number; height: number } | null; // where it changed
+  web: boolean; // a browser's picture, a point to a pixel
   picture: string | null; // both sides in one, around the change
   print: string | null; // of the new picture; null when the screen was removed
   asked: string[]; // requirements that cover it, whose words changed here
@@ -171,6 +172,7 @@ function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<stri
     before: s.before && basename(s.before),
     after: s.verdict === "removed" ? null : s.after && basename(s.after),
     box: s.verdict === "changed" ? s.box : null,
+    web: !!s.web,
     picture: s.picture && basename(s.picture),
     print,
     asked: asked.map((r) => r.id),
