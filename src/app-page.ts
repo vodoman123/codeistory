@@ -1084,6 +1084,10 @@ main{flex:1;min-height:0;display:flex}
       }
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
       if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
+      if (v.stored.length) {
+        section("What's stored changes", v.stored.some(function (x) { return x.existing; }) ? "Putting the old code back doesn't undo what this does to data that's already there. Try it on a copy first." : "New tables only: nothing already stored changes.");
+        v.stored.forEach(function (x) { w.appendChild(add(el("div", "chg"), el("div", null, x.what + "."), el("code", "muted", x.path + ":" + x.at))); });
+      }
       if (v.values.length) {
         section("Values that changed in the code", "Limits, prices, times and switches. They may not show on any screen.");
         v.values.forEach(function (x) {

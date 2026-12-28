@@ -12,6 +12,7 @@ import { initParsers } from "../src/parse.ts";
 import { difference, readPng, sideBySide, writePng, type Picture } from "../src/png.ts";
 
 await initParsers();
+process.env.TMPDIR = mkdtempSync(join(tmpdir(), "cis-ba-")); // copies left behind are looked for: only this file's
 
 const blank = (width: number, height: number, c = 255): Picture => ({ width, height, data: Buffer.alloc(width * height * 4, Buffer.from([c, c, c, 255])) });
 const paint = (p: Picture, x: number, y: number, w: number, h: number, c: number) => {
