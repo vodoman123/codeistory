@@ -14,6 +14,10 @@
  *   { "kind": "screen", "subject": "web /cart", "decision": "agreed" or "sent back", "note": "…", "for": ["R-001"],
  *     "before": "9f3c…", "after": "77ab…" }
  *
+ * So is an endpoint whose answers or input differ (src/api.ts), with the differences in words:
+ *   { "kind": "api", "subject": "web GET /api/rooms", "decision": "agreed", "for": [], "changes": ["capacity is gone (number)"],
+ *     "after": "a7c0…" }
+ *
  * No commit is named, so a rebase or a squash merge changes nothing; one file per decision, so two people deciding at
  * once don't conflict. "by" is the name git has, which is a claim: anything running as you can write it. On a team, an
  * approval on the pull request is what says who it was.
@@ -117,6 +121,26 @@ export function recordScreen(repo: string, a: Omit<ScreenAnswer, "kind" | "by" |
   }
   return write(repo, { kind: "screen", ...a, by: who(repo), at: after(loadScreenAnswers(repo).get(a.subject)?.at) } as ScreenAnswer);
 }
+
+export interface ApiAnswer {
+  kind: "api";
+  subject: string;
+  for: string[];
+  changes: string[]; // what was on the page
+  after: string; // its fingerprint
+  decision: "agreed" | "sent back";
+  note?: string;
+  by: string;
+  at: string;
+}
+/** The newest answer about each endpoint, and what was said the last time it was sent back. */
+export function loadApiAnswers(repo: string): Map<string, ApiAnswer & { said: string | null }> {
+  const out = new Map<string, ApiAnswer & { said: string | null }>();
+  for (const a of records<ApiAnswer>(repo, "api")) if (a.decision === "agreed" || a.decision === "sent back") out.set(a.subject, { ...a, said: a.decision === "sent back" ? (a.note ?? null) : null });
+  return out;
+}
+export const recordApi = (repo: string, a: Omit<ApiAnswer, "kind" | "by" | "at">): string =>
+  write(repo, { kind: "api", ...a, by: who(repo), at: after(loadApiAnswers(repo).get(a.subject)?.at) } as ApiAnswer);
 
 /** What's agreed now, by requirement. */
 export function loadAgreed(repo: string): Map<string, Agreed> {

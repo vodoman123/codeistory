@@ -46,7 +46,7 @@ function pathPatterns(p: string): { rx: RegExp; score: number }[] {
   return out;
 }
 /** How well a test's path matches an entry's: 0 for no match. */
-const matchScore = (p: string, s: string) => Math.max(0, ...pathPatterns(p).filter((x) => x.rx.test(s)).map((x) => x.score + 1000));
+export const matchScore = (p: string, s: string) => Math.max(0, ...pathPatterns(p).filter((x) => x.rx.test(s)).map((x) => x.score + 1000));
 
 export interface EntryTest {
   app: string;

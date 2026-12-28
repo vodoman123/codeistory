@@ -81,7 +81,7 @@ Commands:
                                    what a change does to the screens: runs the app as it was and as it is now, in
                                    copies, and makes a side-by-side picture of each screen that looks different
                                    ("compare" in codeistory.shots.json says how to run it)
-  change                           what this branch changes in words and screens, who asked for each, and what still
+  change                           what this branch changes in words, screens and the API, who asked for each, what still
                                    needs a person's answer (given on the page: cis serve, then This change)
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
@@ -170,6 +170,7 @@ export async function main(argv: string[]): Promise<number> {
       to: { type: "string" },
       "dry-run": { type: "boolean", default: false },
       base: { type: "boolean", default: false },
+      read: { type: "boolean", default: false },
       only: { type: "string" },
       "allow-remote": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -782,6 +783,8 @@ export async function main(argv: string[]): Promise<number> {
     case "change": {
       const { changeView, renderChange } = await import("./change.ts");
       await initParsers();
+      await (await import("./api.ts")).refreshApi(repo, connect(repo));
+      if (values.read) return 0; // for the page, which reads the API in a process of its own
       const v = await changeView(repo, connect(repo));
       if (values.json) printJson(v);
       else print(renderChange(v));

@@ -144,6 +144,13 @@ function exportTarget(v: any): string | undefined {
   return undefined;
 }
 
+const depsOf = (pkg: any): Record<string, string> => ({ ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}), ...(pkg?.peerDependencies ?? {}) });
+
+function frameworkOf(pkg: any): App["framework"] {
+  const deps = depsOf(pkg);
+  return "expo-router" in deps ? "expo" : "next" in deps ? "next" : ["@remix-run/react", "@remix-run/node", "react-router", "@react-router/dev", "remix-flat-routes"].some((d) => d in deps) ? "remix" : null;
+}
+
 /**
  * Find the apps and packages in a repo. `files` is the repo's file list (tracked + untracked, repo-relative);
  * `sourceKeys` are the module keys of its source files, used to map package names to source entries.
@@ -192,9 +199,9 @@ export function detectApps(repo: string, files: string[], sourceKeys: Set<string
   const names = new Set(apps.map((a) => a.name));
   for (const a of apps) {
     const pkg = pkgs.get(a.dir);
-    const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}), ...(pkg?.peerDependencies ?? {}) };
+    const deps = depsOf(pkg);
     a.dependsOn = Object.keys(deps).filter((n) => names.has(n) && n !== a.name).sort();
-    a.framework = "expo-router" in deps ? "expo" : "next" in deps ? "next" : ["@remix-run/react", "@remix-run/node", "react-router", "@react-router/dev", "remix-flat-routes"].some((d) => d in deps) ? "remix" : null;
+    a.framework = frameworkOf(pkg);
   }
 
   // 2. Python packages with their own pyproject.toml or setup.py.
@@ -231,6 +238,7 @@ export function detectApps(repo: string, files: string[], sourceKeys: Set<string
       kind: pkg && isJsApp(pkg) ? "app" : "app",
       lang: files.some((f) => f.endsWith(".py")) && files.some((f) => /\.[jt]sx?$/.test(f)) ? "mixed" : files.some((f) => f.endsWith(".py")) ? "python" : "ts",
       source: "root",
+      framework: frameworkOf(pkg),
       dependsOn: [],
       bins: pkg?.bin
         ? Object.entries(typeof pkg.bin === "string" ? { [pkg.name ?? "cli"]: pkg.bin } : pkg.bin).map(([b, path]) => ({ name: b, module: sourceEntry("", path as string, sourceKeys) }))

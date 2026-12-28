@@ -14,7 +14,7 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
    `flowDetail` of each flow it governs: that's the code you'll change and what else runs through it.
 2. If its notes end with "Sent back on <date>: …", that sentence is the person's verdict on your last build and
    your next instruction: do that first.
-   Call `change` too: a screen marked "sent back" has the person's reason, and that's your instruction as well.
+   Call `change` too: a screen or endpoint marked "sent back" has the person's reason, and that's your instruction as well.
 3. If the requirement is `inferred` or `rejected`, stop and ask: inferred ones need a person to confirm them
    first; rejected ones describe behaviour that should be removed - confirm that's the job.
 4. If a criterion is ambiguous, ask the user one question before writing code. Don't guess an outcome.
@@ -42,8 +42,8 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
 4. Call `req` again. Any criterion `failing`: fix the code (not the test, unless the test was wrong) and loop.
    Any `unverified`: add the missing evidence and loop. Stop after three loops without progress and report
    what blocks it.
-5. If the change shows on a screen, run `cis before-after`, then call `change`. Undo what it lists under "Nobody asked for
+5. If the change shows on a screen, run `cis before-after`. Then call `change`: it also reads what the API answers now. Undo what it lists under "Nobody asked for
    this", or tell the user why it's needed.
 6. When every criterion is verified: tell the user, list the evidence per criterion, and ask them to agree
-   to the words and screens on the page (`cis serve`, then This change), or by running `cis reqs confirm <id>` in their own terminal. Never confirm it
+   to the words, screens and API changes on the page (`cis serve`, then This change), or by running `cis reqs confirm <id>` in their own terminal. Never confirm it
    yourself, or edit `status:` or `reqs/agreed/`: only a person can agree. Commit the file they add to `reqs/agreed/`.

@@ -7,9 +7,11 @@
  * send without a CORS preflight this server never answers.
  */
 
+import { execFile } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
 import { editReq, loadReqs, newReq, setStatus, STATUSES, type Status } from "./reqs.ts";
 import { connect, UserError } from "./store.ts";
 import { SHOTS_DIR } from "./shots.ts";
@@ -67,6 +69,18 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
     res.writeHead(code, { "content-type": type, "cache-control": "no-store" });
     res.end(data);
   };
+  // the API is read in a process of its own, so the page keeps answering; pages hear when it's done
+  let reading = false;
+  const readApi = () => {
+    if (reading) return;
+    reading = true;
+    const cli = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./cli.ts" : "./cli.js", import.meta.url));
+    execFile(process.execPath, [...process.execArgv, cli, "-C", repo, "change", "--read"], { timeout: 300_000 }, (err) => {
+      reading = false;
+      if (err) process.stderr.write(`The API couldn't be read: ${err.message.split("\n")[0]}\n`);
+      else for (const l of listeners) l.write("event: api\ndata: {}\n\n");
+    });
+  };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -93,7 +107,9 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         const C = await import("./change.ts");
         const db = connect(repo);
         try {
-          return send(res, 200, "application/json", JSON.stringify({ ...(await C.changeView(repo, db)), shooting: C.shooting(repo) }));
+          const v = await C.changeView(repo, db);
+          if (v.api.state === "old") readApi();
+          return send(res, 200, "application/json", JSON.stringify({ ...v, shooting: C.shooting(repo) }));
         } finally {
           db.close();
         }
@@ -119,7 +135,9 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         const { appData } = await import("./app.ts");
         const db = connect(repo);
         try {
-          return send(res, 200, "application/json", JSON.stringify(await appData(repo, db, { app })));
+          const d = await appData(repo, db, { app });
+          if (d.change?.api === "old") readApi();
+          return send(res, 200, "application/json", JSON.stringify(d));
         } finally {
           db.close();
         }
@@ -198,6 +216,10 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           if (url.pathname === "/api/change/screen") {
             const S = await import("./screens.ts");
             return send(res, 200, "application/json", JSON.stringify(S.decideScreen(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined })));
+          }
+          if (url.pathname === "/api/change/api") {
+            const A = await import("./api.ts");
+            return send(res, 200, "application/json", JSON.stringify(A.decideApi(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined })));
           }
           if (url.pathname === "/api/change/shoot") {
             const C = await import("./change.ts");

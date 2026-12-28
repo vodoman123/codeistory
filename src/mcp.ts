@@ -287,12 +287,13 @@ export async function serveMcp(repo: string): Promise<void> {
     {
       title: "What this branch changes for people",
       description:
-        "The words and screens this branch changes: which requirement asked for each or that nobody did, what a person agreed to, and what they sent back and why (your next instruction). Only a person answers, on the page. Pictures come from `cis before-after`.",
+        "The words, screens and API answers this branch changes: which requirement asked for each or that nobody did, what a person agreed to, and what they sent back and why (your next instruction). Only a person answers, on the page. Pictures come from `cis before-after`.",
       inputSchema: {},
     },
     guard(async () => {
       await initParsers();
       const C = await import("./change.ts");
+      await (await import("./api.ts")).refreshApi(repo, db());
       return text(C.renderChange(await C.changeView(repo, db())));
     }),
   );

@@ -55,6 +55,7 @@ You need Node 22.18 or later. It reads Python, TypeScript, JavaScript, Swift and
 - [Using it in Claude Code](docs/claude-code.md)
 - [Every command](docs/commands.md)
 - [Screenshots, and before and after](docs/screens.md)
+- [What a change does to the API](docs/api.md)
 - [On every pull request](docs/pull-requests.md), with the GitHub Action
 - [Finding bugs and gaps](docs/finding-bugs.md)
 - [The code map](docs/code-map.md)

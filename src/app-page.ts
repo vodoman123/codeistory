@@ -194,6 +194,13 @@ main{flex:1;min-height:0;display:flex}
 .change .chg{margin-top:20px}
 .crop{display:block;position:relative;overflow:hidden;width:100%;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:zoom-in}
 .crop img{display:block;width:100%}
+.ep{font-family:ui-monospace,Menlo,monospace;font-size:14px}
+.apid{list-style:none;margin:8px 0;padding:0}
+.apid li{padding:3px 0}
+.apid li>span{font-weight:500}
+.apid li.gone>span{color:var(--red)}
+.apid li.new>span{color:var(--green)}
+.uses .bad{color:var(--red);font-weight:500}
 .around{position:absolute;border:2px solid var(--red);border-radius:3px;pointer-events:none}
 .change .ba-l{margin:10px 0 4px}
 .answer{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
@@ -872,6 +879,36 @@ main{flex:1;min-height:0;display:flex}
     b.appendChild(answerRow("s " + s.subject + s.print, s.state, s.by, say("agreed", "Agreed to " + s.screen), say("sent back", "Sent back to the agent")));
     return b;
   }
+  function usesOf(us, most) {
+    var s = el("span", "uses");
+    us.slice(0, most).forEach(function (u, i) {
+      if (i) s.appendChild(document.createTextNode(", "));
+      if (u.screen) s.appendChild(document.createTextNode("the " + u.screen + " screen, "));
+      s.appendChild(el("code", null, u.path + ":" + u.line));
+      if (u.still) s.appendChild(el("b", "bad", " and still named there, line " + u.still)); else if (u.still === null) s.appendChild(document.createTextNode(" (no longer)"));
+    });
+    if (us.length > most) s.appendChild(document.createTextNode(" and " + (us.length - most) + " more"));
+    return s;
+  }
+  /** One endpoint: what's different in what it answers and takes, and who in the repo uses that. */
+  function apiCard(a, ref) {
+    var b = el("div", "chg"), h = el("div", "chg-h");
+    add(h, el("b", "ep", a.endpoint), el("span", "tag2", a.verdict === "new" ? "New endpoint" : a.verdict === "removed" ? "Removed" : "Changed"), el("span", "cwhy", a.at + (a.source !== "code" ? ", as that file declares it" : ""))); b.appendChild(h);
+    if (!a.asked.length) b.appendChild(el("div", "cwhy", a.why + "."));
+    if (a.verdict === "changed") {
+      var ul = el("ul", "apid"), all = a.changes.slice().sort(function (x, y) { return (y.users.length ? 1 : 0) - (x.users.length ? 1 : 0); }), most = 8;
+      var line = function (c) { var li = el("li", c.op); add(li, el("span", null, (c.op === "gone" ? "− " : c.op === "new" ? "+ " : "~ ") + c.text)); if (c.users.length) add(li, add(el("div", "cwhy", "Read on " + ref + " by "), usesOf(c.users, 3))); return li; };
+      all.slice(0, most).forEach(function (c) { ul.appendChild(line(c)); });
+      if (all.length > most) { var more = el("button", "btn ghost sm", "Show " + (all.length - most) + " more"); more.onclick = function () { more.remove(); all.slice(most).forEach(function (c) { ul.appendChild(line(c)); }); }; }
+      add(b, ul, more || null);
+    }
+    if (a.callers.length) b.appendChild(add(el("div", "cwhy", a.verdict === "removed" ? "Still called from " : "Called from "), usesOf(a.callers, 4)));
+    else b.appendChild(el("div", "cwhy", "Nothing in this repo calls it by its path. Callers elsewhere can't be seen."));
+    if (a.note) b.appendChild(el("div", "saidwas", (a.state === "sent back" ? "" : "You asked before for: ") + "“" + a.note + "”"));
+    function say(decision, done) { return function (note) { return answered(api("/api/change/api", { subject: a.subject, print: a.print, decision: decision, note: note }), done); }; }
+    b.appendChild(answerRow("a " + a.subject + a.print, a.state, a.by, say("agreed", "Agreed to " + a.endpoint), say("sent back", "Sent back to the agent")));
+    return b;
+  }
   function diffLine(id, tag, words, why) {
     var b = el("div", "chg"), h = el("div", "chg-h"); add(h, el("span", "cid", id), el("span", "tag2", tag), why ? el("span", "cwhy", why) : null); b.appendChild(h);
     var p = el("p", "wdiff"); words.forEach(function (x) { p.appendChild(x.op === "=" ? document.createTextNode(x.t) : el(x.op === "+" ? "ins" : "del", null, x.t)); }); b.appendChild(p);
@@ -912,7 +949,7 @@ main{flex:1;min-height:0;display:flex}
       var sc = el("div", "scroll"), w = el("div", "np change"); sc.appendChild(w);
       m.innerHTML = ""; m.appendChild(sc);
       if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
-      var S = v.screens, stale = S.state !== "ready";
+      var S = v.screens, A = v.api, stale = S.state !== "ready";
       add(w, add(el("div", "title"), el("h1", null, "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" : "nothing waiting for an answer")));
       // where the pictures stand, and a way to take them
       var sh = v.shooting, bar = el("div", "banner" + (sh.error ? " red" : "")), acts = el("span", "acts");
@@ -929,19 +966,23 @@ main{flex:1;min-height:0;display:flex}
         section("Agreed, and doesn't hold now", null, "bad");
         v.broken.forEach(function (b) { var a = el("a", null, b.req + " " + b.title); a.href = "#r/" + b.req; w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why))); });
       }
-      var loose = S.items.filter(function (i) { return !i.asked.length; });
-      if (loose.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); }
+      var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
+      if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
       v.words.forEach(function (x) {
         section(x.req.id + " " + x.req.title, x.req.proved + " of " + x.req.of + " proved" + (x.agreed ? "" : " · its words are waiting for you"));
         w.appendChild(wordsCard(x, v.base.ref));
         S.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
+        A.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); });
       });
-      if (S.unread.length) { section("Couldn't be compared"); S.unread.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", null, u.screen)), el("div", "muted", u.what))); }); }
+      var lost = A.unread.filter(function (u) { return u.touched; });
+      if (S.unread.length || lost.length) { section("Couldn't be compared"); lost.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", "ep", u.endpoint)), el("div", "muted", "Its code changed. " + u.why))); }); S.unread.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", null, u.screen)), el("div", "muted", u.what))); }); }
       if (S.same.length) w.appendChild(el("div", "folded", (S.items.length || S.unread.length ? "" : "All ") + S.same.length + " screen" + (S.same.length === 1 ? " looks" : "s look") + " the same" + (S.opened ? " when opened" : "") + ": " + S.same.join(", ") + "." + (S.opened ? " Anything that only shows after a click or a tap wasn't looked at." : "")));
+      if (A.state === "old") w.appendChild(el("p", "live", "Reading what the API answers"));
+      else if (v.apiLine) w.appendChild(el("div", "folded", v.apiLine));
       if (S.only) w.appendChild(el("p", "muted", "Only " + S.only.join(", ") + " was looked at."));
       S.notes.forEach(function (n) { w.appendChild(el("p", "muted", n)); });
-      if (!v.words.length && !S.items.length && !v.broken.length && !S.unread.length && !S.touched) w.appendChild(el("div", "empty", "No words or app code changed here."));
-      if (v.words.some(function (x) { return x.agreed; }) || S.items.some(function (i) { return i.state !== "open"; })) w.appendChild(el("p", "muted", "Your answers are files in reqs/agreed/. Commit them with the change."));
+      if (!v.words.length && !S.items.length && !v.broken.length && !S.unread.length && !S.touched && !A.items.length) w.appendChild(el("div", "empty", "No words or app code changed here."));
+      if (v.words.some(function (x) { return x.agreed; }) || S.items.concat(A.items).some(function (i) { return i.state !== "open"; })) w.appendChild(el("p", "muted", "Your answers are files in reqs/agreed/. Commit them with the change."));
       sc.scrollTop = was;
       var at = /^#accept\/(R-\d+)/.exec(location.hash); if (at && !was) [].forEach.call(w.querySelectorAll("h2"), function (h) { if (h.textContent.indexOf(at[1] + " ") === 0) h.scrollIntoView(); });
     });
@@ -1032,6 +1073,7 @@ main{flex:1;min-height:0;display:flex}
       if (!editing) load(route);
     });
   }
+  if (window.EventSource) es.addEventListener("api", function () { load(location.hash.indexOf("#change") === 0 || location.hash.indexOf("#accept/") === 0 || !location.hash || location.hash === "#inbox" ? route : null); });
   if (window.EventSource) es.addEventListener("shoot", function (e) {
     var s = JSON.parse(e.data), b = $("shooting");
     if (s.running && b) { b.lastChild.textContent = s.say; return; }

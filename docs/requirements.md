@@ -60,8 +60,8 @@ The loop:
    one piece of proof and thumb-sized buttons.
 
    **This change.** One page for everything a branch does that a person can see: the words of its requirements, as a
-   diff against the default branch with their proof, and every screen it alters, before and after. What nobody asked
-   for comes first. See [One page for a change](#one-page-for-a-change).
+   diff against the default branch with their proof, every screen it alters, before and after, and what its API answers
+   differently. What nobody asked for comes first. See [One page for a change](#one-page-for-a-change).
 
    **Build this.** On a requirement that isn't done, **Build this** runs your own Claude Code in the repo,
    headless (`claude -p "/codeistory:build R-004"`, with your login; codeistory never sees a key). You choose
@@ -122,15 +122,16 @@ on the pull request is what says who agreed.
 **This change** in `cis serve` (`cis change` in the terminal, the `change` tool for an agent) lists what a branch does:
 
 - **Agreed, and doesn't hold now.** Criteria that fail, and flows that are gone.
-- **Nobody asked for this.** Screens that look different, with no requirement behind them whose words changed: either
-  none covers the screen, or the one that does reads as it did.
-- **Each changed requirement**, its words and its screens together.
+- **Nobody asked for this.** Screens that look different and endpoints that answer differently, with no requirement
+  behind them whose words changed: either none covers it, or the one that does reads as it did.
+- **Each changed requirement**, its words, screens and endpoints together.
 - **What looks the same**, and what couldn't be compared or wasn't looked at.
 
 **Take the pictures** runs [`cis before-after`](screens.md#before-and-after). A requirement covers a screen when it
-lists it under `flows:` (`screen /cancel`); codeistory doesn't guess from the code.
+lists it under `flows:` (`screen /cancel`), and an endpoint the same way (`GET /api/rooms`); codeistory doesn't guess
+from the code. [What's read of the API](api.md) is on its own page.
 
-Each item takes an answer. **Agree** is to those words, or to that picture. **Not this** takes a sentence, which the
+Each item takes an answer. **Agree** is to those words, that picture, or those differences in an endpoint. **Not this** takes a sentence, which the
 agent gets as its next instruction (`cis todo`). Agreeing to something nobody asked for is how it becomes agreed.
 Answers are files in `reqs/agreed/`: commit them with the change.
 
