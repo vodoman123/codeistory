@@ -1,0 +1,48 @@
+/** The other kinds of endpoint the docs say are read. */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { between, said } from "./helpers/api.ts";
+
+test("api: Fastify, answering with reply.code().send()", async () => {
+  const s = 'import Fastify from "fastify";\nconst app = Fastify();\napp.get("/rooms", async (request, reply) => {\n  if (!request.query.hall) return reply.code(400).send({ error: "which hall?" });\n  return reply.send({ id: "oak", size: 2 });\n});\napp.listen({ port: 1 });\n';
+  const r = await between({ "package.json": '{"name":"f","type":"module","dependencies":{"fastify":"5"}}', "s.js": s }, { "s.js": s.replace(", size: 2", "").replace("code(400)", "code(422)") });
+  assert.deepEqual(said(r), { "GET /rooms": ["size is gone (number)", 'can now answer 422 "which hall?"', 'no longer answers 400 "which hall?"'] });
+});
+
+test("api: a Next.js API page, and a Remix loader and action", async () => {
+  const page = "export default function handler(req, res) {\n  res.status(200).json({ id: 1, name: \"x\" });\n}\n";
+  const next = await between({ "package.json": '{"name":"n","dependencies":{"next":"15"}}', "pages/api/room.ts": page }, { "pages/api/room.ts": page.replace("id: 1", 'id: "1"') });
+  assert.deepEqual(said(next), { "ANY /api/room": ["id is now string, was number"] });
+
+  const route = 'import { json } from "@remix-run/node";\nexport async function loader() {\n  return json({ rooms: [{ id: "a", size: 1 }] });\n}\nexport async function action({ request }) {\n  const form = await request.json();\n  return Response.json({ ok: form.id });\n}\n';
+  const remix = await between(
+    { "package.json": '{"name":"r","dependencies":{"@remix-run/node":"2","@remix-run/react":"2"}}', "app/routes/rooms.ts": route },
+    { "app/routes/rooms.ts": route.replace(", size: 1", "").replace("ok: form.id", "ok: form.name") },
+  );
+  assert.deepEqual(said(remix), { "GET /rooms": ["rooms[].size is gone (number)"], "POST /rooms": ["now reads name from the body", "no longer reads id from the body"] });
+});
+
+test("api: a Swagger 2 file, in JSON, with its base path", async () => {
+  const spec = {
+    swagger: "2.0",
+    basePath: "/v1",
+    paths: { "/rooms": { post: { parameters: [{ in: "body", name: "room", required: true, schema: { type: "object", required: ["name"], properties: { name: { type: "string" } } } }], responses: { 200: { description: "ok", schema: { type: "array", items: { $ref: "#/definitions/Room" } } } } } } },
+    definitions: { Room: { type: "object", properties: { id: { type: "string" }, state: { type: "string", enum: ["open", "shut"] } } } },
+  };
+  const next = structuredClone(spec);
+  next.definitions.Room.properties.state.enum.push("late");
+  next.paths["/rooms"].post.parameters[0].schema.required = [];
+  const r = await between({ "swagger.json": JSON.stringify(spec) }, { "swagger.json": JSON.stringify(next) });
+  assert.deepEqual(said(r), { "POST /v1/rooms": ['state can now be "late"', "name, from the body, is optional now"] });
+});
+
+test("api: form data's fields are input too, and an API page is listed once in a single-package app", async () => {
+  const s = 'export async function POST(request) {\n  const form = await request.formData();\n  if (!form.get("id")) return Response.json({ error: "which?" }, { status: 400 });\n  return Response.json({ ok: true });\n}\n';
+  const r = await between(
+    { "package.json": '{"name":"n","dependencies":{"next":"15"}}', "app/api/rooms/route.ts": s, "pages/api/room.ts": "export default function handler(req, res) {\n  res.json({ id: 1 });\n}\n" },
+    { "app/api/rooms/route.ts": s.replace('get("id")', 'get("name")') },
+  );
+  assert.deepEqual(said(r), { "POST /api/rooms": ["now reads name from the body", "no longer reads id from the body"] });
+  assert.deepEqual([r.same, r.unread], [["ANY /api/room"], []]);
+});

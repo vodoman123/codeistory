@@ -1,10 +1,11 @@
 /**
- * What a branch changes that a person would care about, on one page: the words of its requirements and the screens it
- * alters, each with who asked for it, to agree to or send back. What nobody asked for comes first.
+ * What a branch changes that a person would care about, on one page: the words of its requirements, the screens it
+ * alters and what its API answers, each with who asked for it, to agree to or send back. What nobody asked for comes first.
  */
 
 import { acceptView, baseOf, type AcceptView } from "./accept.ts";
 import { agreedNow, appData, inChange, type AppData } from "./app.ts";
+import { apisOf, type ApiItem, type Apis } from "./api.ts";
 import { beforeAfter } from "./beforeafter.ts";
 import { resolveRange } from "./card.ts";
 import { coversOf, screensOf, type ScreenItem, type Screens } from "./screens.ts";
@@ -16,6 +17,8 @@ export interface ChangeView {
   words: (AcceptView & { agreed: boolean })[];
   broken: { req: string; title: string; why: string }[]; // what was agreed and doesn't hold now
   screens: Screens;
+  api: Apis;
+  apiLine: string;
 }
 
 export async function changeView(repo: string, db: DB, data?: AppData): Promise<ChangeView> {
@@ -23,12 +26,16 @@ export async function changeView(repo: string, db: DB, data?: AppData): Promise<
   const { ref, branch } = baseOf(repo);
   const words: ChangeView["words"] = [];
   for (const r of d.reqs.filter(inChange)) words.push({ ...(await acceptView(repo, db, r.id, d)), agreed: agreedNow(r) });
+  const { covers } = coversOf(repo, d.reqs);
+  const api = apisOf(repo, covers);
   return {
     base: { ref, branch },
     open: d.change?.open ?? 0,
     words,
     broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].join(" ") || r.why })),
-    screens: screensOf(repo, coversOf(repo, d.reqs).covers),
+    screens: screensOf(repo, covers),
+    api,
+    apiLine: apiLine(api),
   };
 }
 
@@ -73,23 +80,47 @@ export function screensLine(s: Screens): string {
   return parts.filter(Boolean).join(" ");
 }
 
+/** What wasn't different, and what wasn't read, in a line or two. */
+export function apiLine(a: Apis): string {
+  if (a.error) return `The API wasn't read: ${a.error}`;
+  if (a.state === "old") return "The API hasn't been read since the code changed.";
+  const s = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const quiet = a.unread.filter((u) => !u.touched);
+  return [
+    a.same.length ? `${s(a.same.length, a.items.length ? "other endpoint" : "endpoint")} read${a.same.length === 1 ? "s" : ""} the same: fields, refusals and input. Which values come back isn't compared.` : "",
+    a.partly.length ? `Part of what ${a.partly.length === 1 ? `${a.partly[0]} answers` : `${a.partly.length} of them answer`} isn't read.` : "",
+    quiet.length ? `Not read: ${quiet.length > 4 ? s(quiet.length, "endpoint") : quiet.map((u) => u.endpoint).join(", ")}.` : "",
+    a.items.length || a.same.length ? "Callers outside this repo can't be seen, nor can checks made before the endpoint's own code." : "",
+    ...a.specs.map((x) => `Couldn't read ${x}.`),
+  ].filter(Boolean).join(" ");
+}
+const where = (u: { path: string; line: number; screen: string | null }) => `${u.screen ? `the ${u.screen} screen, ` : ""}${u.path}:${u.line}`;
+
 export function renderChange(v: ChangeView): string {
   const out = [`What this branch changes, compared with ${v.base.ref}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}`];
   const screen = (i: ScreenItem) => {
-    const said = i.state === "agreed" ? `agreed by ${i.by}` : i.state === "sent back" ? `sent back by ${i.by}: ${i.note}` : `waiting for an answer${i.note ? ` (sent back before: ${i.note})` : ""}`;
-    return `  ${i.state === "agreed" ? "✓" : i.state === "sent back" ? "✗" : "·"} ${i.screen}  ${i.what}; ${said}`;
+    return `  ${mark(i.state)} ${i.screen}  ${i.what}; ${said(i)}`;
   };
+  const said = (i: { state: string; by: string | null; note: string | null }) => (i.state === "agreed" ? `agreed by ${i.by}` : i.state === "sent back" ? `sent back by ${i.by}: ${i.note}` : `waiting for an answer${i.note ? ` (sent back before: ${i.note})` : ""}`);
+  const mark = (s: string) => (s === "agreed" ? "✓" : s === "sent back" ? "✗" : "·");
+  const api = (i: ApiItem) => [
+    `  ${mark(i.state)} ${i.endpoint}  ${i.verdict === "changed" ? "answers or takes something else" : i.verdict === "new" ? "new endpoint" : "the endpoint is gone"}; ${said(i)}`,
+    ...(i.verdict === "changed" ? i.changes.flatMap((c) => [`      ${c.text}`, ...c.users.map((u) => `          read on ${v.base.ref} by ${where(u)}${u.still ? `, and still named there on line ${u.still}` : u.still === null ? " (no longer)" : ""}`)]) : []),
+    ...(i.callers.length ? [`      called from ${i.callers.map(where).join(", ")}`] : i.verdict === "new" ? [] : ["      nothing in this repo calls it by its path"]),
+  ];
   if (v.broken.length) out.push("", "Agreed, and doesn't hold now", ...v.broken.map((b) => `  ✗ ${b.req} ${b.why}`));
   const loose = v.screens.items.filter((i) => !i.asked.length);
-  if (loose.length) out.push("", "Nobody asked for this", ...loose.flatMap((i) => [screen(i), `      ${i.why}`]));
+  const looseApi = v.api.items.filter((i) => !i.asked.length);
+  if (loose.length || looseApi.length) out.push("", "Nobody asked for this", ...loose.flatMap((i) => [screen(i), `      ${i.why}`]), ...looseApi.flatMap((i) => [...api(i), `      ${i.why}`]));
   for (const w of v.words) {
     out.push("", `${w.req.id} ${w.req.title}  (${w.agreed ? `words agreed` : w.sentBack ? `sent back: ${w.sentBack.note}` : "words waiting for an answer"}; ${w.req.proved} of ${w.req.of} proved)`);
     for (const c of [...w.about.map((a) => ({ ...a, kind: "changed" })), ...w.changed]) out.push(`  ${c.id}${c.kind === "added" ? " (new)" : ""}: ${c.words.map((x) => (x.op === "=" ? x.t : x.op === "+" ? `{+${x.t}+}` : `[-${x.t}-]`)).join("")}`);
     for (const c of w.removed) out.push(`  ${c.id} (removed): [-${c.text}-]`);
-    out.push(...v.screens.items.filter((i) => i.asked[0] === w.req.id).map(screen));
+    out.push(...v.screens.items.filter((i) => i.asked[0] === w.req.id).map(screen), ...v.api.items.filter((i) => i.asked[0] === w.req.id).flatMap(api));
   }
-  if (v.screens.unread.length) out.push("", "Couldn't be compared", ...v.screens.unread.map((u) => `  ${u.screen}  ${u.what}`));
-  const line = screensLine(v.screens);
+  const lost = v.api.unread.filter((u) => u.touched);
+  if (v.screens.unread.length || lost.length) out.push("", "Couldn't be compared", ...v.screens.unread.map((u) => `  ${u.screen}  ${u.what}`), ...lost.map((u) => `  ${u.endpoint}  its code changed. ${u.why}`));
+  const line = [screensLine(v.screens), apiLine(v.api)].filter(Boolean).join("\n");
   if (line) out.push("", line);
   if (v.open) out.push("", "A person answers on the page: cis serve, then This change.");
   return out.join("\n");

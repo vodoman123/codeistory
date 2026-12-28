@@ -23,7 +23,7 @@ cis flow serveStatic                      # how a function runs: branches, loops
 cis view                                  # the codebase as a picture: overview, flows, files; one local HTML page
 cis shots                                 # screenshots of pages and responses of GET routes, from the running app
 cis before-after                          # what a change does to the screens, side by side
-cis change                               # the words and screens this branch changes, who asked, and what needs an answer
+cis change                               # the words, screens and API answers this branch changes, who asked, and what needs an answer
 cis launch                                # a launch readiness review per deployable app, drafted from the code
 cis reqs                                  # requirements: flows covered, criteria verified, drift
 cis reqs import                           # two-way sync with the trackers you use (found, no config)

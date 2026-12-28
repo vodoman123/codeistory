@@ -158,7 +158,7 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
       for (const f of exported.filter((f) => HTTP_VERBS.includes(f.name))) {
         out.push({ app, kind: "route", label: `${f.name} ${routeFromPath(nextApp[1])}`, path, line: f.start, targetId: idAt(path, f.name), span: null, module: false });
       }
-    } else if (ff.defaultExport && /\.[jt]sx$/.test(path) && !NOT_SCREENS.test(path) && (nextApp || pagesDir)) {
+    } else if (ff.defaultExport && (/\.[jt]sx$/.test(path) || (fw === "next" && !!pagesDir?.[1].startsWith("api/"))) && !NOT_SCREENS.test(path) && (nextApp || pagesDir)) {
       const rel = (nextApp ?? pagesDir)![1];
       const isApi = !!pagesDir && rel.startsWith("api/");
       const d = ff.defaultExport;
@@ -174,7 +174,7 @@ export function collectEntries(apps: App[], facts: Map<string, FileFacts>, links
       });
     }
     // 3. Serverless conventions: an exported `handler` (AWS Lambda), `export default { fetch }` (Workers).
-    if (exported.some((f) => f.name === "handler") && !(ff.entries ?? []).length) {
+    if (exported.some((f) => f.name === "handler") && !(ff.entries ?? []).length && !out.some((e) => e.path === path && e.kind === "route")) {
       const f = exported.find((f) => f.name === "handler")!;
       out.push({ app, kind: "handler", label: "handler", path, line: f.start, targetId: idAt(path, "handler"), span: null, module: false });
     }

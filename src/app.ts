@@ -88,7 +88,7 @@ export interface AppData {
   counts: Record<State, number>;
   flows: { total: number; covered: number };
   /** What this branch changes that a person can see (#change), and how much of it needs an answer. */
-  change: { open: number; unasked: number; screens: import("./screens.ts").Screens["state"] } | null;
+  change: { open: number; unasked: number; screens: import("./screens.ts").Screens["state"]; api: import("./api.ts").Apis["state"] } | null;
   /** A project started from requirements (#67): its journeys in build order, and what to build next. */
   track: { name: string; journeys: { name: string; reqs: string[] }[]; next: { id: string; journey: string } | null; proved: number; criteria: number; ready: import("./ready.ts").LaunchReady | null } | null;
   /** cis new, before its requirements are confirmed: the description, the draft and its questions. */
@@ -244,11 +244,15 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
   const { screensOf, coversOf } = await import("./screens.ts");
   const { covers, edited } = coversOf(repo, reqs);
   const sc = screensOf(repo, covers);
+  const { apisOf } = await import("./api.ts");
+  const api = apisOf(repo, covers);
+  const openApi = api.items.filter((x) => x.state === "open");
   const openScreens = sc.state === "ready" ? sc.items.filter((x) => x.state === "open") : [];
   for (const r of reqs) r.edited = edited.has(r.id);
   const words = reqs.filter(inChange);
-  const change = sc.items.length || sc.same.length || words.length || sc.touched ? { open: openScreens.length + words.filter((r) => !agreedNow(r)).length, unasked: openScreens.filter((x) => !x.asked.length).length, screens: sc.state } : null;
-  if (openScreens.length) inbox.push({ group: "needs", kind: "change", title: `This branch changes ${openScreens.length} screen${openScreens.length === 1 ? "" : "s"}`, sub: `${change!.unasked ? `${change!.unasked} nobody asked for` : "all part of a changed requirement"} · agree or send each back`, req: null, criterion: null, question: null });
+  const change = sc.items.length || sc.same.length || openApi.length || words.length || sc.touched ? { open: openScreens.length + openApi.length + words.filter((r) => !agreedNow(r)).length, unasked: [...openScreens, ...openApi].filter((x) => !x.asked.length).length, screens: sc.state, api: api.state } : null;
+  const what = [openScreens.length && `${openScreens.length} screen${openScreens.length === 1 ? "" : "s"}`, openApi.length && `${openApi.length} API endpoint${openApi.length === 1 ? "" : "s"}`].filter(Boolean).join(" and ");
+  if (what) inbox.push({ group: "needs", kind: "change", title: `This branch changes ${what}`, sub: `${change!.unasked ? `${change!.unasked} nobody asked for` : "all part of a changed requirement"} · agree or send each back`, req: null, criterion: null, question: null });
   else if (sc.state === "stale" && sc.items.length) inbox.push({ group: "needs", kind: "change", title: "See what this branch does to the screens now", sub: `The pictures are old. ${sc.why}`, req: null, criterion: null, question: null });
   for (const r of reqs.filter((x) => x.state === "needs")) {
     if (r.status === "changed") {

@@ -16,8 +16,9 @@
  * an answer don't come back, unless the code they were about changes.
  */
 
-import { loadScreenAnswers } from "./agreed.ts";
-import { coversOf, screensOf } from "./screens.ts";
+import { loadApiAnswers, loadScreenAnswers } from "./agreed.ts";
+import { apisOf } from "./api.ts";
+import { coversOf, screensOf, type Covers } from "./screens.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -429,8 +430,20 @@ export function todos(repo: string, db: DB): Todo[] {
 /** Screens a person sent back, until they come out differently (src/screens.ts). */
 function screenWork(repo: string, db: DB): Todo[] {
   const back = [...loadScreenAnswers(repo).values()].filter((a) => a.decision === "sent back");
+  const calls = [...loadApiAnswers(repo).values()].filter((a) => a.decision === "sent back");
+  if (!back.length && !calls.length) return [];
+  const { covers } = coversOf(repo, coverage(repo, db).reqs.map((r) => ({ ...r, file: r.path, flows: r.flowsFound })));
+  return [...screensBack(repo, back, covers), ...apiBack(repo, calls, covers)];
+}
+function apiBack(repo: string, back: { subject: string; note?: string; by: string }[], covers: Covers[]): Todo[] {
   if (!back.length) return [];
-  const s = screensOf(repo, coversOf(repo, coverage(repo, db).reqs.map((r) => ({ ...r, file: r.path, flows: r.flowsFound }))).covers);
+  const a = apisOf(repo, covers);
+  // done when what was refused isn't there any more; not known until the API is read again
+  return back.map((x) => ({ kind: "fix" as const, text: `${x.subject.split(" ").slice(-2).join(" ")}: ${x.note}`, req: null, done: a.state === "ready" && !a.error && !a.items.some((i) => i.subject === x.subject && i.state === "sent back"), why: `${x.by} sent this endpoint's change back` }));
+}
+function screensBack(repo: string, back: { subject: string; note?: string; by: string }[], covers: Covers[]): Todo[] {
+  if (!back.length) return [];
+  const s = screensOf(repo, covers);
   // on another branch, or before its pictures are taken, there's nothing to say about it
   if (s.state === "none" || s.state === "unset") return [];
   return back.map((a) => ({ kind: "fix" as const, text: `${a.subject.split(" ").at(-1)}: ${a.note}`, req: null, done: s.state === "ready" && !s.items.some((i) => i.subject === a.subject && i.state === "sent back"), why: `${a.by} sent this screen back` }));
