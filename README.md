@@ -139,6 +139,8 @@ cis reqs import                           # two-way sync with the trackers you u
 cis serve                                 # the app: an inbox of what needs you, and a page per requirement with its proof
 cis tui                                   # the same, by keyboard in the terminal
 cis hunt                                  # where bugs are most likely, with the facts behind each target
+cis siblings Panel                        # classes of a kind side by side: which handles what
+cis noticed parseInvoice --test "…"       # would a test notice if a decision went the other way?
 cis docs                                  # docs that may be stale: older than the code they describe
 cis trend src                             # open gaps per folder over the last 8 weeks (needs --history)
 cis tickets sync                          # link changes to their PRs, issues and tracker keys
@@ -602,6 +604,40 @@ extends). An endpoint that takes a token from the request (a signing or invite l
 permission check, isn't flagged for lacking the siblings' login. Public endpoints among private ones are
 sometimes intended, so the siblings that have the guard are listed for a reviewer to judge.
 
+And classes that ignore something the classes like them handle (#45). A base class often leaves a method empty
+for its subclasses to fill in (`onDisconnect() {}`, `def on_delete(self): pass`). When at least two thirds of its
+direct subclasses do, and one doesn't, that one is listed with the siblings that do. Coverage can't show this:
+the code that's wrong isn't there. A method that does something in the base isn't counted, since leaving that
+out is how inheritance is meant to work. `cis siblings <class>` puts a whole family side by side, a row per
+method and a column per class, which also shows gaps too few classes fill for `cis edges` to list.
+
+### Would a test notice?
+
+Coverage says a line ran, not that a test would fail if it did the wrong thing. `cis noticed` checks:
+
+```bash
+cis noticed src/price.ts::price --test "npx vitest run test/price.test.ts"
+```
+
+It turns each decision in the function round (an `if`, an `else if`, a guard, a ternary), one at a time, and runs
+your command. The ones that still pass have nothing checking them:
+
+```
+✗ No test notices when these go the other way:
+  src/price.ts:3  member
+
+2 of 3 noticed (1 by never finishing), in 8s.
+Judged only by: npx vitest run test/price.test.ts
+```
+
+It works in a copy of the repo, so your files are never touched. Before trusting the tests it checks that they
+pass on the untouched copy, that they fail when the file is broken on purpose (otherwise they're testing an
+installed package or a container, and it says so), and, at the end, that they still pass with nothing changed.
+Your command runs once per decision, so name the tests for that function rather than all of them; `--limit`
+(default 20) caps it. A change that doesn't build is "couldn't check", not a pass. Swift's `if let` and conditions
+with several parts are skipped. Tests that write to a real database or service do so here too. Results show on the
+function's flow until its code changes.
+
 More checks are planned in the Stage 4 milestone: failure paths that skip a step, risky inputs, and a
 model's what-if pass.
 
@@ -654,6 +690,7 @@ POST /checkout → inline handler   apps/api/src/server.ts:4
 | `✗ no test takes this` | a branch arm the coverage report never saw taken (LCOV) |
 | `✗ 1 of 2 branch outcomes untested` | a branch inside a statement (`a ?? b`, `x ? y : z`, `&&`), or a Cobertura count |
 | `✗ not run by tests` | a statement whose line never ran |
+| ``✗ no test notices if `member` goes the other way`` | `cis noticed` turned this decision round and every test still passed |
 | `● changed` | a line this branch (and the working tree) changes since it left the default branch |
 | `⚑ fix 1a2b3c4` | a line last changed by a commit that looks like a fix |
 
@@ -761,7 +798,13 @@ gained or lost a doc, or gained or lost tests. A function keeps its history acro
 Every command takes `--json`. `cis` and `codeistory` are the same command.
 
 Coverage reports are found automatically at `coverage/lcov.info`, `lcov.info`, `coverage.xml`,
-`coverage/cobertura-coverage.xml` or `cobertura.xml`.
+`coverage/cobertura-coverage.xml` or `cobertura.xml`, and where Gradle and Maven put JaCoCo and Kover reports, in
+the repo and in each module (`build/reports/jacoco/test/jacocoTestReport.xml`, `build/reports/kover/report.xml`,
+`target/site/jacoco/jacoco.xml`). JaCoCo counts branch outcomes per line but not which ones ran, so they show as
+`1 of 2 branch outcomes untested`.
+
+If the parser can't make sense of part of a file, `cis index` and `cis status` name the file and how many lines, so
+a missing function is never mistaken for one that isn't there.
 
 The index lives in `<repo>/.codeistory/index.db`. The folder carries its own `.gitignore`, so it never shows
 up in `git status`.

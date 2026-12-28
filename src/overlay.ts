@@ -3,6 +3,7 @@
  *
  *   ✗ no test takes this     a branch outcome the coverage report never saw (LCOV `BRDA`)
  *   ✗ n of m untested        branch outcomes a Cobertura report counts but can't place
+ *   ✗ no test notices…       a decision that `cis noticed` turned round while every test still passed
  *   ✗ not run by tests       a statement whose line the report saw zero hits for
  *   ● changed                a line this branch (and the working tree) changes vs where it left main
  *   ⚑ fix 1a2b3c4            a line last changed by a commit that looks like a fix (blame)
@@ -12,6 +13,7 @@
 
 import * as gitlog from "./gitlog.ts";
 import type { Step } from "./flow.ts";
+import { unnoticedLines } from "./noticed.ts";
 import type { DB } from "./store.ts";
 
 interface BranchRow {
@@ -24,6 +26,7 @@ export interface OverlayStats {
   coverage: boolean;
   untestedBranches: number;
   untestedLines: number;
+  unnoticed: number; // decisions no test would miss, from `cis noticed`
   changed: number;
   fixed: number;
 }
@@ -32,6 +35,7 @@ export interface OverlayStats {
 interface Shared {
   lines: Map<string, Map<number, number> | null>;
   branches: Map<string, Map<number, BranchRow>>;
+  unnoticed: Map<string, Map<number, string>>;
   changedLines: Map<string, Set<number>>;
   diffed: boolean; // the repo-wide diff has been read into changedLines
   untracked: Set<string>;
@@ -52,7 +56,7 @@ export class Overlay {
   private counted = new Set<string>(); // the renderer may ask twice about one step: count each once
   stats: OverlayStats;
 
-  private count(key: string, field: "untestedBranches" | "untestedLines" | "changed" | "fixed", n = 1) {
+  private count(key: string, field: "untestedBranches" | "untestedLines" | "unnoticed" | "changed" | "fixed", n = 1) {
     if (this.counted.has(key)) return;
     this.counted.add(key);
     this.stats[field] += n;
@@ -64,7 +68,7 @@ export class Overlay {
     const at = (db.prepare("SELECT value FROM meta WHERE key = 'indexed_at'").get() as { value: string } | undefined)?.value ?? "";
     let entry = sharedByRepo.get(repo);
     if (!entry || entry.at !== at) {
-      entry = { at, shared: { lines: new Map(), branches: new Map(), changedLines: new Map(), fixLines: new Map(), base: undefined, diffed: false, untracked: new Set() } };
+      entry = { at, shared: { lines: new Map(), branches: new Map(), unnoticed: new Map(), changedLines: new Map(), fixLines: new Map(), base: undefined, diffed: false, untracked: new Set() } };
       sharedByRepo.set(repo, entry);
     }
     this.shared = entry.shared;
@@ -73,7 +77,7 @@ export class Overlay {
     this.changedLines = this.shared.changedLines;
     this.fixLines = this.shared.fixLines;
     const has = db.prepare("SELECT 1 FROM line_cov LIMIT 1").get();
-    this.stats = { coverage: !!has, untestedBranches: 0, untestedLines: 0, changed: 0, fixed: 0 };
+    this.stats = { coverage: !!has, untestedBranches: 0, untestedLines: 0, unnoticed: 0, changed: 0, fixed: 0 };
   }
 
   private lineHits(path: string, line: number): number | undefined {
@@ -183,6 +187,13 @@ export class Overlay {
       }
     }
     if (missing) out.push(`✗ ${missing} of ${total} branch outcome${total === 1 ? "" : "s"} untested`);
+    if (!this.shared.unnoticed.has(path)) this.shared.unnoticed.set(path, unnoticedLines(this.repo, this.db, path));
+    const unnoticed = lines.filter((l) => this.shared.unnoticed.get(path)!.has(l));
+    if (unnoticed.length) {
+      const cond = this.shared.unnoticed.get(path)!.get(unnoticed[0])!;
+      out.push(`✗ no test notices if \`${cond.length > 40 ? `${cond.slice(0, 39)}…` : cond}\` goes the other way`);
+      for (const l of unnoticed) this.count(`N:${path}:${l}`, "unnoticed");
+    }
     const changed = lines.filter((l) => this.changed(path, l));
     if (changed.length) {
       out.push("● changed");

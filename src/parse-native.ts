@@ -76,7 +76,7 @@ function typeName(n: Node, lang: NativeLang): string {
 }
 
 /** What a Swift type conforms to, or a Kotlin class extends: `struct A: View, Equatable` → [View, Equatable]. */
-function supertypes(n: Node, lang: NativeLang): string[] {
+export function supertypes(n: Node, lang: NativeLang): string[] {
   if (lang === "swift") return namedKids(n).filter((c) => c.type === "inheritance_specifier").map((c) => text(field(c, "inherits_from") ?? namedKids(c)[0] ?? null));
   const spec = namedKids(n).find((c) => c.type === "delegation_specifiers");
   return spec ? namedKids(spec).map((d) => text(d.descendantsOfType("user_type")[0] ?? null)) : [];

@@ -183,6 +183,21 @@ export async function serveMcp(repo: string): Promise<void> {
   );
 
   server.registerTool(
+    "siblings",
+    {
+      title: "Classes of a kind, side by side",
+      description: "What each subclass of a base class handles and leaves out. With no class: the ones that leave out something most of their siblings handle, a common kind of bug that tests and coverage can't show. Check this after adding a subclass, or a method to a base class.",
+      inputSchema: { class: z.string().optional().describe("a base class or one of its subclasses") },
+    },
+    guard(async (a: { class?: string }) => {
+      const { families, missingHooks } = await import("./siblings.ts");
+      if (!a.class) return json(missingHooks(db()));
+      const found = families(db()).filter((f) => [f.base, ...f.members.map((m) => m.name)].some((n) => n === a.class || n.endsWith(`.${a.class}`)));
+      return found.length ? json(found) : text(`no class called '${a.class}' has siblings in this repo`);
+    }),
+  );
+
+  server.registerTool(
     "search",
     {
       title: "Search the codebase",

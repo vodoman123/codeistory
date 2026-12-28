@@ -13,7 +13,10 @@ You are looking for real bugs, not opinions. A finding counts only when a failin
    the facts that ranked it: past fixes, branch outcomes no test takes, no tests, callers, recent changes.
 2. Pick up to `--limit` (default 5), preferring targets with several reasons. Call `show` and `flow` (depth 1)
    on each to see its history and exactly which branches are untested.
-3. Say which targets you picked and why, in one line each.
+3. Call `siblings` with no class. Each result is a class that ignores something most classes like it handle, a bug
+   coverage can't show. With a base class's name it shows the whole family: look down each row for the odd one
+   out, and ask what happens when that event reaches it.
+4. Say which targets you picked and why, in one line each.
 
 ## For each target
 
@@ -22,6 +25,13 @@ You are looking for real bugs, not opinions. A finding counts only when a failin
    file - never on the user's main branch, and never edit the code under test.
 3. Run the test. It counts only if it fails **for the reason you stated** (read the failure message).
 4. If it passes, or fails for another reason, discard the hypothesis and say so. Don't stretch it.
+
+## When everything looks tested
+
+For a function whose tests pass and cover it, find what they don't check: run, in the shell,
+`cis noticed <function> --test "<the command for its tests>"`. It turns each decision round in a copy of the repo and
+lists the ones no test notices. Each is a gap in the tests, not a bug: form a hypothesis about that decision and
+prove it as above.
 
 ## Record and report
 
