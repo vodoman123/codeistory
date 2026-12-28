@@ -3,6 +3,7 @@
  * alters and what its API answers, each with who asked for it, to agree to or send back. What nobody asked for comes first.
  */
 
+import * as gitlog from "./gitlog.ts";
 import { acceptView, baseOf, type AcceptView } from "./accept.ts";
 import { agreedNow, appData, inChange, type AppData } from "./app.ts";
 import { apisOf, type ApiItem, type Apis } from "./api.ts";
@@ -51,7 +52,8 @@ export function ticketsLine(v: Pick<ChangeView, "tickets">): string {
   return v.tickets.length ? `Asked for in ${v.tickets.map((t) => `${t.key}${t.title ? ` ${t.title}` : ""}`).join(", ")}` : "No ticket is named in this branch or its commits";
 }
 
-export async function changeView(repo: string, db: DB, data?: AppData): Promise<ChangeView> {
+export const changeView = (repo: string, db: DB, data?: AppData): Promise<ChangeView> => gitlog.oneLook(() => viewOf(repo, db, data));
+async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView> {
   const d = data ?? (await appData(repo, db));
   const { ref, branch, sha } = baseOf(repo);
   const words: ChangeView["words"] = [];

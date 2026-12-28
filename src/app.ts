@@ -20,6 +20,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import * as gitlog from "./gitlog.ts";
 import { coverage, type CriterionView, type ReqView } from "./reqs.ts";
 import { loadShots, type Shot } from "./shots.ts";
 import type { DB } from "./store.ts";
@@ -232,7 +233,8 @@ function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; h
 export const inChange = (r: AppReq) => r.status !== "inferred" && (r.status === "changed" || r.status === "proposed" || r.unagreed.length > 0 || r.edited);
 export const agreedNow = (r: AppReq) => r.status === "confirmed" && !r.unagreed.length;
 
-export async function appData(repo: string, db: DB, opts: { app?: string } = {}): Promise<AppData> {
+export const appData = (repo: string, db: DB, opts: { app?: string } = {}): Promise<AppData> => gitlog.oneLook(() => dataOf(repo, db, opts));
+async function dataOf(repo: string, db: DB, opts: { app?: string }): Promise<AppData> {
   const cov = coverage(repo, db, opts);
   const shots = loadShots(repo);
   let sent: Record<string, { note: string; hash: string }> = {};

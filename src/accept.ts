@@ -8,9 +8,9 @@
  *              the code changes again
  */
 
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import * as gitlog from "./gitlog.ts";
 import { baseOf } from "./basetests.ts";
 import { appData, type AppCriterion, type AppReq, type Proof } from "./app.ts";
 import { differing, wordsOf } from "./agreed.ts";
@@ -68,13 +68,7 @@ export function wordDiff(a: string, b: string): Word[] {
   return read;
 }
 
-function git(repo: string, args: string[]): string | null {
-  try {
-    return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return null;
-  }
-}
+const git = gitlog.tryGit;
 export { baseOf };
 
 export interface AcceptView {

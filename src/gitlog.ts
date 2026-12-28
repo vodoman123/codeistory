@@ -1,5 +1,6 @@
 /** Git facts: tracked files, per-file commit history, and per-line blame. */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -25,11 +26,43 @@ export interface Commit {
 
 export const UNCOMMITTED = "0".repeat(40);
 
+const looking = new AsyncLocalStorage<Map<string, string>>();
+/**
+ * Something that only reads, and asks git the same few things about the working tree over and over: each is asked once.
+ * Never around anything that writes a file and reads it back.
+ */
+export const oneLook = <T>(work: () => T): T => (looking.getStore() ? work() : looking.run(new Map(), work));
+const forever = new Map<string, string>(); // about commits by their full names: the answer can't change
+const FULL = /^[0-9a-f]{40}(\^\{commit\})?$/;
+const READS = new Set(["ls-files", "diff", "rev-parse", "merge-base"]);
+
+function run(repo: string, args: string[]): string {
+  const verb = args[0] === "-c" ? args[2] : args[0];
+  const look = READS.has(verb) ? looking.getStore() : undefined;
+  const fixed = (verb === "rev-parse" && args[1] === "--verify" && FULL.test(args.at(-1)!)) || (verb === "merge-base" && args.slice(1).filter((a) => !a.startsWith("--")).every((a) => FULL.test(a)));
+  const key = look || fixed ? JSON.stringify([repo, args]) : "";
+  const had = (fixed ? forever.get(key) : undefined) ?? look?.get(key);
+  if (had !== undefined) return had;
+  const out = execFileSync("git", ["-C", repo, ...args], { maxBuffer: MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] }).toString("utf8");
+  if (fixed) {
+    if (forever.size > 5000) forever.clear();
+    forever.set(key, out);
+  }
+  look?.set(key, out);
+  return out;
+}
+/** What git says, or null when it refuses. */
+export function tryGit(repo: string, args: string[]): string | null {
+  try {
+    return run(repo, args).trim();
+  } catch {
+    return null;
+  }
+}
+
 export function git(repo: string, args: string[], check = true): string {
   try {
-    return execFileSync("git", ["-C", repo, ...args], { maxBuffer: MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] }).toString(
-      "utf8",
-    );
+    return run(repo, args);
   } catch (e: any) {
     if (!check) return e.stdout?.toString("utf8") ?? "";
     throw new Error(`git ${args.join(" ")} failed: ${e.stderr?.toString().trim() ?? e.message}`);
@@ -260,14 +293,7 @@ export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 export const isFileMode = (mode: string) => mode === "100644" || mode === "100755";
 
-export function isAncestor(repo: string, a: string, b: string): boolean {
-  try {
-    execFileSync("git", ["-C", repo, "merge-base", "--is-ancestor", a, b], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-}
+export const isAncestor = (repo: string, a: string, b: string): boolean => tryGit(repo, ["merge-base", "--is-ancestor", a, b]) !== null;
 
 export function commitInfo(repo: string, sha: string): Commit {
   const [s, author, at, ...rest] = git(repo, ["log", "-1", "--format=%H%x1f%an%x1f%at%x1f%s", sha]).trim().split("\x1f");
