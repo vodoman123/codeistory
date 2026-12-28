@@ -293,6 +293,20 @@ export function loadJourneys(repo: string): { name: string; journeys: { name: st
 }
 
 /** The first requirement, in journey order, that isn't done; and what blocks it, if a person must act first. */
+/** Put a requirement last in a journey, or in none (""). */
+export function putInJourney(repo: string, id: string, journey: string) {
+  const j = loadJourneys(repo);
+  if (!j) throw new UserError(`no journeys here (${JOURNEYS_FILE})`);
+  if (!loadReqs(repo).some((r) => r.id === id)) throw new UserError(`no requirement ${id}`);
+  const to = j.journeys.find((x) => x.name === journey);
+  if (journey && !to) throw new UserError(`no journey named ${journey}`);
+  if (to?.reqs.includes(id)) return j;
+  for (const x of j.journeys) x.reqs = x.reqs.filter((r) => r !== id);
+  to?.reqs.push(id);
+  writeFileSync(join(repo, JOURNEYS_FILE), `${JSON.stringify(j, null, 2)}\n`);
+  return j;
+}
+
 export function nextToBuild(journeys: { journeys: { name: string; reqs: string[] }[] }, states: Map<string, string>, changed: string[] = []): { id: string; journey: string } | null {
   // what this branch changes comes first: the rest may only be waiting for its tests to run here
   const todo = (id: string) => states.has(id) && states.get(id) !== "done";

@@ -181,6 +181,7 @@ main{flex:1;min-height:0;display:flex}
 /* accept a build */
 .wdiff{font-size:15.5px;line-height:1.6;margin:4px 0 12px}
 .wdiff del{color:var(--red);background:var(--red-soft);padding:0 2px;border-radius:3px}
+.wdiff .whole{background:none;color:inherit;padding:0;text-decoration:none}.wdiff del.whole{color:var(--text-2)}
 .wdiff ins{color:var(--green);background:var(--green-soft);text-decoration:none;padding:0 2px;border-radius:3px}
 .chg{margin-top:26px}
 .chg-h{display:flex;gap:10px;align-items:baseline;margin-bottom:4px}
@@ -473,7 +474,17 @@ main{flex:1;min-height:0;display:flex}
     var wrap = el("div", "rq"), main = el("div", "rq-main"), side = el("div", "rq-side");
     add(wrap, main, side); m.appendChild(wrap);
     var cr = el("div", "crumbs"), back = el("a", null, "Requirements"); back.href = "#reqs"; add(cr, back, el("span", null, "› " + r.id)); main.appendChild(cr);
-    var t = el("div", "title"); add(t, el("h1", null, r.title), state(r.state, r.why)); main.appendChild(t);
+    /** A title or outcome that's edited where it stands. */
+    function words(what, node, rows) {
+      var key = r.id + "/" + what;
+      if (editing !== key) { node.style.cursor = "text"; node.title = "Click to change"; node.onclick = function () { editing = key; route(); }; return node; }
+      var box = el("div"), ta = el("textarea", "edit"), save = el("button", "btn primary sm", "Save"), no = el("button", "btn ghost sm", "Cancel"); ta.value = r[what] || ""; ta.rows = rows; ta.setAttribute("aria-label", what === "title" ? "Title" : "Outcome");
+      save.onclick = function () { var v = ta.value.trim(); if (!v && what === "title") { ta.focus(); return; } editing = null; var b = {}; b[what] = v; act(api("/api/reqs/" + r.id, b), (what === "title" ? "Title" : "Outcome") + " changed"); };
+      no.onclick = function () { editing = null; route(); };
+      setTimeout(function () { ta.focus(); }, 0); box.style.width = "100%";
+      return add(box, ta, add(el("div", "row-acts"), save, no));
+    }
+    var t = el("div", "title"); add(t, words("title", el("h1", null, r.title), 1), state(r.state, r.why)); main.appendChild(t);
     var buildable = r.state !== "done" && r.status !== "inferred" && r.status !== "rejected" && r.of > 0;
     var mine = BUILD && BUILD.build && BUILD.build.req === r.id;
     if (buildable && !mine) {
@@ -481,7 +492,7 @@ main{flex:1;min-height:0;display:flex}
       if (r.asks.length) { bt.disabled = true; bt.style.opacity = ".5"; bt.title = "Answer the open questions first"; }
       bt.onclick = function () { bt.remove(); t.parentNode.insertBefore(buildPanel(r), t.nextSibling); }; t.appendChild(bt);
     }
-    if (r.outcome) main.appendChild(el("p", "outcome", r.outcome));
+    main.appendChild(words("outcome", el("p", "outcome" + (r.outcome ? "" : " muted"), r.outcome || "Say who can do what now, and why it matters"), 3));
     if (mine) main.appendChild(buildPanel(r));
     var meta = el("div", "meta"); meta.appendChild(el("span", null, r.why));
     if (r.ticket) { var tk = el("a", null, r.ticket.source); if (r.ticket.url) { tk.href = r.ticket.url; tk.target = "_blank"; tk.rel = "noopener"; } meta.appendChild(tk); }
@@ -542,6 +553,14 @@ main{flex:1;min-height:0;display:flex}
       else { if (!wire) { wire = el("div", "wire"); w.appendChild(wire); } wire.appendChild(n); }
     });
     side.appendChild(w);
+    if (D.track) {
+      // where it comes in the order things are built
+      var jc = el("div", "side-card"), pick = el("select"), at = D.track.journeys.filter(function (j) { return j.reqs.indexOf(r.id) >= 0; })[0]; jc.appendChild(el("div", "sec", "Journey"));
+      pick.setAttribute("aria-label", "Journey"); pick.appendChild(new Option("Not in one", ""));
+      D.track.journeys.forEach(function (j) { pick.appendChild(new Option(j.name, j.name)); }); pick.value = at ? at.name : "";
+      pick.onchange = function () { act(api("/api/reqs/" + r.id + "/journey", { journey: pick.value }), pick.value ? "Built last in " + pick.value : "Taken out of its journey"); };
+      jc.appendChild(pick); side.appendChild(jc);
+    }
     var pr = el("div", "side-card"); pr.appendChild(el("div", "sec", "In production"));
     if (r.metric) add(pr, add(el("div", "kv"), el("span", null, "Signal it happens"), el("code", null, r.metric)));
     if (!r.alarms.length) pr.appendChild(el("div", "muted", "No alarm watches what its flows emit."));
@@ -567,6 +586,14 @@ main{flex:1;min-height:0;display:flex}
     var m = $("main"); m.innerHTML = "";
     var sc = el("div", "scroll"), w = el("div", "list"); sc.appendChild(w); m.appendChild(sc);
     add(w, el("h1", null, "Requirements"), el("div", "muted", D.reqs.length + " requirements · " + D.flows.covered + " of " + D.flows.total + " flows covered"));
+    var fresh = el("button", "btn sm", "+ New requirement"); fresh.style.marginTop = "12px";
+    fresh.onclick = function () {
+      var box = el("div"), ti = el("input", "edit"), ou = el("textarea", "edit"), go = el("button", "btn primary sm", "Add"); box.style.marginTop = "12px";
+      ti.placeholder = "What someone can do"; ti.setAttribute("aria-label", "Title"); ou.placeholder = "Who can do what now, and why it matters"; ou.setAttribute("aria-label", "Outcome"); ou.rows = 2;
+      go.onclick = function () { if (!ti.value.trim()) { ti.focus(); return; } go.disabled = true; api("/api/reqs", { title: ti.value, outcome: ou.value }).then(function (q) { return load(function () { location.hash = "#r/" + q.id; toast(q.id + " added: say what it must do"); }); }, function (e) { go.disabled = false; toast("Not saved: " + e.message); }); };
+      fresh.replaceWith(add(box, ti, ou, add(el("div", "row-acts"), go))); ti.focus();
+    };
+    w.appendChild(fresh);
     var tabs = el("div", "tabs");
     [["all", "All"], ["broken", "Broken"], ["needs", "Needs you"], ["progress", "In progress"], ["done", "Done"]].forEach(function (t) {
       var n = t[0] === "all" ? D.reqs.length : D.counts[t[0]];
@@ -959,13 +986,18 @@ main{flex:1;min-height:0;display:flex}
   }
   function diffLine(id, tag, words, why) {
     var b = el("div", "chg"), h = el("div", "chg-h"); add(h, el("span", "cid", id), el("span", "tag2", tag), why ? el("span", "cwhy", why) : null); b.appendChild(h);
+    if (words.length === 2 && words[0].op === "-" && words[1].op === "+") {
+      // written anew: each whole, to be read
+      ["It said", "Now it says"].forEach(function (t, i) { add(b, el("div", "ba-l", t), add(el("p", "wdiff"), el(i ? "ins" : "del", "whole", words[i].t))); });
+      return b;
+    }
     var p = el("p", "wdiff"); words.forEach(function (x) { p.appendChild(x.op === "=" ? document.createTextNode(x.t) : el(x.op === "+" ? "ins" : "del", null, x.t)); }); b.appendChild(p);
     return b;
   }
   /** One requirement's words, before and after, with the proof there is. */
   function wordsCard(v, ref) {
     var r = v.req, w = el("div");
-    v.about.forEach(function (c) { w.appendChild(diffLine(c.id, "Changed", c.words)); });
+    v.about.forEach(function (c) { w.appendChild(diffLine(c.id, c.words.length === 1 && c.words[0].op === "+" ? "New" : "Changed", c.words)); });
     v.changed.forEach(function (c) {
       var b = diffLine(c.id, c.kind === "added" ? "Added" : "Changed", c.words, c.after.why);
       // screens have their pictures below; what an endpoint answered is only here
@@ -985,6 +1017,7 @@ main{flex:1;min-height:0;display:flex}
     else if (v.unchanged.length) w.appendChild(el("p", "muted", v.unchanged.map(function (c) { return c.id; }).join(", ") + " unchanged"));
     var st = v.agreed ? "agreed" : v.sentBack ? "sent back" : "open";
     if (v.sentBack) w.appendChild(el("div", "saidwas", "“" + v.sentBack.note + "”"));
+    if (!r.of) { var none = el("p", "muted", "It doesn't say what it must do yet: "), go = el("a", null, "add a criterion"); go.href = "#r/" + r.id; w.appendChild(add(none, go, document.createTextNode(" to agree to it."))); return w; }
     w.appendChild(answerRow("r " + r.id, st, v.agreed ? "" : "", function () { return answered(api("/api/reqs/" + r.id + "/accept", { seen: { title: r.title, outcome: r.outcome, criteria: r.criteria.map(function (c) { return { id: c.id, text: c.text }; }) } }), "Agreed to " + r.id); }, function (note) { return answered(api("/api/reqs/" + r.id + "/sendback", { note: note }), "Sent back to the agent"); }));
     return w;
   }
@@ -1025,7 +1058,7 @@ main{flex:1;min-height:0;display:flex}
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
       if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
       v.words.forEach(function (x) {
-        section(x.req.id + " " + x.req.title, x.req.proved + " of " + x.req.of + " proved" + (x.agreed ? "" : " · its words are waiting for you"));
+        section(x.req.id + " " + x.req.title, (x.req.of ? x.req.proved + " of " + x.req.of + " proved" : "New") + (x.agreed ? "" : " · its words are waiting for you"));
         w.appendChild(wordsCard(x, v.base.ref));
         S.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
         A.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); });
