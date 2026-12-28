@@ -150,8 +150,9 @@ from the code. [What's read of the API](api.md) is on its own page.
 
 Each item takes an answer. **Agree** is to those words, that picture, or those differences in an endpoint. **Not this** takes a sentence, which the
 agent gets as its next instruction (`cis todo`). Agreeing to something nobody asked for is how it becomes agreed.
-What you asked for stands until you say it's done. When the screen or endpoint comes back different, the page shows what
-you asked and offers **Agree, and that's done** or **Agree, that's still to do**. A second request doesn't replace the first.
+What you asked for stands until you say it's done. When the screen or endpoint comes back different, the page lists what
+you asked before, each with a **Done** to tick, whichever answer you give; what you don't tick stays on the to-do list. A
+sentence written beside **Agree** is kept as well: it's fine as it is, and that's still to do.
 
 Answers are files in `reqs/agreed/`: commit them with the change.
 

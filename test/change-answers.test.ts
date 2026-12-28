@@ -97,6 +97,28 @@ test("change: 'not this' needs a reason, reaches the agent, and is settled when 
   assert.deepEqual(work(), [["fix", "/items: Keep the old heading", true]]);
 });
 
+test("change: a note beside Agree is still to do, and 'not this' can say what was asked before is done", async () => {
+  const s = await change();
+  s.edit("pages/items.tsx", "<p>", "<p>New. ");
+  await s.index();
+  s.shoot({ "/items": [10, 90] });
+  const work = () => s.using((db) => todos(s.dir, db)).filter((t) => !t.done).map((t) => t.text);
+  await s.decide("/items", "agreed", "Say when it runs out");
+  let v = await s.view();
+  assert.deepEqual([v.screens.items[0].state, v.screens.items[0].asks, v.open], ["agreed", ["Say when it runs out"], 0]);
+  assert.deepEqual(work(), ["/items: Say when it runs out"]);
+  // it came back different: that part is done, and something else is wrong
+  s.shoot({ "/items": [10, 120] });
+  await s.decide("/items", "sent back", "Too long now", ["Say when it runs out"]);
+  assert.deepEqual(work(), ["/items: Too long now"]);
+  v = await s.view();
+  assert.deepEqual([v.screens.items[0].state, v.screens.items[0].asks], ["sent back", []]);
+  // and what was never asked can't be called done
+  s.shoot({ "/items": [10, 150] });
+  await s.decide("/items", "agreed", undefined, ["Something else"]);
+  assert.deepEqual(work(), ["/items: Too long now"]);
+});
+
 test("change: a screen is called what people call it, with its address beside it", async () => {
   const s = await change();
   const file = join(s.dir, "codeistory.shots.json");

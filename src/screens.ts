@@ -208,7 +208,7 @@ export function decideScreen(repo: string, db: DB, b: { subject: string; print: 
   if (s.state !== "ready") throw new UserError(`${s.why} Take the pictures again first.`);
   const item = s.items.find((x) => x.subject === b.subject);
   if (!item || item.print !== (b.print ?? null)) throw new UserError("This screen changed since you opened the page: reload it and look again.");
-  recordScreen(repo, { subject: item.subject, for: item.asked, before: item.before ? (load(repo)!.screens.find((x) => x.screen === item.screen)?.printBefore ?? null) : null, after: item.print, decision: b.decision, ...(note ? { note } : {}), ...(b.decision === "agreed" && (item.asks.length || item.note) ? { met: (b.met ?? []).filter((n) => item.asks.includes(n)) } : {}) }, item.after ? join(repo, OUT_DIR, item.after) : null);
+  recordScreen(repo, { subject: item.subject, for: item.asked, before: item.before ? (load(repo)!.screens.find((x) => x.screen === item.screen)?.printBefore ?? null) : null, after: item.print, decision: b.decision, ...(note ? { note } : {}), ...((b.decision === "agreed" && (item.asks.length || item.note)) || b.met?.length ? { met: (b.met ?? []).filter((n) => item.asks.includes(n)) } : {}) }, item.after ? join(repo, OUT_DIR, item.after) : null);
   return read().items.find((x) => x.subject === b.subject)!;
 }
 

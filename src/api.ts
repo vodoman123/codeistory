@@ -539,6 +539,6 @@ export function decideApi(repo: string, db: DB, b: { subject: string; print: str
   if (s.state !== "ready") throw new UserError("The code changed since the API was read: reload the page and look again.");
   const item = s.items.find((x) => x.subject === b.subject);
   if (!item || item.print !== b.print) throw new UserError("This endpoint changed since you opened the page: reload it and look again.");
-  recordApi(repo, { subject: item.subject, for: item.asked, changes: [...item.changes.map((c) => c.text), ...(item.shape ?? [])], after: item.print, decision: b.decision, ...(note ? { note } : {}), ...(b.decision === "agreed" && (item.asks.length || item.note) ? { met: (b.met ?? []).filter((n) => item.asks.includes(n)) } : {}) });
+  recordApi(repo, { subject: item.subject, for: item.asked, changes: [...item.changes.map((c) => c.text), ...(item.shape ?? [])], after: item.print, decision: b.decision, ...(note ? { note } : {}), ...((b.decision === "agreed" && (item.asks.length || item.note)) || b.met?.length ? { met: (b.met ?? []).filter((n) => item.asks.includes(n)) } : {}) });
   return read().items.find((x) => x.subject === b.subject)!;
 }

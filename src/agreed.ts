@@ -105,7 +105,7 @@ export interface ScreenAnswer {
   after: string | null; // null: the screen was removed
   decision: "agreed" | "sent back";
   note?: string;
-  met?: string[]; // agreed while something asked before still stood: which of it this does
+  met?: string[]; // what was asked before and is done now, whichever the answer
   by: string;
   at: string;
 }
@@ -135,11 +135,15 @@ function newest<A extends { kind: string; subject: string; decision: string; not
       const asks = a.note ? was.asks.filter((x) => x.note !== a.note) : [];
       out.set(a.subject, { last: was.last?.decision === "sent back" && !asks.some((x) => x.note === was.last!.note) ? null : was.last, asks });
       // agreeing to the very thing that was refused takes the refusal back; an answer from before `met` settled everything
-    } else if (a.decision === "agreed") out.set(a.subject, { last: a, asks: a.met ? was.asks.filter((x) => !a.met!.includes(x.note) && x.seen !== a.after).map(seen) : [] });
-    else if (a.decision === "sent back") {
+    } else if (a.decision === "agreed") {
+      const asks = a.met ? was.asks.filter((x) => !a.met!.includes(x.note) && x.seen !== a.after).map(seen) : [];
+      // agreed, with something said beside it: fine as it is, and that's still to do
+      out.set(a.subject, { last: a, asks: a.note ? [...asks.filter((x) => x.note !== a.note), { note: a.note, by: a.by, seen: a.after }] : asks });
+    }
+    if (a.decision === "sent back") {
       // said again about the same thing: the sentence was reworded
       const again = was.last?.decision === "sent back" && was.last.after === a.after ? was.last.note : null;
-      const asks = was.asks.filter((x) => x.note !== again && x.note !== a.note).map(seen);
+      const asks = was.asks.filter((x) => x.note !== again && x.note !== a.note && !a.met?.includes(x.note)).map(seen);
       out.set(a.subject, { last: a, asks: a.note ? [...asks, { note: a.note, by: a.by, seen: a.after }] : asks });
     }
   }

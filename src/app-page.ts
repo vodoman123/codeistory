@@ -208,6 +208,7 @@ main{flex:1;min-height:0;display:flex}
 .change .ba-l{margin:10px 0 4px}
 .answer{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
 .answer.more .note{flex-basis:100%}
+.askhead,.askdone{flex-basis:100%;font-size:13px}.askdone{display:flex;gap:8px;align-items:baseline;cursor:pointer}
 .answer .note{flex:1;min-width:220px;margin:0;width:auto}
 .said{font-weight:600;font-size:13.5px}.said.ok{color:var(--green)}.said.no{color:var(--red)}
 .saidwas{margin-top:10px;font-size:13.5px;color:var(--text-2)}
@@ -329,7 +330,9 @@ main{flex:1;min-height:0;display:flex}
   window.addEventListener("beforeunload", function (e) { if (saving) { e.preventDefault(); e.returnValue = ""; } });
   function api(path, body) {
     saving++;
-    return fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-cis": "1" }, body: JSON.stringify(body) }).then(function (r) {
+    var text = JSON.stringify(body);
+    // an answer on its way arrives even when the page is closed or loaded again
+    return fetch(path, { method: "POST", keepalive: text.length < 6000, headers: { "content-type": "application/json", "x-cis": "1" }, body: text }).then(function (r) {
       return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; });
     }).then(function (j) { saving--; return j; }, function (e) { saving--; throw e; });
   }
@@ -885,7 +888,9 @@ main{flex:1;min-height:0;display:flex}
 
 
   // ---------------------------------------------------------------- what this branch changes: words and screens
-  var drafts = {}; // what's being typed, kept while the page redraws
+  var drafts = {}; // what's being typed, kept while the page redraws or is loaded again
+  try { drafts = JSON.parse(sessionStorage.getItem("cis-drafts")) || {}; } catch (e) {}
+  function keepDrafts() { try { sessionStorage.setItem("cis-drafts", JSON.stringify(drafts)); } catch (e) {} }
   /** Agree, or say what's wrong. After an answer, a way to change it. */
   /** One to-do, with its ticket or a way to make one. */
   function todoRow(x) {
@@ -910,19 +915,28 @@ main{flex:1;min-height:0;display:flex}
     if (x.done && !x.about) row.style.opacity = ".55";
     return row;
   }
-  function answerRow(key, st, by, agree, back, asks) {
+  function answerRow(key, st, by, agree, back, asks, notes) {
     var box = el("div", "answer");
     function ask() {
       box.innerHTML = "";
-      var some = asks && asks.length, yes = el("button", "btn primary", some ? "Agree, and that's done" : "Agree"), later = some ? el("button", "btn", "Agree, that's still to do") : null, no = el("button", "btn", "Not this"), note = el("input", "note");
-      note.placeholder = "What's wrong? The agent gets it as its next instruction"; note.setAttribute("aria-label", "What's wrong"); note.value = drafts[key] || "";
-      note.oninput = function () { drafts[key] = note.value; };
-      function send(p) { box.innerHTML = ""; var s = el("span", "said", "Saving…"); s.setAttribute("role", "status"); box.appendChild(s); return p.then(function (r) { s.textContent = "Saved"; return r; }, function () { ask(); }); }
-      yes.onclick = function () { send(agree(null, asks || [])); };
-      if (later) later.onclick = function () { send(agree(null, [])); };
-      no.onclick = function () { if (!note.value.trim()) { note.focus(); toast("Say what's wrong first"); return; } send(back(note.value).then(function () { delete drafts[key]; })); };
+      var some = asks || [], done = drafts[key + " done"] = drafts[key + " done"] || {}, yes = el("button", "btn primary", "Agree"), no = el("button", "btn", "Not this"), note = el("input", "note");
+      note.placeholder = notes ? "What's wrong, or still missing? The agent gets it as its next instruction" : "What's wrong? The agent gets it as its next instruction"; note.setAttribute("aria-label", "What's wrong"); note.value = drafts[key] || "";
+      note.oninput = function () { drafts[key] = note.value; keepDrafts(); };
+      function met() { return some.filter(function (n) { return done[n]; }); }
+      function send(p) { box.innerHTML = ""; var s = el("span", "said", "Saving…"); s.setAttribute("role", "status"); box.appendChild(s); return p.then(function (r) { s.textContent = "Saved"; delete drafts[key]; delete drafts[key + " done"]; keepDrafts(); return r; }, function () { ask(); }); }
+      yes.onclick = function () {
+        if (note.value.trim() && !notes) { note.focus(); toast("What you wrote goes with Not this. To agree, clear it first"); return; }
+        send(agree(note.value.trim() || null, met()));
+      };
+      no.onclick = function () { if (!note.value.trim()) { note.focus(); toast("Say what's wrong first"); return; } send(back(note.value, met())); };
       note.onkeydown = function (e) { if (e.key === "Enter") no.click(); };
-      add(box, yes, later, no, note); if (some) box.classList.add("more");
+      some.forEach(function (n) {
+        var l = el("label", "askdone"), c = el("input"); c.type = "checkbox"; c.checked = !!done[n];
+        c.onchange = function () { done[n] = c.checked; keepDrafts(); };
+        box.appendChild(add(l, c, el("span", null, "Done: “" + n + "”")));
+      });
+      if (some.length) { box.insertBefore(el("div", "muted askhead", "You asked before for this. Tick what's done; the rest stays on the to-do list."), box.firstChild); box.classList.add("more"); }
+      add(box, yes, no, note);
     }
     if (st === "open") { ask(); return box; }
     var ch = el("button", "btn ghost sm", "Change"); ch.onclick = ask;
@@ -943,7 +957,7 @@ main{flex:1;min-height:0;display:flex}
   /** What was asked of it: just now, or before and not done yet. */
   function saidBefore(b, x) {
     if (x.note) b.appendChild(el("div", "saidwas", "“" + x.note + "”"));
-    x.asks.forEach(function (n) { b.appendChild(el("div", "saidwas", (x.state === "agreed" ? "Still to do: " : "You asked before for: ") + "“" + n + "”")); });
+    if (x.state !== "open") x.asks.forEach(function (n) { b.appendChild(el("div", "saidwas", (x.state === "agreed" ? "Still to do: " : "You asked before for: ") + "“" + n + "”")); });
   }
   function screenCard(s, stale) {
     var b = el("div", "chg"), h = el("div", "chg-h");
@@ -975,8 +989,8 @@ main{flex:1;min-height:0;display:flex}
     b.appendChild(ba);
     saidBefore(b, s);
     if (stale) return b;
-    function say(decision, done) { return function (note, met) { return answered(api("/api/change/screen", { subject: s.subject, print: s.print, decision: decision, note: note || undefined, met: met }), done); }; }
-    b.appendChild(answerRow("s " + s.subject + s.print, s.state, s.by, say("agreed", "Agreed to " + (s.called || s.screen)), say("sent back", "Sent back to the agent"), s.asks));
+    function say(decision, done) { return function (note, met) { return answered(api("/api/change/screen", { subject: s.subject, print: s.print, decision: decision, note: note || undefined, met: met }), decision === "agreed" && note ? done + ". Your note is on the to-do list" : done); }; }
+    b.appendChild(answerRow("s " + s.subject + s.print, s.state, s.by, say("agreed", "Agreed to " + (s.called || s.screen)), say("sent back", "Sent back to the agent"), s.asks, true));
     return b;
   }
   function usesOf(us, most) {
@@ -1007,8 +1021,8 @@ main{flex:1;min-height:0;display:flex}
     if (a.callers.length) b.appendChild(add(el("div", "cwhy", a.verdict === "removed" ? "Still called from " : "Called from "), usesOf(a.callers, 4)));
     else b.appendChild(el("div", "cwhy", "No call to it was found here. One that puts its address together from parts, or is in another repo, can't be seen."));
     saidBefore(b, a);
-    function say(decision, done) { return function (note, met) { return answered(api("/api/change/api", { subject: a.subject, print: a.print, decision: decision, note: note || undefined, met: met }), done); }; }
-    b.appendChild(answerRow("a " + a.subject + a.print, a.state, a.by, say("agreed", "Agreed to " + a.endpoint), say("sent back", "Sent back to the agent"), a.asks));
+    function say(decision, done) { return function (note, met) { return answered(api("/api/change/api", { subject: a.subject, print: a.print, decision: decision, note: note || undefined, met: met }), decision === "agreed" && note ? done + ". Your note is on the to-do list" : done); }; }
+    b.appendChild(answerRow("a " + a.subject + a.print, a.state, a.by, say("agreed", "Agreed to " + a.endpoint), say("sent back", "Sent back to the agent"), a.asks, true));
     return b;
   }
   function diffLine(id, tag, words, why) {
