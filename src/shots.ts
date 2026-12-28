@@ -230,10 +230,13 @@ export interface ShotsOptions {
   progress?: (msg: string) => void;
   screens?: string[]; // only screens whose label or address contains one of these
   still?: boolean; // for comparing: the whole page, animations off, the clock stopped
+  signedIn?: Set<string>; // screens known to need a session: not visited without one first
 }
 
 const STILL_TIME = new Date("2025-06-04T10:00:00Z");
 
+const AT_ONCE = 3;
+const nameOf = (t: { label: string; state?: string }) => (t.state ? `${t.label}${STATE}${t.state}` : t.label);
 export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): Promise<{ shots: Shot[]; spec: string | null }> {
   const cfg = loadConfig(repo);
   if (!cfg) throw new UserError(`No ${CONFIG_FILE}. Run \`cis shots --init\` to write one, then set each app's local address.`);
@@ -323,12 +326,17 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
     const session = async (logIn: boolean, size: Target["size"]) => {
       const ctx = await browser.newContext({ viewport: size, ...(size.width < 600 ? { isMobile: true, hasTouch: true } : {}), ...(opts.still ? { reducedMotion: "reduce" } : {}) });
       if (opts.still) await ctx.clock?.setFixedTime(STILL_TIME); // Playwright 1.45 and later
-      const page = await ctx.newPage();
-      const errors: string[] = [];
-      page.on("console", (m: any) => {
-        if (m.type() === "error") errors.push(m.text().slice(0, 200));
-      });
-      page.on("pageerror", (err: Error) => errors.push(err.message.slice(0, 200)));
+      const open = async () => {
+        const page = await ctx.newPage();
+        const errors: string[] = [];
+        page.on("console", (m: any) => {
+          if (m.type() === "error") errors.push(m.text().slice(0, 200));
+        });
+        page.on("pageerror", (err: Error) => errors.push(err.message.slice(0, 200)));
+        return { page, errors };
+      };
+      const first = await open();
+      const { page } = first;
       if (logIn && login) {
         say(`  logging in at ${login.base}${login.path}`);
         await page.goto(login.base + login.path, { waitUntil: "domcontentloaded" });
@@ -342,7 +350,7 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
         if (!left) throw new UserError(`Logging in at ${login.path} didn't leave the login page within 15s: check the fields and "submit" in ${CONFIG_FILE}, and the credentials`);
         await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
       }
-      const visit = async (p: (typeof plan)[number]): Promise<Shot> => {
+      const visit = async (p: (typeof plan)[number], { page, errors }: typeof first): Promise<Shot> => {
         errors.length = 0;
         const url = p.t.base + p.path;
         const t0 = Date.now();
@@ -363,7 +371,16 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
         }
         return shot;
       };
-      return { visit, close: () => ctx.close() };
+      /** Several at a time: each only loads a page, and most of that is waiting. */
+      const visitAll = async (ps: (typeof plan)[number][], done: (p: (typeof plan)[number], s: Shot) => void) => {
+        const left = [...ps];
+        const work = async (w: typeof first) => {
+          for (let p = left.shift(); p; p = left.shift()) done(p, await visit(p, w));
+        };
+        const more = await Promise.all(Array.from({ length: Math.min(AT_ONCE, ps.length) - 1 }, open));
+        await Promise.all([first, ...more].map(work));
+      };
+      return { visitAll, close: () => ctx.close() };
     };
     try {
       const taken = new Map<(typeof plan)[number], Shot>();
@@ -371,12 +388,12 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
       for (const size of new Set(open.map((p) => `${p.t.size.width}x${p.t.size.height}`))) {
         const mine = open.filter((p) => `${p.t.size.width}x${p.t.size.height}` === size);
         const anon = await session(false, mine[0].t.size);
-        for (const p of mine) taken.set(p, await anon.visit(p));
+        await anon.visitAll(mine.filter((p) => !opts.signedIn?.has(nameOf(p.t))), (p, s) => taken.set(p, s));
         await anon.close();
-        const again = login ? mine.filter((p) => ((s) => s.finalUrl && toLogin(s.finalUrl) && !toLogin(s.url))(taken.get(p)!)) : [];
+        const again = login ? mine.filter((p) => !taken.has(p) || ((s) => s.finalUrl && toLogin(s.finalUrl) && !toLogin(s.url))(taken.get(p)!)) : [];
         if (again.length) {
           const signed = await session(true, mine[0].t.size);
-          for (const p of again) taken.set(p, { ...(await signed.visit(p)), signedIn: true });
+          await signed.visitAll(again, (p, s) => taken.set(p, { ...s, signedIn: true }));
           await signed.close();
         }
       }

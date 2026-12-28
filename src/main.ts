@@ -77,7 +77,7 @@ Commands:
   shots [--init] [--only screens|api] [--app A]
                                    screenshots of every screen (Playwright) and responses of API routes (GET only
                                    unless configured), from a running app; addresses and login in codeistory.shots.json
-  before-after [A..B] [--screen /x]...
+  before-after [A..B] [--screen /x]... [--fresh]
                                    what a change does to the screens: runs the app as it was and as it is now, in
                                    copies, and makes a side-by-side picture of each screen that looks different
                                    ("compare" in codeistory.shots.json says how to run it)
@@ -163,6 +163,7 @@ export async function main(argv: string[]): Promise<number> {
       record: { type: "string" },
       test: { type: "string" },
       screen: { type: "string", multiple: true },
+      fresh: { type: "boolean" },
       model: { type: "string" },
       flow: { type: "string", multiple: true },
       port: { type: "string" },
@@ -782,7 +783,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "before-after": {
       const { beforeAfter, renderBeforeAfter } = await import("./beforeafter.ts");
-      const r = await beforeAfter(repo, changeRange(repo, rest[0]), { screens: values.screen, app: values.app, allowRemote: values["allow-remote"], say: (s) => process.stderr.write(s + "\n") });
+      const r = await beforeAfter(repo, changeRange(repo, rest[0]), { screens: values.screen, app: values.app, allowRemote: values["allow-remote"], fresh: values.fresh, say: (s) => process.stderr.write(s + "\n") });
       if (values.json) printJson(r);
       else print(`\n${renderBeforeAfter(r)}`);
       return 0;

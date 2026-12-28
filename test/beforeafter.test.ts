@@ -160,6 +160,14 @@ export const chromium = { launch: async () => ({ newContext: async () => ({ newP
   });
   const res = await beforeAfter(r, resolveRange(r), { wait: 30 });
   assert.deepEqual(res.screens.map((s) => [s.screen, s.verdict]), [["/pricing", "changed"], ["/faq", "new"], ["/", "same"]]);
+  // the version before doesn't change: its pictures are used again, until something that goes into them does
+  const again = async (o = {}) => (await beforeAfter(r, resolveRange(r), { wait: 30, ...o }));
+  const kept = await again();
+  assert.deepEqual(kept.screens.map((s) => [s.screen, s.verdict]), res.screens.map((s) => [s.screen, s.verdict]));
+  assert.match(kept.notes.join(), /version before are from just now/);
+  assert.deepEqual((await again({ fresh: true })).notes, []);
+  write({ ".env": "A=2" });
+  assert.deepEqual((await again()).notes, []);
   // a page that moved before the change too is left out, and named; one that only moves now is shown
   const server = readFileSync(join(r, "cis-test-server.mjs"), "utf8");
   const moving = (from: string, to: string) => {
