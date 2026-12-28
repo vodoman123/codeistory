@@ -2,6 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { accept } from "../src/accept.ts";
@@ -71,4 +72,25 @@ test("change: new and removed screens are agreed to as well; agreeing to words i
   v = await s.view();
   assert.deepEqual([v.open, v.words[0].agreed], [0, true]);
   assert.ok(existsSync(join(s.dir, "reqs/agreed")));
+});
+
+test("change: says which ticket asked, from the branch, its commits or the requirement; never a guess", async () => {
+  const s = await change();
+  const git = (...a: string[]) => execFileSync("git", ["-C", s.dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { stdio: "ignore" });
+  s.edit("src/unrelated.js", "1", "1 + 0");
+  await s.index();
+  assert.equal((await s.view()).tickets, null, "this repo doesn't use tickets: nothing to say");
+  // a changed requirement that came from a ticket
+  s.edit(s.REQ, "status: confirmed", "status: confirmed\nsource: jira PAY-7\nurl: https://x.atlassian.net/browse/PAY-7");
+  let v = await s.view();
+  assert.deepEqual(v.tickets, [], "its words didn't change");
+  assert.match(renderChange(v), /No ticket is named in this branch or its commits/);
+  s.edit(s.REQ, "answers 403", "answers 404");
+  v = await s.view();
+  assert.deepEqual(v.tickets!.map((t) => [t.key, t.url, t.reqs]), [["PAY-7", "https://x.atlassian.net/browse/PAY-7", ["R-001"]]]);
+  // named in a commit: a closing word for an issue number, any mention of a tracker key
+  git("commit", "-aqm", "PAY-12: tidy, fixes #9 (see #4)");
+  v = await s.view();
+  assert.deepEqual(v.tickets!.map((t) => t.key), ["#9", "PAY-12", "PAY-7"]);
+  assert.match(renderChange(v), /Asked for in #9, PAY-12, PAY-7 \S/);
 });
