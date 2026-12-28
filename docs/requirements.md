@@ -162,15 +162,25 @@ Sync goes both ways:
 - **Requirements → tickets.** Criteria changed here (an answered question, an edit in the page) are written to
   the ticket. Only its acceptance criteria change: its acceptance field when it has one (Azure Boards, a Jira
   custom field), else the "Acceptance criteria" section or checklist of the description, added when there's
-  none. The rest of the description, and Jira's formatting, are kept.
+  none. Only the lines read as criteria are replaced: prose beside them, the rest of the description, and Jira's
+  formatting, are kept. The ticket is read again just before it's written, so an edit made meanwhile isn't lost.
+  A title or outcome changed here isn't written to the ticket: the sync says the two differ.
 - **Status.** Each linked ticket gets one comment saying what's proved, edited in place when that changes. The
   first sync only notes where things stand, so connecting doesn't comment on every ticket.
-- **Conflicts.** Changed on both sides since the last sync: neither is overwritten, and the sync says which.
+- **Conflicts.** The title, outcome or criteria changed on both sides since the last sync: neither is
+  overwritten, and the sync says which. A change to one doesn't hold up the others.
+- **Closed and missing tickets.** A linked ticket your filter no longer returns (closed, relabelled) is read on its
+  own, so its status is right; one that can't be found is named.
+- **Nothing is cut short in silence.** Up to 500 tickets are read from a source (`"limit"` changes that), and the sync
+  says when there are more. When a tracker asks to slow down, short waits are waited out and long ones are said.
 - **New tickets** only when you ask: `cis reqs push R-014 [--to jira]`.
 
 `cis reqs import --dry-run` shows what would be written and changes nothing. `"write": false` on a source keeps
 it read-only, `"comment": false` turns off the status comment. To choose sources yourself instead of detection,
 `cis reqs import --init` writes `codeistory.reqs.json`:
+
+Used on real data so far: reading GitHub Issues. Everything else is tested against stand-ins, not real accounts: start
+with `--dry-run`, and please report what's off.
 
 | Tracker | Config | Credentials (from the environment) |
 |---|---|---|

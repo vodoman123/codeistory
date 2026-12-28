@@ -5,7 +5,8 @@
  *   criteria  a requirement's acceptance criteria changed here (an answered question, an edit in the page):
  *             replace the ticket's acceptance criteria and nothing else: its field when the tracker has one
  *             (Azure Boards, a Jira custom field), else the "Acceptance criteria" section of the description,
- *             else its checklist; added as a new section when it has none. The rest of the description is kept.
+ *             else its checklist; added as a new section when it has none. Only the lines read as criteria are
+ *             replaced: prose beside them, and the rest of the description, are kept.
  *   status    one comment per ticket saying what's proved, edited in place, never a stream of comments.
  *   create    a ticket for a requirement written here (only when asked: cis reqs push).
  *
@@ -13,7 +14,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { adfText, type SourceConfig, type Ticket } from "./trackers.ts";
+import { adfText, htmlText, listItems, NotFound, RateLimited, request, type SourceConfig, type Ticket } from "./trackers.ts";
 import { UserError } from "./store.ts";
 
 type Env = Record<string, string | undefined>;
@@ -24,6 +25,8 @@ export interface Writer {
   criteria(t: Ticket, criteria: string[]): Promise<void>;
   /** Post the status comment, or edit the one posted before; returns its id. */
   comment(t: Ticket, markdown: string, id: string | null): Promise<string>;
+  /** The ticket's comments, as plain text, to find the status comment another computer posted. */
+  comments(t: Ticket): Promise<{ id: string; text: string }[]>;
   /** A new ticket; returns it as reading would. */
   create(title: string, outcome: string, criteria: string[]): Promise<Pick<Ticket, "key" | "url" | "id">>;
 }
@@ -31,6 +34,19 @@ export interface Writer {
 // ---------------------------------------------------------------- text helpers
 
 const AC_HEAD = /^[ \t]*(?:#{1,6}[ \t]*|\*\*|__)?(?:acceptance criteria|acceptance|definition of done|ac)\b[^\n]*$/im;
+
+/** The criteria read from a text replaced by these, where the first one stood; every other line is kept. */
+function replaceItems(text: string, criteria: string[], checksOnly = false): string | null {
+  const its = listItems(text, checksOnly);
+  if (!its.length) return null;
+  const boxes = its.some((x) => x.box !== null);
+  const done = new Set(its.filter((x) => /x/i.test(x.box ?? "")).map((x) => x.text));
+  const gone = new Set(its.flatMap((x) => Array.from({ length: x.to - x.from + 1 }, (_, i) => x.from + i)));
+  return text
+    .split("\n")
+    .flatMap((l, i) => (i === its[0].from ? criteria.map((c) => `- ${boxes ? `[${done.has(c) ? "x" : " "}] ` : ""}${c}`) : gone.has(i) ? [] : [l]))
+    .join("\n");
+}
 
 /** A Markdown description with its acceptance criteria replaced (section, else checklist, else a new section). */
 export function withCriteria(body: string, criteria: string[]): string {
@@ -40,21 +56,23 @@ export function withCriteria(body: string, criteria: string[]): string {
     const start = head.index + head[0].length;
     const after = body.slice(start);
     const end = /^[ \t]*(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(after);
+    const section = end ? after.slice(0, end.index) : after;
     const rest = end ? after.slice(end.index) : "";
-    return `${body.slice(0, start)}\n\n${list}\n${rest ? `\n${rest}` : ""}`;
+    return `${body.slice(0, start)}${replaceItems(section, criteria) ?? `${section.trimEnd()}\n\n${list}\n${rest ? "\n" : ""}`}${rest}`;
   }
-  const lines = body.split("\n");
-  const checks = lines.map((l, i) => (/^\s*[-*+]\s+\[[ xX]\]\s+/.test(l) ? i : -1)).filter((i) => i >= 0);
-  if (checks.length) {
-    const done = new Set(checks.filter((i) => /\[[xX]\]/.test(lines[i])).map((i) => lines[i].replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, "").trim()));
-    const first = checks[0];
-    const last = checks[checks.length - 1];
-    return [...lines.slice(0, first), ...criteria.map((c) => `- [${done.has(c) ? "x" : " "}] ${c}`), ...lines.slice(last + 1)].join("\n");
-  }
-  return `${body.trimEnd()}${body.trim() ? "\n\n" : ""}## Acceptance criteria\n\n${list}\n`;
+  return replaceItems(body, criteria, true) ?? `${body.trimEnd()}${body.trim() ? "\n\n" : ""}## Acceptance criteria\n\n${list}\n`;
 }
 
 const adfList = (items: string[]) => ({ type: "bulletList", content: items.map((c) => ({ type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: c }] }] })) });
+const isList = (n: any) => n?.type === "bulletList" || n?.type === "orderedList";
+/** Nodes with their list items replaced by these, where the first list stood. An item whose words stay keeps its formatting. */
+function adfItems(nodes: any[], criteria: string[]): any[] {
+  const old = new Map(nodes.filter(isList).flatMap((n) => (n.content ?? []).map((li: any) => [adfText(li).replace(/^- /, "").trim(), li] as const)));
+  const list: { type: string; content: any[] } = adfList(criteria);
+  list.content = list.content.map((li, i) => old.get(criteria[i]) ?? li);
+  const at = nodes.findIndex(isList);
+  return at < 0 ? [...nodes, list] : nodes.flatMap((n, i) => (i === at ? [list] : isList(n) ? [] : [n]));
+}
 /** A Jira description (ADF) with its acceptance criteria section replaced, or added; other nodes kept as they are. */
 export function adfWithCriteria(doc: any, criteria: string[]): any {
   const content: any[] = Array.isArray(doc?.content) ? [...doc.content] : typeof doc === "string" && doc.trim() ? [{ type: "paragraph", content: [{ type: "text", text: doc }] }] : [];
@@ -62,7 +80,7 @@ export function adfWithCriteria(doc: any, criteria: string[]): any {
   if (i >= 0) {
     let j = i + 1;
     while (j < content.length && content[j].type !== "heading") j++;
-    content.splice(i + 1, j - i - 1, adfList(criteria));
+    content.splice(i + 1, j - i - 1, ...adfItems(content.slice(i + 1, j), criteria));
   } else content.push({ type: "heading", attrs: { level: 3 }, content: [{ type: "text", text: "Acceptance criteria" }] }, adfList(criteria));
   return { type: "doc", version: 1, content };
 }
@@ -87,6 +105,17 @@ export function adfOf(markdown: string): any {
 }
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const htmlList = (items: string[]) => `<ul>${items.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>`;
+/** An Azure Boards acceptance field with its lists replaced where the first one stood; the text around them is kept. */
+export function htmlWithItems(html: string, criteria: string[]): string {
+  const top: [number, number][] = [];
+  let depth = 0;
+  for (const m of html.matchAll(/<(\/?)(?:ul|ol)\b[^>]*>/gi)) {
+    if (!m[1] && depth++ === 0) top.push([m.index, html.length]);
+    if (m[1] && depth > 0 && --depth === 0) top[top.length - 1][1] = m.index + m[0].length;
+  }
+  if (!top.length) return htmlList(criteria);
+  return top.reduceRight((h, [a, b], i) => h.slice(0, a) + (i === 0 ? htmlList(criteria) : "") + h.slice(b), html);
+}
 const htmlOf = (md: string) =>
   md
     .split("\n")
@@ -96,14 +125,25 @@ const htmlOf = (md: string) =>
 
 // ---------------------------------------------------------------- transport
 
+/** Every page of a list of comments, ten at most. */
+async function every(page: (n: number) => Promise<any[]>): Promise<any[]> {
+  const out: any[] = [];
+  for (let n = 1; n <= 10; n++) {
+    const got = await page(n);
+    out.push(...got);
+    if (got.length < 100) break;
+  }
+  return out;
+}
 async function call(f: Fetch, method: string, url: string, headers: Record<string, string>, body?: unknown): Promise<any> {
-  const res = await f(url, { method, headers: { accept: "application/json", "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await request(f, url, { method, headers: { accept: "application/json", "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
   if (!res.ok) {
     let why = "";
     try {
       why = JSON.stringify(await res.json()).slice(0, 200);
     } catch {}
-    throw new Error(`${method} ${new URL(url).host}: ${res.status}${why ? ` ${why}` : ""}`);
+    const msg = `${method} ${new URL(url).host}: ${res.status}${why ? ` ${why}` : ""}`;
+    throw res.status === 404 ? new NotFound(msg) : new Error(msg);
   }
   return res.status === 204 ? null : res.json().catch(() => null);
 }
@@ -111,18 +151,20 @@ async function call(f: Fetch, method: string, url: string, headers: Record<strin
 function githubWriter(src: SourceConfig, env: Env, f: Fetch): Writer {
   const [owner, name] = (src.repo ?? "").split("/");
   if (!owner || !name) throw new UserError("github: no repo to write to");
-  const api = async (method: string, path: string, body: unknown) => {
+  const api = async (method: string, path: string, body?: unknown) => {
     if (env.GITHUB_TOKEN) return call(f, method, `${env.GITHUB_API_URL ?? "https://api.github.com"}${path}`, { authorization: `Bearer ${env.GITHUB_TOKEN}` }, body);
     try {
-      return JSON.parse(execFileSync("gh", ["api", "-X", method, path, "--input", "-"], { input: JSON.stringify(body), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }) || "null");
+      return JSON.parse(execFileSync("gh", ["api", "-X", method, path, ...(body === undefined ? [] : ["--input", "-"])], { input: body === undefined ? "" : JSON.stringify(body), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }) || "null");
     } catch (e) {
-      throw new Error(`gh api ${method} ${path}: ${String((e as any).stderr ?? (e as Error).message).trim().slice(0, 200)}`);
+      const why = String((e as any).stderr ?? (e as Error).message).trim().slice(0, 200);
+      throw /HTTP 404/.test(why) ? new NotFound(why) : /rate limit/i.test(why) ? new RateLimited("GitHub asked to slow down: sync again later") : new Error(`gh api ${method} ${path}: ${why}`);
     }
   };
   const base = `/repos/${owner}/${name}`;
   return {
     criteria: async (t, cs) => void (await api("PATCH", `${base}/issues/${t.id}`, { body: withCriteria(t.body, cs) })),
     comment: async (t, md, id) => String((await api(id ? "PATCH" : "POST", id ? `${base}/issues/comments/${id}` : `${base}/issues/${t.id}/comments`, { body: md })).id),
+    comments: async (t) => (await every((n) => api("GET", `${base}/issues/${t.id}/comments?per_page=100&page=${n}`))).map((c) => ({ id: String(c.id), text: c.body ?? "" })),
     create: async (title, outcome, cs) => {
       const i = await api("POST", `${base}/issues`, { title, body: withCriteria(outcome, cs) });
       return { key: `#${i.number}`, url: i.html_url, id: String(i.number) };
@@ -138,6 +180,7 @@ function gitlabWriter(src: SourceConfig, env: Env, f: Fetch): Writer {
   return {
     criteria: async (t, cs) => void (await call(f, "PUT", `${base}/issues/${t.id}`, h, { description: withCriteria(t.body, cs) })),
     comment: async (t, md, id) => String((await call(f, id ? "PUT" : "POST", `${base}/issues/${t.id}/notes${id ? `/${id}` : ""}`, h, { body: md })).id),
+    comments: async (t) => (await every((n) => call(f, "GET", `${base}/issues/${t.id}/notes?per_page=100&page=${n}`, h))).map((c) => ({ id: String(c.id), text: c.body ?? "" })),
     create: async (title, outcome, cs) => {
       const i = await call(f, "POST", `${base}/issues`, h, { title, description: withCriteria(outcome, cs) });
       return { key: `${src.project}#${i.iid}`, url: i.web_url, id: String(i.iid) };
@@ -161,11 +204,12 @@ function jiraWriter(src: SourceConfig, env: Env, f: Fetch): Writer {
       const raw = t.raw ?? {};
       // the acceptance field when the team uses one; else the description's section, other content kept
       const fields = src.acceptanceField
-        ? { [src.acceptanceField]: typeof raw.acceptance === "string" ? cs.map((c) => `- ${c}`).join("\n") : { type: "doc", version: 1, content: [adfList(cs)] } }
+        ? { [src.acceptanceField]: typeof raw.acceptance === "string" ? (replaceItems(raw.acceptance, cs) ?? cs.map((c) => `- ${c}`).join("\n")) : { type: "doc", version: 1, content: raw.acceptance?.content?.some(isList) ? adfItems(raw.acceptance.content, cs) : [adfList(cs)] } }
         : { description: adfWithCriteria(raw.description, cs) };
       await call(f, "PUT", `${base}/rest/api/3/issue/${t.key}`, h, { fields });
     },
     comment: async (t, md, id) => String((await call(f, id ? "PUT" : "POST", `${base}/rest/api/3/issue/${t.key}/comment${id ? `/${id}` : ""}`, h, { body: adfOf(md) })).id),
+    comments: async (t) => (await every(async (n) => (await call(f, "GET", `${base}/rest/api/3/issue/${t.key}/comment?maxResults=100&startAt=${(n - 1) * 100}`, h)).comments ?? [])).map((c) => ({ id: String(c.id), text: adfText(c.body) })),
     create: async (title, outcome, cs) => {
       const project = jiraProject(src);
       if (!project) throw new UserError('jira: set "project" (its key) to create issues');
@@ -191,6 +235,7 @@ function linearWriter(src: SourceConfig, env: Env, f: Fetch): Writer {
       id
         ? (await gql("mutation($id: String!, $b: String!) { commentUpdate(id: $id, input: { body: $b }) { comment { id } } }", { id, b: md })).commentUpdate.comment.id
         : (await gql("mutation($i: String!, $b: String!) { commentCreate(input: { issueId: $i, body: $b }) { comment { id } } }", { i: t.id, b: md })).commentCreate.comment.id,
+    comments: async (t) => ((await gql("query($i: String!) { issue(id: $i) { comments(first: 100) { nodes { id body } } } }", { i: t.id })).issue?.comments?.nodes ?? []).map((c: any) => ({ id: c.id, text: c.body ?? "" })),
     create: async (title, outcome, cs) => {
       if (!src.team) throw new UserError('linear: set "team" (its key) to create issues');
       const team = (await gql("query($k: String!) { teams(filter: { key: { eq: $k } }) { nodes { id } } }", { k: src.team })).teams.nodes[0];
@@ -208,14 +253,15 @@ function azureWriter(src: SourceConfig, env: Env, f: Fetch): Writer {
   const base = `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_apis/wit`;
   const auth = { authorization: `Basic ${Buffer.from(`:${env.AZURE_DEVOPS_TOKEN}`).toString("base64")}` };
   const patch = (url: string, ops: unknown[]) =>
-    f(url, { method: url.includes("/$") ? "POST" : "PATCH", headers: { ...auth, "content-type": "application/json-patch+json", accept: "application/json" }, body: JSON.stringify(ops) }).then(async (r) => {
+    request(f, url, { method: url.includes("/$") ? "POST" : "PATCH", headers: { ...auth, "content-type": "application/json-patch+json", accept: "application/json" }, body: JSON.stringify(ops) }).then(async (r) => {
       if (!r.ok) throw new Error(`Azure Boards: ${r.status}`);
       return r.json();
     });
   const ac = "/fields/Microsoft.VSTS.Common.AcceptanceCriteria";
   return {
-    criteria: async (t, cs) => void (await patch(`${base}/workitems/${t.id}?api-version=7.0`, [{ op: "add", path: ac, value: htmlList(cs) }])),
+    criteria: async (t, cs) => void (await patch(`${base}/workitems/${t.id}?api-version=7.0`, [{ op: "add", path: ac, value: htmlWithItems(t.raw?.acceptance ?? "", cs) }])),
     comment: async (t, md, id) => String((await call(f, id ? "PATCH" : "POST", `${base}/workItems/${t.id}/comments${id ? `/${id}` : ""}?api-version=7.0-preview.3`, auth, { text: htmlOf(md) })).id),
+    comments: async (t) => ((await call(f, "GET", `${base}/workItems/${t.id}/comments?$top=200&api-version=7.0-preview.3`, auth)).comments ?? []).map((c: any) => ({ id: String(c.id), text: htmlText(c.text ?? "") })),
     create: async (title, outcome, cs) => {
       const w = await patch(`${base}/workitems/$${encodeURIComponent(src.issueType ?? "User Story")}?api-version=7.0`, [
         { op: "add", path: "/fields/System.Title", value: title },
@@ -234,6 +280,7 @@ function shortcutWriter(_src: SourceConfig, env: Env, f: Fetch): Writer {
   return {
     criteria: async (t, cs) => void (await call(f, "PUT", `${base}/${t.id}`, h, { description: withCriteria(t.body, cs) })),
     comment: async (t, md, id) => String((await call(f, id ? "PUT" : "POST", `${base}/${t.id}/comments${id ? `/${id}` : ""}`, h, { text: md })).id),
+    comments: async (t) => ((await call(f, "GET", `${base}/${t.id}`, h)).comments ?? []).map((c: any) => ({ id: String(c.id), text: c.text ?? "" })),
     create: async () => {
       throw new UserError("creating Shortcut stories needs a workflow state: create the story in Shortcut, then cis reqs import links it");
     },
