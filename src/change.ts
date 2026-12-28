@@ -5,14 +5,15 @@
 
 import * as gitlog from "./gitlog.ts";
 import { acceptView, baseOf, type AcceptView } from "./accept.ts";
-import { loadReqs, twiceNumbered } from "./reqs.ts";
+import { lastResults, loadReqs, twiceNumbered } from "./reqs.ts";
 import { agreedNow, appData, inChange, type AppData } from "./app.ts";
 import { apisOf, type ApiItem, type Apis, inWords } from "./api.ts";
 import { beforeAfter, ONLY_DATA, saysNow } from "./beforeafter.ts";
 import { changeRange } from "./card.ts";
 import { todos, type Todo } from "./questions.ts";
 import { meetings, type Meeting } from "./meet.ts";
-import { settledByTests, sharedCode, sharedSays, sideName, type Shared } from "./shared.ts";
+import { grouped, type Grouped } from "./asks.ts";
+import { settledByTests, sharedCode, sharedSays, notTried, type Shared } from "./shared.ts";
 import { who } from "./agreed.ts";
 import { setupLine, setupOf, type Setup } from "./basetests.ts";
 import { settle } from "./reviewed.ts";
@@ -26,7 +27,7 @@ import { changedValues, valueLine, type ChangedValue } from "./values.ts";
 export interface ChangeView {
   base: { ref: string; branch: string | null };
   open: number; // what still needs an answer
-  openBefore: number; // of those, requirements this branch doesn't reword: their words were waiting before it
+  openBefore: number; // of those, requirements this branch doesn't reword: their words are as they were
   as: string; // the name answers are saved under
   sentBack: number; // answered "not this", and not put right yet
   /** The tickets this branch names, or its changed requirements came from. null: this repo doesn't use any. */
@@ -38,10 +39,12 @@ export interface ChangeView {
   api: Apis;
   values: (ChangedValue & { used: string })[]; // numbers and switches that changed in the code: whose words didn't change first
   stored: StoredChange[]; // tables made, altered or dropped
-  shared: (Omit<Shared, "sides"> & { sides: { id: string; name: string }[]; line: string; tried: boolean })[]; // two features that changed how the same function works
+  shared: (Omit<Shared, "sides"> & { sides: { id: string; name: string }[]; line: string; tried: boolean; missed: string[] })[]; // two features that changed how the same function works
   meet: (Omit<Meeting, "reqs"> & { reqs: { id: string; title: string }[] })[]; // new endpoints of two requirements that nobody has tried one after the other
   setup: (Setup & { line: string }) | null; // tests nobody changed that pass only with a setup this branch changed
   leftOpen: { req: string; title: string; text: string; says: string; first: boolean }[]; // what the builder noticed and didn't decide; first: to settle before it goes out
+  by: Grouped | null; // what was asked for, when it's more than one thing
+  tried: { name: string; status: string | null }[]; // tests written once the features were put together
   apiLine: string;
   todos: Todo[]; // what was sent back and isn't done, and its tickets
 }
@@ -72,6 +75,14 @@ const unagreedSays = (ids: string[]) => (ids.length ? `Nobody has agreed to ${id
 const BEFORE = /^\W{0,2}before (?:it|this) goes out\W{0,2}\s*[:.]\W{0,2}\s*/i;
 const newSays = (ids: string[]) => (ids.length ? `${ids.join(", ")} ${ids.length === 1 ? "is" : "are"} new here, so nobody has agreed to ${ids.length === 1 ? "it" : "them"} yet.` : null);
 
+/** The tests written since the features were put together, and how each came out when it last ran. */
+function triedTogether(repo: string, shared: Shared[]): ChangeView["tried"] {
+  const names = [...new Map(shared.flatMap((x) => x.tests).map((t) => [t.name, t])).values()];
+  if (!names.length) return [];
+  const ran = lastResults(repo)?.results ?? [];
+  return names.map((t) => ({ name: t.name.replace(/^(?:R-\d+(?:\/A\d+)?[\s:,]*)+/, ""), status: ran.find((r) => r.name === t.name || r.name.endsWith(` ${t.name}`))?.status ?? null }));
+}
+
 export const changeView = (repo: string, db: DB, data?: AppData): Promise<ChangeView> => gitlog.oneLook(() => viewOf(repo, db, data));
 async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView> {
   const d = data ?? (await appData(repo, db));
@@ -90,10 +101,11 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     const bad = r.criteria.filter((c) => c.state === "broken").map((c) => c.id);
     return { fresh: bad.length > 0 && !r.gone.length && bad.every((id) => added.has(id)), unagreed: [unagreedSays(bad.filter((id) => r.unagreed.includes(id) && !added.has(id))), newSays(bad.filter((id) => added.has(id)))].filter(Boolean).join(" ") || null };
   };
+  const shared = sharedCode(repo, db, sha);
   return {
     base: { ref, branch },
     open: d.change?.open ?? 0,
-    openBefore: words.filter((w) => !w.agreed && !w.sentBack && w.waiting.length && !w.changed.length && !w.removed.length && !w.about.length).length,
+    openBefore: words.filter((w) => !w.agreed && !w.sentBack && !w.changed.length && !w.removed.length && !w.about.length).length,
     as: who(repo),
     sentBack: d.change?.sentBack ?? 0,
     tickets: await askedIn(repo, db, d),
@@ -106,8 +118,10 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     stored: storedChanges(repo, sha),
     leftOpen: d.reqs.filter(inChange).flatMap((r) => r.leftOpen.map((text) => ({ req: r.id, title: r.title, text, says: text.replace(BEFORE, "").replace(/^./, (c) => c.toUpperCase()), first: BEFORE.test(text) }))).sort((a, b) => Number(b.first) - Number(a.first)),
     setup: ((s) => s && { ...s, line: setupLine(s, ref) })(setupOf(repo, db, baseOf(repo))),
-    shared: sharedCode(repo, db, sha).map((x) => ({ ...x, sides: x.sides.map((s, i) => ({ id: s[0].id, name: sideName(s, (id) => d.reqs.find((r) => r.id === id)?.title ?? "", x.sides[1 - i]) })), line: sharedSays(x), tried: settledByTests(x) })),
+    shared: shared.map((x) => ({ ...x, sides: x.sides.map((s, i) => ({ id: s[0].id, name: `${x.names[i]} (${s.map((r) => r.id).join(", ")})` })), line: sharedSays(x), tried: settledByTests(x), missed: notTried(x) })),
     meet: meetings(repo, db, api.items.filter((i) => i.verdict === "new").map((i) => ({ endpoint: i.endpoint, reqs: d.reqs.filter((r) => i.names.some((n) => r.flows.some((f) => f.name === n))).map((r) => r.id) }))).map((m) => ({ ...m, reqs: m.reqs.map((id) => ({ id, title: d.reqs.find((r) => r.id === id)?.title ?? "" })) })),
+    by: grouped(repo, sha, d.reqs.filter(inChange), screens.items),
+    tried: triedTogether(repo, shared),
     apiLine: apiLine(api),
     todos: todos(repo, db).filter((t) => !t.done || (t.about && ![...screens.items, ...api.items].some((i) => i.subject === t.about!.subject))),
   };
@@ -210,6 +224,7 @@ export function renderChange(v: ChangeView): string {
     ...(i.shape ?? []).map((t) => `      ${t}`),
     ...(i.callers.length ? [`      called from ${i.callers.map(where).join(", ")}`] : i.verdict === "new" ? [] : ["      no call to it was found here (one that puts its address together from parts can't be seen)"]),
   ];
+  if (v.by) out.push("", "Asked for", ...v.by.asks.map((x) => `  ${x.title}  (${[...x.reqs, ...x.also.map((y) => `${y.criteria.join(", ")} of ${y.req}`)].join(", ")})`));
   for (const [title, some] of [["Agreed, and doesn't hold now", v.broken.filter((b) => !b.fresh)], ["Written here, and doesn't work yet", v.broken.filter((b) => b.fresh)]] as const) if (some.length) out.push("", title, ...some.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`), ...(b.unagreed ? [`      ${b.unagreed}`] : [])]));
   const loose = v.screens.items.filter((i) => !i.asked.length);
   const looseApi = v.api.items.filter((i) => !i.asked.length);
@@ -217,6 +232,7 @@ export function renderChange(v: ChangeView): string {
   if (v.stored.length) out.push("", "What's stored changes", ...v.stored.map((x) => `  ${x.existing ? "!" : "·"} ${x.what}.  ${x.path}:${x.at}`));
   for (const [title, some] of [["To decide before it goes out", v.leftOpen.filter((x) => x.first)], ["Left open by whoever built it, for a person to decide", v.leftOpen.filter((x) => !x.first)]] as const) if (some.length) out.push("", title, ...some.map((x) => `  ${x.first ? "!" : "?"} ${x.req} ${x.says}`));
   if (v.setup) out.push("", "Tests that pass only with a changed setup", `  ! ${v.setup.line}`, ...v.setup.tests.map((t) => `      ${t.name}${t.said ? `. It stopped at: ${t.said}` : ""}`));
+  if (v.tried.length) out.push("", "Tried together, since they were put together", ...v.tried.map((t) => `  ${t.status === "fail" ? "✗" : t.status === "pass" ? "✓" : "?"} ${t.name}${t.status && t.status !== "fail" ? "" : t.status ? "  fails" : "  not run yet"}`));
   if (v.shared.length) out.push("", "Two features changed the same code: what happens when both apply?", ...v.shared.flatMap((x) => [`  ${x.tried ? "·" : "!"} ${x.sides.map((s) => s.name).join(" and ")}`, `      ${x.line}`, ...x.fns.map((f) => `      ${f.name}  ${f.at}${f.flows.length ? `  on the way of ${f.flows.slice(0, 4).join(", ")}${f.flows.length > 4 ? ` and ${f.flows.length - 4} more` : ""}` : ""}`)]));
   if (v.meet.length) out.push("", "New here, and no test was found that tries the second after the first", ...v.meet.flatMap((m) => [`  ! ${m.reqs.map((r) => `${r.id} ${r.title}`).join(", then ")}`, `      ${m.first}, then ${m.then}, which reads what the first saves (${m.table}, ${m.at})`]));
   if (v.values.length) out.push("", "Values that changed in the code (they may not show on a screen)", ...v.values.flatMap((x) => [`  · ${valueLine(x)}  ${x.path}:${x.at}`, ...(x.used ? [`      used by ${x.used}`] : [])]));

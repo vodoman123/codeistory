@@ -14,9 +14,11 @@ import { codeHash, flowInfo, flowsOfRepo, REQS_DIR, reqAt } from "./reqs.ts";
 import type { DB } from "./store.ts";
 
 export interface Shared {
+  names: [string, string]; // what each side was asked for
   sides: [SharedSide, SharedSide];
   // what both changed, the flows that go through it, and whether a test written since reaches it (null: can't be told)
   fns: { name: string; at: string; flows: string[]; tried: boolean | null }[];
+  tests: { path: string; name: string }[]; // the tests written since, by what they're called
   since: string[] | null; // test files with lines written once both were in; null: they were built one on the other
 }
 /** The requirements a side rewords, the most reworded first. */
@@ -28,6 +30,7 @@ interface Side {
   to: string;
   order: number; // when it came in
   merged: boolean;
+  merge?: string; // the merge that brought it in
 }
 
 const MOST_COMMITS = 200;
@@ -78,7 +81,7 @@ function sidesOf(repo: string, base: string): { sides: Side[]; line: string[] } 
     // the main branch brought up to date isn't a feature of this one
     const commits = lines(gitlog.git(repo, ["rev-list", p, `^${first}`, `^${base}`], false));
     if (!from || !commits.length) continue;
-    const s: Side = { commits: new Set(commits), reqs: reworded(repo, from, p), from, to: p, order: place.get(sha)!, merged: true };
+    const s: Side = { commits: new Set(commits), reqs: reworded(repo, from, p), from, to: p, order: place.get(sha)!, merged: true, merge: sha };
     // the same branch merged again: it goes on with the same rules
     join(s, (o) => o.merged && [...s.reqs].some(([id, ids]) => ids.some((k) => o.reqs.get(id)?.includes(k))));
   }
@@ -130,11 +133,16 @@ function look(repo: string, db: DB, base: string): Shared[] {
     const fns = found.filter((f) => f.by.includes(a) && f.by.includes(b));
     if (!fns.length) return;
     let since: string[] | null = null;
+    let named: Shared["tests"] = [];
     let newTest = (_path: string, _line: number) => false;
     if (a.merged && b.merged) {
       const after = new Set(line.slice(Math.max(a.order, b.order)).filter((c) => !sides.some((s) => s.commits.has(c))));
       const wrote = new Map([...new Set(changed.filter((c) => after.has(c.sha)).flatMap((c) => c.files))].map((t) => [t, gitlog.git(repo, ["blame", "-s", "-l", `^${base}`, "--", t], false).split("\n").map((l) => after.has(l.slice(0, 40)) && A_TEST.test(l))]));
       since = [...wrote].filter(([, ls]) => ls.some(Boolean)).map(([t]) => t).sort();
+      named = [...wrote].flatMap(([path, ls]) => readLines(repo, path).flatMap((t, i) => {
+        const name = ls[i] ? /\b(?:it|test)(?:\.\w+)?\s*\(\s*(["'`])(.+?)\1\s*,/.exec(t)?.[2] : null;
+        return name ? [{ path, name }] : [];
+      }));
       newTest = (path, l) => !!wrote.get(path)?.[l - 1];
     }
     const ways = fns.map((f) => ({ f, flows: through(f) }));
@@ -142,7 +150,7 @@ function look(repo: string, db: DB, base: string): Shared[] {
     const address = (flow: string) => flow.replace(/^(?=\/)/, "screen ");
     const reached = since?.length ? reachedBy(db, [...new Set(ways.flatMap((w) => w.flows.map(address)))].filter((x) => /^\S+ \//.test(x)), (p) => files.get(p) ?? files.set(p, readLines(repo, p)).get(p)!, newTest) : null;
     const tried = (f: (typeof found)[number], flows: string[]) => (!reached || flows.every((x) => !/ \/./.test(address(x))) ? (reached?.calls.has(f.name) ? true : null) : reached.calls.has(f.name) || flows.some((x) => reached.asks.has(address(x))));
-    out.push({ sides: [said(a), said(b)], fns: ways.map(({ f, flows }) => ({ name: f.name, at: `${f.path}:${f.start}`, flows, tried: tried(f, flows) })), since });
+    out.push({ names: [titleOf(repo, a), titleOf(repo, b)], sides: [said(a), said(b)], fns: ways.map(({ f, flows }) => ({ name: f.name, at: `${f.path}:${f.start}`, flows, tried: tried(f, flows) })), since, tests: named });
   }));
   return out;
 }
@@ -153,22 +161,86 @@ function hunksIn(repo: string, s: Side, path: string, short: string): boolean {
   return gitlog.git(repo, ["diff", "-U0", "--no-color", "--no-renames", s.from, s.to, "--", path], false).split("\n").some((l) => (l.startsWith("@@") ? name.test(l.replace(/^@@[^@]*@@/, "")) : /^[+-](?![+-])/.test(l) && /\b(function|const|def|fun|func|class)\b/.test(l) && name.test(l)));
 }
 
-/** "R-002 Plans (with R-005)"; what the other side is named for isn't said again. */
-export function sideName(s: SharedSide, titleOf: (id: string) => string, other?: SharedSide): string {
-  const [first, ...all] = s;
-  const rest = all.filter((r) => r.id !== other?.[0].id);
-  return `${first.id} ${titleOf(first.id)}${rest.length ? ` (with ${rest.map((r) => r.id).join(", ")})` : ""}`;
-}
 /** What to say of it, for someone who doesn't read code. */
 export function sharedSays(x: Shared): string {
   const n = x.fns.length;
   const how = `Both changed ${n === 1 ? "the same piece of code" : `the same ${n} pieces of code`}`;
   if (!x.since) return `${how}, one after the other.`;
-  const missed = untried(x).map((f) => f.name);
+  const missed = notTried(x);
   const where = x.since.join(", ");
-  return `${how}, and each was built without the other. ${!x.since.length ? "No test has been written since they were put together." : missed.length ? `Tests were written since they were put together, in ${where}, but none was found that reaches ${missed.join(", ")}.` : `Tests were written since they were put together, in ${where}.`}`;
+  return `${how}, and each was built without the other. ${!x.since.length ? "No test has been written since they were put together." : missed.length ? `Tests were written since they were put together, in ${where}, but none was found that tries ${missed.join(", ")}.` : `Tests were written since they were put together, in ${where}.`}`;
 }
 /** What both changed and no test written since was found to reach. */
 export const untried = (x: Shared) => x.fns.filter((f) => f.tried === false);
+/** The same, by what a person does there when it's something they do: "POST /api/items/[id]/on-us" is "on us". Else by the code's name. */
+export function notTried(x: Shared): string[] {
+  const does = (flow: string) => /^(?:POST|PUT|PATCH|DELETE) (\S+)/.exec(flow)?.[1].split("/").filter((p) => p && !/^[:[{<]/.test(p)).pop()?.replace(/[-_]/g, " ");
+  return [...new Set(untried(x).flatMap((f) => {
+    const steps = f.flows.map(does).filter((s): s is string => !!s);
+    return steps.length ? steps.map((s) => `“${s}”`) : [f.name];
+  }))];
+}
 /** Whether someone has tried the two together, as far as can be told. */
 export const settledByTests = (x: Shared) => !!x.since?.length && !untried(x).length;
+
+// ---------------------------------------------------------------- what was asked for
+
+/** One thing that was asked for: a merged branch, or a commit that brought its words and code. */
+export interface AskedFor {
+  title: string;
+  reqs: { id: string; criteria: string[] }[]; // what it rewords
+}
+export interface Asks {
+  asks: AskedFor[];
+  /** Which of them first had something in a file; "joined": it came once they were put together. null: it was there before, or can't be told. */
+  whose: (path: string, has: (text: string) => boolean) => number | "joined" | null;
+  /** Whose code brought any of these words. */
+  says: (words: string[]) => number[];
+}
+
+/** What people call it: the pull request's title, the commit that brought the code when there's one, or the branch. */
+function titleOf(repo: string, s: Side): string {
+  const said = s.merge ? gitlog.git(repo, ["show", "-s", "--format=%B", s.merge], false).trim() : "";
+  const [subject, ...body] = said.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (/^Merge pull request #\d+/.test(subject ?? "") && body.length) return body[0];
+  const subjects = [...s.commits].filter((c) => lines(gitlog.git(repo, ["show", "--format=", "--name-only", c], false)).some((f) => !f.startsWith(`${REQS_DIR}/`))).map((c) => gitlog.git(repo, ["show", "-s", "--format=%s", c], false).trim());
+  if (subjects.length === 1) return subjects[0].replace(/\s*\(#\d+\)$/, "");
+  const branch = /^Merge (?:remote-tracking )?branch '([^']+)'/.exec(subject ?? "")?.[1] ?? /^Merge pull request #\d+ from [^/\s]+\/(\S+)/.exec(subject ?? "")?.[1];
+  const words = branch?.split("/").pop()!.replace(/[-_]+/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : (subjects[0] ?? "This branch");
+}
+
+const keptAsks = new Map<string, { sides: Side[]; asks: AskedFor[] }>();
+/** The things this change was asked for, when it's more than one and git tells them apart. */
+export function asksOf(repo: string, base: string): Asks | null {
+  const key = [repo, base, gitlog.head(repo)].join("\t");
+  if (!keptAsks.has(key)) {
+    if (keptAsks.size > 20) keptAsks.clear();
+    const { sides } = sidesOf(repo, base);
+    keptAsks.set(key, { sides, asks: sides.map((s) => ({ title: titleOf(repo, s), reqs: [...s.reqs].map(([id, criteria]) => ({ id, criteria })) })) });
+  }
+  const { sides, asks } = keptAsks.get(key)!;
+  if (sides.length < 2) return null;
+  let brought: string[] | null = null;
+  const held = new Map<string, string>();
+  const at = (rev: string, path: string) => {
+    const k = `${rev}:${path}`;
+    if (!held.has(k)) held.set(k, gitlog.git(repo, ["show", k], false));
+    return held.get(k)!;
+  };
+  const inOrder = sides.map((_, i) => i).sort((a, b) => sides[a].order - sides[b].order);
+  return {
+    asks,
+    whose: (path, has) => {
+      if (has(at(base, path))) return null;
+      return inOrder.find((i) => has(at(sides[i].to, path))) ?? (sides.every((s) => s.merged) ? "joined" : null);
+    },
+    says: (words) => {
+      const plain = (t: string) => t.replace(/&apos;|&#39;|’/g, "'").replace(/\s+/g, " ").toLowerCase();
+      brought ??= sides.map((s) => plain(
+        [...(s.merged ? [[s.from, s.to]] : [...s.commits].map((c) => [`${c}^`, c]))].map(([a, b]) => gitlog.git(repo, ["diff", "--no-color", "-U0", a, b, "--", ".", `:(exclude)${REQS_DIR}`, ":(exclude)*test*", ":(exclude)*.md"], false).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n")).join("\n")));
+      const any = words.map(plain).filter((t) => t.length > 5);
+      return brought.flatMap((text, i) => (any.some((t) => text.includes(t)) ? [i] : []));
+    },
+  };
+}
