@@ -208,6 +208,19 @@ function bare(n: any): any {
   return n;
 }
 
+/** What a function gives back, without looking inside the functions written in it. */
+function returned(fn: any): Node[] {
+  if (kindOf(fn.body) !== SyntaxKind.Block) return fn.body ? [fn.body] : [];
+  const out: Node[] = [];
+  const visit = (n: any): void => {
+    if (isFn(n)) return;
+    if (n.kind === SyntaxKind.ReturnStatement && n.expression) out.push(n.expression);
+    n.forEachChild(visit);
+  };
+  visit(fn.body);
+  return out;
+}
+
 /** GET in a route file, or the default export of an API page. */
 function exported(sf: SourceFile, verb: string): Node[] {
   const out: Node[] = [];
@@ -234,6 +247,22 @@ function registered(sf: SourceFile, e: { line: number; verb: string; route: stri
   return (best as { args: Node[] } | null)?.args ?? [];
 }
 
+/** Which argument of a class's constructor a property comes from, or the status it always has. */
+function argumentFor(cls: any, prop: string): number | string | null {
+  const ctor = [...cls.members].find((m: any) => m.kind === SyntaxKind.Constructor) as any;
+  const ps: any[] = [...(ctor?.parameters ?? [])];
+  const at = (n: any) => ps.findIndex((p) => p.name.kind === SyntaxKind.Identifier && p.name.text === bare(n)?.text);
+  const own = ps.findIndex((p) => /^(public|readonly|private|protected)\b/.test(text(p)) && text(p.name) === prop);
+  if (own >= 0) return own;
+  for (const s of (ctor?.body?.statements ?? []) as Iterable<any>) {
+    const x = s.kind === SyntaxKind.ExpressionStatement ? s.expression : null;
+    if (x?.kind === SyntaxKind.BinaryExpression && text(x.left) === `this.${prop}`) return bare(x.right).kind === SyntaxKind.NumericLiteral ? bare(x.right).text : at(x.right) >= 0 ? at(x.right) : null;
+    if (prop === "message" && x?.kind === SyntaxKind.CallExpression && text(x.expression) === "super" && x.arguments[0]) return at(x.arguments[0]) >= 0 ? at(x.arguments[0]) : null;
+  }
+  const field = [...cls.members].find((m: any) => m.kind === SyntaxKind.PropertyDeclaration && text(m.name) === prop) as any;
+  return bare(field?.initializer)?.kind === SyntaxKind.NumericLiteral ? bare(field.initializer).text : null;
+}
+
 type Role = "req" | "res" | "ctx" | "body";
 /** What names stand for in a function's body: the request, the response, or what the caller passed. */
 interface Scope {
@@ -245,6 +274,14 @@ interface Sent {
   fields: Fields;
   says: string[];
 }
+/** An error class whose instances a `catch` turns into an answer: which of its arguments is the status, and which the words. */
+interface Caught {
+  cls: string; // the class, by where it's declared
+  status: number | string; // the argument's place, or a status that's always the same
+  words: number | null;
+  fields: Fields;
+  sent: Sent; // the answer as it's written, with a status that isn't known there
+}
 
 class Walk {
   private ck: Checker;
@@ -254,6 +291,8 @@ class Walk {
   private takes: Record<string, Taken> = {};
   private files = new Set<string>();
   private inside: string[] = [];
+  private caught: Caught[] = [];
+  private reached: Node[] = []; // every function the walk went into, for what they throw
 
   constructor(p: Project, repo: string) {
     this.p = p;
@@ -262,6 +301,7 @@ class Walk {
   }
 
   contract(): Contract {
+    this.thrown();
     const by = new Map<string, Sent[]>();
     for (const s of this.sent) by.set(s.status, [...(by.get(s.status) ?? []), s]);
     return {
@@ -301,13 +341,24 @@ class Walk {
     return h.resolve(this.p) ?? null;
   }
 
-  private run(fn: any, from: { args: Node[]; scope: Scope } | null, wrapper = false): void {
+  private run(fn: any, from: { args: Node[]; scope: Scope } | null, wrapper = false, around?: Scope): void {
     if (!isFn(fn) || !fn.body) return;
     const id = `${fn.getSourceFile().fileName}:${fn.pos}`;
     if (this.inside.includes(id) || this.inside.length > 6) return;
     this.files.add(relative(this.repo, fn.getSourceFile().fileName));
-    const scope: Scope = { roles: new Map(), args: new Map() };
+    this.reached.push(fn);
     const ps: any[] = [...fn.parameters];
+    const scope = this.enter(fn, from, around);
+    if (!from && !wrapper) this.params(ps, scope);
+    this.inside.push(id);
+    this.body(fn.body, scope);
+    this.inside.pop();
+  }
+  /** What names stand for inside a function. `around`: where it was written, when it uses names from there. */
+  private enter(fn: any, from: { args: Node[]; scope: Scope } | null, around?: Scope): Scope {
+    const scope: Scope = { roles: new Map(around?.roles), args: new Map(around?.args) };
+    const ps: any[] = [...fn.parameters];
+    if (around) for (const p of ps) if (p.name.kind === SyntaxKind.Identifier) scope.roles.delete(p.name.text), scope.args.delete(p.name.text);
     if (from) {
       ps.forEach((p, i) => {
         const a = bare(from.args[i]);
@@ -318,10 +369,35 @@ class Walk {
           else scope.args.set(p.name.text, { node: a, scope: from.scope });
         } else if (role) this.unpack(p.name, role, scope);
       });
-    } else if (!wrapper) this.params(ps, scope);
-    this.inside.push(id);
-    this.body(fn.body, scope);
-    this.inside.pop();
+    }
+    return scope;
+  }
+  /** The function a name stands for, when the caller passed one: `work` in `answer(req, work)`. */
+  private passed(n: any, scope: Scope): { fn: any; scope: Scope } | null {
+    n = bare(n);
+    if (n?.kind !== SyntaxKind.Identifier || !scope.args.has(n.text)) return null;
+    const v = this.value(n, scope);
+    if (isFn(v.node)) return { fn: v.node, scope: v.scope };
+    if (v.node?.kind !== SyntaxKind.Identifier && v.node?.kind !== SyntaxKind.PropertyAccessExpression) return null;
+    const d: any = this.declared(v.node);
+    const fn = d && (isFn(d) ? d : bare(d.initializer));
+    return isFn(fn) ? { fn, scope: { roles: new Map(), args: new Map() } } : null;
+  }
+  /** Where a value comes from when a passed function made it: what that function gives back. Null when it's nobody's but its own. */
+  private through(n: any, scope: Scope, depth = 0): { node: any; scope: Scope }[] | null {
+    if (depth > 6) return null;
+    const v = this.value(n, scope);
+    let at = v.node;
+    if (at?.kind === SyntaxKind.Identifier) {
+      const d: any = this.declared(at);
+      if (d?.kind !== SyntaxKind.VariableDeclaration || !d.initializer) return null;
+      at = bare(d.initializer);
+    }
+    if (at?.kind !== SyntaxKind.CallExpression) return null;
+    const f = this.passed(at.expression, v.scope);
+    if (!f) return null;
+    const inner = this.enter(f.fn, { args: [...at.arguments], scope: v.scope }, f.scope);
+    return returned(f.fn).flatMap((r) => this.through(r, inner, depth + 1) ?? [this.value(r, inner)]);
   }
 
   /** (req, res, next) in Express and Fastify; (c) in Hono; (request) in Next.js and the like. */
@@ -346,8 +422,38 @@ class Walk {
       if (of === "req" && n.name.text === "body") return "body";
       if ((of === "ctx" && n.name.text === "req") || (of === "req" && n.name.text === "request")) return "req"; // Remix passes { request, params }
     }
+    // req.json().catch(() => null), and a helper that does no more than read it
+    if (n.kind === SyntaxKind.CallExpression && n.expression.kind === SyntaxKind.PropertyAccessExpression && n.expression.name.text === "catch") return this.role(n.expression.expression, scope);
+    if (n.kind === SyntaxKind.CallExpression && n.expression.kind === SyntaxKind.Identifier && [...n.arguments].some((a: any) => this.role(a, scope) === "req")) return this.readsBody(n, scope) ? "body" : null;
     if (n.kind === SyntaxKind.CallExpression && n.expression.kind === SyntaxKind.PropertyAccessExpression && /^(json|formData|parseBody)$/.test(n.expression.name.text) && this.role(n.expression.expression, scope) === "req") return "body";
     return null;
+  }
+
+  private readers = new Set<Node>();
+  /** Whether a helper that's given the request gives back its body, and nothing else but an empty one. */
+  private readsBody(call: any, scope: Scope): boolean {
+    const d: any = this.declared(call.expression);
+    const fn = d && (isFn(d) ? d : bare(d.initializer));
+    if (!isFn(fn) || !/\.(json|formData|parseBody)\(\)/.test(text(fn.body)) || this.readers.has(fn)) return false;
+    this.readers.add(fn);
+    const inner = this.enter(fn, { args: [...call.arguments], scope });
+    let read = 0;
+    const is = (n: any): boolean => {
+      n = bare(n);
+      if (n?.kind === SyntaxKind.ConditionalExpression) return is(n.whenTrue) && is(n.whenFalse);
+      if (n?.kind === SyntaxKind.NullKeyword || (n?.kind === SyntaxKind.ObjectLiteralExpression && !n.properties.length)) return true;
+      if (n?.kind === SyntaxKind.Identifier && !inner.roles.has(n.text)) {
+        const v: any = this.declared(n);
+        if (v?.kind === SyntaxKind.VariableDeclaration && v.initializer) return is(v.initializer);
+      }
+      if (this.role(n, inner) !== "body") return false;
+      read++;
+      return true;
+    };
+    const all = returned(fn);
+    const yes = all.length > 0 && all.every(is) && read > 0;
+    this.readers.delete(fn);
+    return yes;
   }
 
   private take(from: Taken["from"], name: string, type = "?", needed: boolean | null = null) {
@@ -477,10 +583,13 @@ class Walk {
   private send(status: string, what: any, scope: Scope, plain?: string) {
     if (plain) return void this.sent.push({ status, fields: { "": { type: plain, optional: false } }, says: isString(what) ? [what.text] : [] });
     if (!what) return void this.sent.push({ status, fields: { "": { type: "nothing", optional: false } }, says: [] });
-    const v = this.value(what, scope);
-    const fields = this.fieldsOf(v.node, v.scope);
+    const made = this.through(what, scope);
+    // an answer a passed function made whole is read where it's made
+    const all = (made ?? [this.value(what, scope)]).filter((v) => !made || !/^(Next)?Response$/.test(this.typeOf(v.node)?.getSymbol?.()?.name ?? ""));
+    if (!all.length) return;
+    const fields = either(all.map((v) => this.fieldsOf(v.node, v.scope)));
     const says: string[] = [];
-    if (/^[45]/.test(status)) {
+    if (/^[45]/.test(status)) for (const v of all) {
       if (isString(v.node)) says.push(v.node.text);
       if (v.node.kind === SyntaxKind.ObjectLiteralExpression) {
         for (const p of v.node.properties) {
@@ -492,8 +601,12 @@ class Walk {
     this.sent.push({ status, fields, says });
   }
   /** An object written out here is read key by key, so what a caller passed keeps its own type. */
-  private fieldsOf(n: any, scope: Scope): Fields {
+  private typeOf(n: any): Type | undefined {
     const t = this.ck.getTypeAtLocation(n);
+    return t?.getSymbol?.()?.name === "Promise" ? this.awaited(t) : t;
+  }
+  private fieldsOf(n: any, scope: Scope): Fields {
+    const t = this.typeOf(n);
     const out = t ? this.fields(t) : { "": { type: "?", optional: false } };
     if (n.kind !== SyntaxKind.ObjectLiteralExpression || !scope.args.size) return out;
     for (const p of n.properties) {
@@ -522,7 +635,10 @@ class Walk {
     const name = f.name.text;
     const of = bare(f.expression);
     if (of.kind === SyntaxKind.Identifier && /^(Next)?Response$/.test(of.text)) {
-      if (name === "json") this.send(this.initStatus(b, scope), a, scope);
+      if (name === "json") {
+        this.send(this.initStatus(b, scope), a, scope);
+        this.catches(n, a, b, scope);
+      }
       else if (name === "redirect") this.send("redirect", null, scope, "a redirect");
       else return false;
       return true;
@@ -544,7 +660,12 @@ class Walk {
     }
     if (this.role(root, scope) !== "res") return false;
     const st = () => status ?? this.set(n, scope);
-    if (/^(json|jsonp)$/.test(name)) this.send(st(), a, scope);
+    if (/^(json|jsonp)$/.test(name)) {
+      const s = st();
+      this.send(s, a, scope);
+      const by = of.kind === SyntaxKind.CallExpression && /^(status|code)$/.test(of.expression.name?.text ?? "") ? of.arguments[0] : null;
+      if (s === "?" && by) this.catches(n, a, by, scope);
+    }
     else if (name === "send" || name === "end") {
       const v = a && bare(a);
       const js = v?.kind === SyntaxKind.CallExpression && text(v.expression) === "JSON.stringify";
@@ -557,6 +678,91 @@ class Walk {
     else return false;
     return true;
   }
+  /** `json({ error: e.message }, { status: e.status })`: the answer is whatever was thrown, so what's thrown is looked for. */
+  private catches(call: any, body: any, by: any, scope: Scope) {
+    const last = this.sent.at(-1);
+    if (last?.status !== "?" || !by) return;
+    let st = this.value(by, scope).node;
+    if (st?.kind === SyntaxKind.ObjectLiteralExpression) st = bare([...st.properties].find((p: any) => text(p.name) === "status")?.initializer);
+    if (st?.kind !== SyntaxKind.PropertyAccessExpression) return;
+    const cls = this.classOf(st.expression);
+    if (!cls) return;
+    const what = this.value(body, scope).node;
+    let words: number | null = null;
+    if (what?.kind === SyntaxKind.ObjectLiteralExpression)
+      for (const p of what.properties) {
+        const x = bare(p.initializer);
+        if (words === null && x?.kind === SyntaxKind.PropertyAccessExpression && text(x.expression) === text(st.expression) && x.name.text !== st.name.text) {
+          const i = argumentFor(cls, x.name.text);
+          if (typeof i === "number" && /message|error|reason|detail/i.test(x.name.text)) words = i;
+        }
+      }
+    const status = argumentFor(cls, st.name.text);
+    if (status !== null) this.caught.push({ cls: this.idOf(cls), status, words, fields: last.fields, sent: last });
+  }
+  private idOf = (n: any) => `${n.getSourceFile().fileName}:${n.pos}`;
+  /** The repo's own class a value is an instance of. */
+  private classOf(n: any): any {
+    const h = this.typeOf(bare(n))?.getSymbol?.()?.declarations?.[0];
+    const d: any = h && !h.path.includes("/node_modules/") ? h.resolve(this.p) : null;
+    return d?.kind === SyntaxKind.ClassDeclaration ? d : null;
+  }
+  /** Every error the reached code throws that a `catch` answers with. */
+  private thrown() {
+    if (!this.caught.length) return;
+    const seen = new Set<string>();
+    const found = new Map<Caught, Sent[]>(this.caught.map((c) => [c, []]));
+    const unknown = new Set<Caught>();
+    const look = (fn: any, depth: number) => {
+      const id = this.idOf(fn);
+      if (seen.has(id) || depth > 8) return;
+      seen.add(id);
+      this.files.add(relative(this.repo, fn.getSourceFile().fileName));
+      const visit = (n: any): void => {
+        if (n.kind === SyntaxKind.NewExpression && n.expression.kind === SyntaxKind.Identifier) {
+          const cls: any = this.declared(n.expression);
+          if (cls?.kind === SyntaxKind.ClassDeclaration)
+            for (const c of this.caught) {
+              if (this.idOf(cls) === c.cls) found.get(c)!.push(this.refusal(n, c));
+              else if (this.extendsFrom(cls, c.cls)) unknown.add(c);
+            }
+        } else if (n.kind === SyntaxKind.CallExpression) {
+          const f = bare(n.expression);
+          if (f.kind === SyntaxKind.Identifier || f.kind === SyntaxKind.PropertyAccessExpression) {
+            const d: any = this.declared(f);
+            const to = d && (isFn(d) ? d : bare(d.initializer));
+            if (isFn(to)) look(to, depth + 1);
+          }
+        }
+        n.forEachChild(visit);
+      };
+      visit(fn);
+    };
+    for (const fn of [...this.reached]) look(fn, 0);
+    for (const [c, all] of found) {
+      if (!all.length) continue;
+      if (!unknown.has(c)) this.sent = this.sent.filter((s) => s !== c.sent);
+      this.sent.push(...all);
+    }
+  }
+  private extendsFrom(cls: any, id: string): boolean {
+    for (let at = cls, i = 0; at && i < 5; i++) {
+      const up = /\bextends\s+(\w+)/.exec(text(at).split("{")[0]) && [...(at.heritageClauses ?? [])].flatMap((h: any) => [...h.types]).map((t: any) => t.expression)[0];
+      at = up?.kind === SyntaxKind.Identifier ? this.declared(up) : null;
+      if (at && this.idOf(at) === id) return true;
+    }
+    return false;
+  }
+  private refusal(n: any, c: Caught): Sent {
+    const args: any[] = [...(n.arguments ?? [])];
+    const none: Scope = { roles: new Map(), args: new Map() };
+    const status = typeof c.status === "string" ? c.status : args[c.status] ? this.statusOf(args[c.status], none) : "?";
+    const w = c.words === null ? null : bare(args[c.words]);
+    // `More than the ${left} left` says "More than the … left"
+    const says = isString(w) ? [w.text] : w?.kind === SyntaxKind.TemplateExpression ? [text(w).slice(1, -1).replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, "…")] : [];
+    return { status, fields: c.fields, says };
+  }
+
   /** A status set on its own, before the answer: `res.status(404);` or `res.statusCode = 404;` in this block or one around it. */
   private set(n: any, scope: Scope): string {
     for (let at = n; at?.parent && !isFn(at); at = at.parent) {
@@ -597,6 +803,8 @@ class Walk {
     const passes = args.some((a) => this.role(a, scope));
     const fn = bare(n.expression);
     if (fn.kind !== SyntaxKind.Identifier && fn.kind !== SyntaxKind.PropertyAccessExpression) return;
+    const given = this.passed(fn, scope);
+    if (given) return this.run(given.fn, { args, scope }, false, given.scope);
     const d: any = this.declared(fn);
     const to = d && (isFn(d) ? d : bare(d.initializer));
     if (!isFn(to) || (!passes && !/\bResponse\b|\bHTTPException\b/.test(text(to.body)))) return;
@@ -616,7 +824,7 @@ class Walk {
     const nul = all.some((x) => x.flags & TypeFlags.Null);
     const real = all.filter((x) => !(x.flags & (TypeFlags.Undefined | TypeFlags.Void | TypeFlags.Null | TypeFlags.Never)));
     const put = (type: string) => (out[at] = { ...f, type: type !== "?" && nul ? `${type} or null` : type, optional });
-    if (!real.length) return void put(nul ? "null" : "nothing");
+    if (!real.length) return void (out[at] = { ...f, type: nul ? "null" : "nothing", optional });
     if (nul) put(""); // `or null` on whatever it turns out to be
     if (real.some((x) => x.flags & (TypeFlags.Any | TypeFlags.Unknown) || x.isErrorType())) return void (out[at] = { ...f, type: "?", optional });
     const words = real.map((x) => this.word(x));

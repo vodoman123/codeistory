@@ -46,3 +46,61 @@ test("api: form data's fields are input too, and an API page is listed once in a
   assert.deepEqual(said(r), { "POST /api/rooms": ["now reads name from the body", "no longer reads id from the body"] });
   assert.deepEqual([r.same, r.unread], [["ANY /api/room"], []]);
 });
+
+const WRAPPED = {
+  "package.json": '{"name":"n","dependencies":{"next":"15"}}',
+  "tsconfig.json": '{"compilerOptions":{"strict":true,"module":"preserve","moduleResolution":"bundler","allowImportingTsExtensions":true,"noEmit":true}}',
+  "lib/refusal.ts": "export class Refusal extends Error {\n  status: number;\n  field?: string;\n  constructor(status: number, message: string, field?: string) {\n    super(message);\n    this.status = status;\n    this.field = field;\n  }\n}\n",
+  "lib/http.ts": `import { Refusal } from "./refusal.ts";
+type Body = Record<string, unknown>;
+async function bodyOf(req: Request): Promise<Body> {
+  const body = await req.json().catch(() => null);
+  return body && typeof body === "object" ? (body as Body) : {};
+}
+export async function answer(req: Request, work: (body: Body) => object): Promise<Response> {
+  try {
+    const out = work(await bodyOf(req));
+    return out instanceof Response ? out : Response.json(out);
+  } catch (e) {
+    if (e instanceof Refusal) return Response.json({ error: e.message, field: e.field }, { status: e.status });
+    return Response.json({ error: "Something went wrong." }, { status: 500 });
+  }
+}
+export const forMember = (req: Request, work: (body: Body, member: string) => object) =>
+  answer(req, (body) => {
+    if (!req.headers.get("x-member")) throw new Refusal(401, "Sign in first.");
+    return work(body, "ann");
+  });
+`,
+  "lib/rooms.ts": `import { Refusal } from "./refusal.ts";
+export interface Room { id: string; size: number }
+export function book(member: string, input: Record<string, unknown>, left: number): { room: Room; by: string } {
+  if (!input.hours) throw new Refusal(400, "Say how long.", "hours");
+  if (Number(input.hours) > left) throw new Refusal(409, \`Only \${left} hours left.\`);
+  return { room: { id: "oak", size: 2 }, by: member };
+}
+`,
+  "app/api/rooms/route.ts": 'import { forMember } from "../../../lib/http.ts";\nimport { book } from "../../../lib/rooms.ts";\nexport async function POST(req: Request) {\n  return forMember(req, (body, member) => book(member, body, 4));\n}\n',
+};
+test("api: an answer made by a function handed to a shared wrapper, and errors thrown deep in the code", async () => {
+  const { "lib/rooms.ts": rooms } = WRAPPED;
+  const same = await between(WRAPPED, { "readme.md": "x" });
+  assert.deepEqual([same.items, same.partly, same.same], [[], [], ["POST /api/rooms"]], "all of it is read");
+  const r = await between(WRAPPED, { "lib/rooms.ts": rooms.replace("by: member };", "by: member, account: { card: 4, plan: \"a\" } };").replace("by: string }", "by: string; account: { card: number; plan: string } }").replace("Say how long.", "How long for?").replace("Refusal(409", "Refusal(422").replaceAll("input.hours", "input.time") });
+  assert.deepEqual(said(r), {
+    "POST /api/rooms": [
+      "account is new (object with card, plan)",
+      'can now answer 422 "Only … hours left."',
+      'no longer answers 409 "Only … hours left."',
+      '400 now says "How long for?", was "Say how long."',
+      "now reads time from the body",
+      "no longer reads hours from the body",
+    ],
+  });
+});
+
+test("api: an error whose status can't be told keeps the answer unread, not the same", async () => {
+  const more = { ...WRAPPED, "lib/refusal.ts": WRAPPED["lib/refusal.ts"] + "export class Full extends Refusal {\n  constructor(at: number) {\n    super(at, \"Full.\");\n  }\n}\n", "lib/rooms.ts": WRAPPED["lib/rooms.ts"].replace("{ Refusal }", "{ Full, Refusal }").replace("  return {", "  if (left < 0) throw new Full(left);\n  return {") };
+  const r = await between(more, { "readme.md": "x" });
+  assert.deepEqual(r.partly, ["POST /api/rooms"]);
+});
