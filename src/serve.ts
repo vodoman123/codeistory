@@ -258,6 +258,10 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
             if (what === "criterion") return send(res, 200, "application/json", JSON.stringify(N.editDraft(repo, String(b.key ?? ""), Number(b.n), String(b.text ?? ""))));
             if (what === "confirm") return send(res, 200, "application/json", JSON.stringify(N.confirmNew(repo)));
           }
+          if (url.pathname === "/api/todo/ticket") {
+            const { pushTodo } = await import("./trackers.ts");
+            return send(res, 200, "application/json", JSON.stringify(await pushTodo(repo, db, String(b.id ?? ""))));
+          }
           if (url.pathname === "/api/sync") {
             // read the trackers in codeistory.reqs.json with this machine's credentials, and write the files
             const { syncRequirements } = await import("./trackers.ts");

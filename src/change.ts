@@ -8,6 +8,7 @@ import { agreedNow, appData, inChange, type AppData } from "./app.ts";
 import { apisOf, type ApiItem, type Apis } from "./api.ts";
 import { beforeAfter } from "./beforeafter.ts";
 import { resolveRange } from "./card.ts";
+import { todos, type Todo } from "./questions.ts";
 import { coversOf, screensOf, type ScreenItem, type Screens } from "./screens.ts";
 import type { DB } from "./store.ts";
 import { branchTickets } from "./tickets.ts";
@@ -22,6 +23,7 @@ export interface ChangeView {
   screens: Screens;
   api: Apis;
   apiLine: string;
+  todos: Todo[]; // what was sent back and isn't done, and its tickets
 }
 
 /** Which tickets asked for this branch: named in its branch name or commits (a closing word for `#7`), or behind a requirement it changes. Never guessed. */
@@ -59,6 +61,7 @@ export async function changeView(repo: string, db: DB, data?: AppData): Promise<
     screens: screensOf(repo, covers),
     api,
     apiLine: apiLine(api),
+    todos: todos(repo, db).filter((t) => !t.done),
   };
 }
 
@@ -146,6 +149,7 @@ export function renderChange(v: ChangeView): string {
   if (v.screens.unread.length || lost.length) out.push("", "Couldn't be compared", ...v.screens.unread.map((u) => `  ${u.screen}  ${u.what}`), ...lost.map((u) => `  ${u.endpoint}  its code changed. ${u.why}`));
   const line = [screensLine(v.screens), apiLine(v.api)].filter(Boolean).join("\n");
   if (line) out.push("", line);
+  if (v.todos.length) out.push("", "To do", ...v.todos.map((t) => `  · ${t.text}  ${t.ticket ? `${t.ticket.key} ${t.ticket.status}` : `[${t.id}]`}`));
   if (v.open) out.push("", "A person answers on the page: cis serve, then This change.");
   return out.join("\n");
 }

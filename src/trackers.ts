@@ -42,6 +42,7 @@ import { join } from "node:path";
 import { flowsOfRepo, loadReqs, nextId, pathFor, saveReq, type Criterion, type Req } from "./reqs.ts";
 import { UserError, type DB } from "./store.ts";
 import { githubRepo, syncTickets } from "./tickets.ts";
+import { loadWorkTickets, saveWorkTicket, type WorkTicket } from "./todo-tickets.ts";
 
 export const SOURCES_FILE = "codeistory.reqs.json";
 const SYNC_FILE = join(".codeistory", "reqs-sync.json");
@@ -668,6 +669,9 @@ export async function syncRequirements(repo: string, db: DB, opts: { env?: Env; 
   const isFor = (r: Req, t: Ticket) => r.source === `${t.source} ${t.key}` && !(manyHubs && t.source === "github" && r.url && r.url.toLowerCase() !== t.url.toLowerCase());
   const today = new Date().toISOString().slice(0, 10);
   const seen = new Set<string>();
+  // tickets made for to-dos: work, not requirements, so they're never imported; only their status is kept
+  const work = [...loadWorkTickets(repo).values()];
+  const workFor = (t: Ticket) => work.find((w) => w.source === t.source && w.key === t.key && (t.source !== "github" || w.url.toLowerCase() === t.url.toLowerCase()));
   for (const src of cfg.sources) {
     const res: SyncResult = { source: src.type, ok: true, note: "", created: [], updated: [], pushed: [], conflicts: [], differs: [], gone: [], comments: 0, planned: [], unchanged: 0 };
     const writes = src.write !== false;
@@ -700,6 +704,17 @@ export async function syncRequirements(repo: string, db: DB, opts: { env?: Env; 
           res.gone.push(`${r.id} (${key})`);
         }
       }
+      for (const w of work) {
+        if (w.source !== src.type || CLOSED.test(w.status) || tickets.some((t) => workFor(t) === w)) continue;
+        if (src.type === "github" && !w.url.toLowerCase().includes(`/${(src.repo ?? "").toLowerCase()}/`)) continue;
+        if (src.type === "gitlab" && !w.key.startsWith(`${src.project}#`)) continue;
+        try {
+          tickets.push(await reader.get(w.key));
+        } catch (e) {
+          if (!(e instanceof NotFound)) throw e;
+          res.gone.push(`${w.item} (${w.key})`);
+        }
+      }
     } catch (e) {
       res.ok = false;
       res.note = (e as Error).message;
@@ -715,6 +730,16 @@ export async function syncRequirements(repo: string, db: DB, opts: { env?: Env; 
     for (const t of tickets) {
       if (seen.has(`${t.source} ${t.key} ${t.url}`)) continue; // two sources can return the same ticket
       seen.add(`${t.source} ${t.key} ${t.url}`);
+      const own = workFor(t);
+      if (own) {
+        if (own.status === t.status) res.unchanged++;
+        else {
+          own.status = t.status;
+          if (!opts.dryRun) saveWorkTicket(repo, own);
+          res.updated.push(own.item);
+        }
+        continue;
+      }
       const parsed = criteriaOf(t.body, t.acceptance);
       const existing = reqs.find((r) => isFor(r, t));
       if (existing) {
@@ -730,8 +755,8 @@ export async function syncRequirements(repo: string, db: DB, opts: { env?: Env; 
           if (moved) save(existing);
           continue;
         }
-        const own = ch.here.filter((k) => k !== "criteria");
-        if (own.length) res.differs.push(`${existing.id} (${t.key}: ${own.join(", ")})`);
+        const mine = ch.here.filter((k) => k !== "criteria");
+        if (mine.length) res.differs.push(`${existing.id} (${t.key}: ${mine.join(", ")})`);
         // what each side said when they last agreed, kept for the fields that still differ
         const old = { there: marks((was.synced ?? "").split(" ")[0] ?? ""), here: marks((was.synced ?? "").split(" ")[1] ?? "") };
         const remember = (ticket: Ticket, open: (keyof Words)[]) => {
@@ -769,7 +794,7 @@ export async function syncRequirements(repo: string, db: DB, opts: { env?: Env; 
               if (wordsOfTicket(fresh).criteria !== wordsOfTicket(t, parsed).criteria) res.conflicts.push(`${existing.id} (${t.key}: criteria)`);
               else {
                 await writerFor(src, env, f).criteria(fresh, texts);
-                remember({ ...t, body: `${parsed.outcome}\n\nAcceptance criteria\n${texts.map((x) => `- ${x}`).join("\n")}`, acceptance: null }, own);
+                remember({ ...t, body: `${parsed.outcome}\n\nAcceptance criteria\n${texts.map((x) => `- ${x}`).join("\n")}`, acceptance: null }, mine);
                 save(existing);
                 res.pushed.push(existing.id);
                 continue;
@@ -779,13 +804,13 @@ export async function syncRequirements(repo: string, db: DB, opts: { env?: Env; 
             }
           }
           if (ch.there.length) {
-            remember(t, [...own, "criteria"]);
+            remember(t, [...mine, "criteria"]);
             save(existing);
             res.updated.push(existing.id);
           } else if (moved) save(existing);
           continue;
         }
-        remember(t, own);
+        remember(t, mine);
         if (ch.there.length || moved) res.updated.push(existing.id);
         else res.unchanged++;
         if (ch.there.length || moved || existing.synced !== was.synced) save(existing);
@@ -865,14 +890,36 @@ export async function syncRequirements(repo: string, db: DB, opts: { env?: Env; 
 }
 
 /** A ticket for a requirement written here, in the first source that can take it (or the one named). */
+function targetOf(repo: string, opts: { to?: string; env?: Env; gh?: () => boolean }): SourceConfig {
+  const cfg = sourcesOf(repo, opts.env ?? process.env, opts);
+  const src = cfg.sources.filter((s) => s.write !== false).find((s) => !opts.to || s.type === opts.to);
+  if (!src) throw new UserError(opts.to ? `no ${opts.to} tracker to write to:\n${renderFound(cfg.found)}` : `no tracker to write to:\n${renderFound(cfg.found)}`);
+  return src;
+}
+
+/** A ticket for a to-do, saying which requirement and ticket it's towards. Only ever when a person asks. */
+export async function pushTodo(repo: string, db: DB, id: string, opts: { to?: string; env?: Env; fetch?: Fetch; gh?: () => boolean } = {}): Promise<WorkTicket> {
+  const { todos } = await import("./questions.ts");
+  const t = todos(repo, db).find((x) => x.id === id);
+  if (!t) throw new UserError(`no to-do ${id} (cis todo lists them)`);
+  if (t.ticket) throw new UserError(`${id} is already ${t.ticket.source} ${t.ticket.key} (${t.ticket.url})`);
+  if (t.done) throw new UserError(`${id} is already done`);
+  const src = targetOf(repo, opts);
+  const r = t.req ? loadReqs(repo).find((x) => x.id === t.req!.split("/")[0]) : null;
+  const body = [t.text, "", `Why: ${t.why}.`, ...(r ? ["", `Part of ${r.id} ${r.title}${r.source ? ` (${r.source.replace(/^\S+ /, "")})` : ""}.`] : [])].join("\n");
+  const { writerFor } = await import("./tracker-write.ts");
+  const made = await writerFor(src, opts.env ?? process.env, opts.fetch ?? fetch).create(t.text.length > 120 ? `${t.text.slice(0, 119)}…` : t.text, body, []);
+  const w: WorkTicket = { item: id, text: t.text, source: src.type, key: made.key, url: made.url, status: "open", at: new Date().toISOString().slice(0, 10) };
+  saveWorkTicket(repo, w);
+  return w;
+}
+
 export async function pushRequirement(repo: string, id: string, opts: { to?: string; env?: Env; fetch?: Fetch; gh?: () => boolean } = {}): Promise<Req> {
   const env = opts.env ?? process.env;
   const r = loadReqs(repo).find((x) => x.id === id);
   if (!r) throw new UserError(`no requirement ${id}`);
   if (r.source) throw new UserError(`${id} is already ${r.source}${r.url ? ` (${r.url})` : ""}`);
-  const cfg = sourcesOf(repo, env, opts);
-  const src = cfg.sources.filter((s) => s.write !== false).find((s) => !opts.to || s.type === opts.to);
-  if (!src) throw new UserError(opts.to ? `no ${opts.to} tracker to write to:\n${renderFound(cfg.found)}` : `no tracker to write to:\n${renderFound(cfg.found)}`);
+  const src = targetOf(repo, opts);
   const { writerFor } = await import("./tracker-write.ts");
   const texts = r.criteria.map((c) => c.text.trim());
   const t = await writerFor(src, env, opts.fetch ?? fetch).create(r.title, r.outcome, texts);

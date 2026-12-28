@@ -18,6 +18,8 @@
 
 import { loadApiAnswers, loadScreenAnswers } from "./agreed.ts";
 import { apisOf } from "./api.ts";
+import { loadSent, sentBackOf } from "./accept.ts";
+import { loadWorkTickets, todoId, type WorkTicket } from "./todo-tickets.ts";
 import { coversOf, screensOf, type Covers } from "./screens.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -394,17 +396,22 @@ export function answer(repo: string, db: DB, id: string, choiceId: string, note?
 }
 
 export interface Todo {
+  id: string; // the same on every computer, for its ticket
   kind: "fix" | "test" | "remove";
   text: string;
   req: string | null;
   done: boolean;
   why: string;
+  ticket: WorkTicket | null; // its own ticket, when someone made one
 }
+type Work = Omit<Todo, "ticket">;
 /** Work the answers created: fixes to build, tests to add, flows to remove; done once the evidence shows it. */
 export function todos(repo: string, db: DB): Todo[] {
   const decided = loadDecisions(repo);
-  const back = screenWork(repo, db);
-  if (!Object.keys(decided).length) return back;
+  const tickets = loadWorkTickets(repo);
+  const finish = (ts: Work[]): Todo[] => ts.map((t) => ({ ...t, ticket: tickets.get(t.id) ?? null })).sort((a, b) => Number(a.done) - Number(b.done));
+  const back = [...wordsBack(repo, db), ...screenWork(repo, db)];
+  if (!Object.keys(decided).length) return finish(back);
   const cov = coverage(repo, db);
   const state = (key?: string) => {
     if (!key) return null;
@@ -413,40 +420,45 @@ export function todos(repo: string, db: DB): Todo[] {
     return cid ? (r?.criteria.find((x) => x.id === cid)?.state ?? null) : null;
   };
   const names = new Set(cov.flows.map((f) => f.name));
-  const out: Todo[] = [];
-  for (const d of Object.values(decided)) {
+  const out: Work[] = [];
+  for (const [key, d] of Object.entries(decided)) {
+    const id = todoId(d.effect, key);
     if (d.effect === "fix") {
       const r = cov.reqs.find((x) => d.criterion?.startsWith(x.id + "/"));
       const c = r?.criteria.find((x) => `${r.id}/${x.id}` === d.criterion);
-      out.push({ kind: "fix", text: c?.text ?? d.choice, req: d.criterion ?? null, done: state(d.criterion) === "verified", why: d.question });
+      out.push({ id, kind: "fix", text: c?.text ?? d.choice, req: d.criterion ?? null, done: state(d.criterion) === "verified", why: d.question });
     } else if (d.effect === "test") {
-      out.push({ kind: "test", text: `Add a test for ${d.criterion}`, req: d.criterion ?? null, done: state(d.criterion) === "verified", why: d.question });
+      out.push({ id, kind: "test", text: `Add a test for ${d.criterion}`, req: d.criterion ?? null, done: state(d.criterion) === "verified", why: d.question });
     } else if (d.effect === "remove") {
-      out.push({ kind: "remove", text: `Remove ${d.flows.join(", ")}`, req: null, done: d.flows.every((f) => !names.has(f)), why: d.question });
+      out.push({ id, kind: "remove", text: `Remove ${d.flows.join(", ")}`, req: null, done: d.flows.every((f) => !names.has(f)), why: d.question });
     }
   }
-  return [...out, ...back].sort((a, b) => Number(a.done) - Number(b.done));
+  return finish([...out, ...back]);
+}
+/** Requirements a person sent back, until the code changes. */
+function wordsBack(repo: string, db: DB): Work[] {
+  return Object.entries(loadSent(repo)).map(([req, s]) => ({ id: todoId("fix", req, s.note), kind: "fix", text: `${req}: ${s.note}`, req, done: !sentBackOf(repo, db, req), why: "sent back" }));
 }
 /** Screens a person sent back, until they come out differently (src/screens.ts). */
-function screenWork(repo: string, db: DB): Todo[] {
+function screenWork(repo: string, db: DB): Work[] {
   const back = [...loadScreenAnswers(repo).values()].filter((a) => a.decision === "sent back");
   const calls = [...loadApiAnswers(repo).values()].filter((a) => a.decision === "sent back");
   if (!back.length && !calls.length) return [];
   const { covers } = coversOf(repo, coverage(repo, db).reqs.map((r) => ({ ...r, file: r.path, flows: r.flowsFound })));
   return [...screensBack(repo, back, covers), ...apiBack(repo, calls, covers)];
 }
-function apiBack(repo: string, back: { subject: string; note?: string; by: string }[], covers: Covers[]): Todo[] {
+function apiBack(repo: string, back: { subject: string; note?: string; by: string }[], covers: Covers[]): Work[] {
   if (!back.length) return [];
   const a = apisOf(repo, covers);
   // done when what was refused isn't there any more; not known until the API is read again
-  return back.map((x) => ({ kind: "fix" as const, text: `${x.subject.split(" ").slice(-2).join(" ")}: ${x.note}`, req: null, done: a.state === "ready" && !a.error && !a.items.some((i) => i.subject === x.subject && i.state === "sent back"), why: `${x.by} sent this endpoint's change back` }));
+  return back.map((x) => ({ id: todoId("fix", "api", x.subject, x.note ?? ""), kind: "fix" as const, text: `${x.subject.split(" ").slice(-2).join(" ")}: ${x.note}`, req: null, done: a.state === "ready" && !a.error && !a.items.some((i) => i.subject === x.subject && i.state === "sent back"), why: `${x.by} sent this endpoint's change back` }));
 }
-function screensBack(repo: string, back: { subject: string; note?: string; by: string }[], covers: Covers[]): Todo[] {
+function screensBack(repo: string, back: { subject: string; note?: string; by: string }[], covers: Covers[]): Work[] {
   if (!back.length) return [];
   const s = screensOf(repo, covers);
   // on another branch, or before its pictures are taken, there's nothing to say about it
   if (s.state === "none" || s.state === "unset") return [];
-  return back.map((a) => ({ kind: "fix" as const, text: `${a.subject.split(" ").at(-1)}: ${a.note}`, req: null, done: s.state === "ready" && !s.items.some((i) => i.subject === a.subject && i.state === "sent back"), why: `${a.by} sent this screen back` }));
+  return back.map((a) => ({ id: todoId("fix", "screen", a.subject, a.note ?? ""), kind: "fix" as const, text: `${a.subject.split(" ").at(-1)}: ${a.note}`, req: null, done: s.state === "ready" && !s.items.some((i) => i.subject === a.subject && i.state === "sent back"), why: `${a.by} sent this screen back` }));
 }
 
 /**
@@ -475,6 +487,6 @@ export function renderQuestions(qs: Question[], limit = 20, unchecked: string | 
 
 export function renderTodos(ts: Todo[]): string {
   if (!ts.length) return "Nothing to do from your answers.";
-  return ts.map((t) => `${t.done ? "✓" : "·"} ${t.kind.padEnd(6)} ${t.text}${t.req ? `  (${t.req})` : ""}`).join("\n");
+  return ts.map((t) => `${t.done ? "✓" : "·"} ${t.kind.padEnd(6)} ${t.text}${t.req ? `  (${t.req})` : ""}  ${t.ticket ? `${t.ticket.key} ${t.ticket.status}` : t.done ? "" : `[${t.id}]`}`.trimEnd()).join("\n") + (ts.some((t) => !t.done && !t.ticket) ? "\n\nA ticket for one, in your tracker: cis todo push <id>" : "");
 }
 

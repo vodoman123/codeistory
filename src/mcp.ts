@@ -442,9 +442,13 @@ export async function serveMcp(repo: string): Promise<void> {
   );
   server.registerTool(
     "reqs_push",
-    { title: "Create a ticket for a requirement", description: "Create a ticket in the team's tracker for a requirement written here (not imported), with its outcome and acceptance criteria; the requirement is linked to it. Only when the user asks.", inputSchema: { id: z.string(), to: z.string().optional() } },
+    { title: "Create a ticket for a requirement", description: "Create a ticket in the team's tracker for a requirement written here (not imported), with its outcome and acceptance criteria, or for a to-do by its id (from questions); it's linked to the ticket. Only when the user asks.", inputSchema: { id: z.string(), to: z.string().optional() } },
     guard(async (a: { id: string; to?: string }) => {
       const T = await import("./trackers.ts");
+      if (!/^R-\d+$/.test(a.id)) {
+        const w = await T.pushTodo(repo, db(), a.id, { to: a.to });
+        return text(`${w.item} is now ${w.source} ${w.key}: ${w.url}`);
+      }
       const r = await T.pushRequirement(repo, a.id, { to: a.to });
       return text(`${r.id} is now ${r.source}: ${r.url}`);
     }),

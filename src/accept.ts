@@ -97,7 +97,7 @@ export async function acceptView(repo: string, db: DB, id: string, data?: { reqs
   return { req, base, about, changed, removed, unchanged, sentBack: sentBackOf(repo, db, id, req.hash) };
 }
 
-function loadSent(repo: string): Record<string, { at: string; note: string; hash: string }> {
+export function loadSent(repo: string): Record<string, { at: string; note: string; hash: string }> {
   try {
     return JSON.parse(readFileSync(join(repo, SENT_FILE), "utf8"));
   } catch {
