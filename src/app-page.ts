@@ -1067,6 +1067,11 @@ main{flex:1;min-height:0;display:flex}
         v.values.forEach(function (x) {
           var c = el("div", "chg"), h = el("div", "chg-h");
           add(h, el("b", null, x.name || x.line), el("span", null, x.was + " → " + x.now)); add(c, h, x.used ? el("div", "muted", "Used by " + x.used + ".") : null, el("code", "muted", x.path + ":" + x.at)); w.appendChild(c);
+          if (!x.reqs.length) return;
+          var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Not this");
+          what.placeholder = "What should it be? The agent gets it as its next instruction"; what.setAttribute("aria-label", "What's wrong");
+          no.onclick = function () { if (!what.value.trim()) { what.focus(); return; } no.disabled = true; answered(api("/api/reqs/" + x.reqs[0].id + "/sendback", { note: (x.name || x.line) + " is " + x.now + ", was " + x.was + ": " + what.value.trim() }), "Sent back to the agent"); };
+          c.appendChild(add(row, no, what));
         });
       }
       v.words.forEach(function (x) {

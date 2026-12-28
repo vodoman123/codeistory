@@ -250,8 +250,10 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
   const openScreens = sc.state === "ready" ? sc.items.filter((x) => x.state === "open") : [];
   for (const r of reqs) r.edited = edited.has(r.id);
   const words = reqs.filter(inChange);
-  const change = sc.items.length || sc.same.length || openApi.length || words.length || sc.touched ? { open: openScreens.length + openApi.length + words.filter((r) => !agreedNow(r)).length, sentBack: [...sc.items, ...api.items].filter((x) => x.state === "sent back").length, unasked: [...openScreens, ...openApi].filter((x) => !x.asked.length).length, screens: sc.state, api: api.state } : null;
-  const asking = words.filter((r) => !agreedNow(r) && r.state === "progress"); // the rest have an item of their own below
+  const back = words.filter((r) => !agreedNow(r) && r.why.startsWith("sent back: ")); // answered: it's the agent's turn
+  const unanswered = words.filter((r) => !agreedNow(r) && !back.includes(r));
+  const change = sc.items.length || sc.same.length || openApi.length || words.length || sc.touched ? { open: openScreens.length + openApi.length + unanswered.length, sentBack: [...sc.items, ...api.items].filter((x) => x.state === "sent back").length + back.length, unasked: [...openScreens, ...openApi].filter((x) => !x.asked.length).length, screens: sc.state, api: api.state } : null;
+  const asking = unanswered.filter((r) => r.state === "progress"); // the rest have an item of their own below
   const what = [asking.length && `what ${asking.length === 1 ? `${asking[0].id} says` : `${asking.length} requirements say`}`, openScreens.length && `${openScreens.length} screen${openScreens.length === 1 ? "" : "s"}`, openApi.length && `${openApi.length} API endpoint${openApi.length === 1 ? "" : "s"}`].filter(Boolean).join(", ").replace(/, ([^,]*)$/, " and $1");
   if (what) inbox.push({ group: "needs", kind: "change", title: `This branch changes ${what}`, sub: `${change!.unasked ? `${change!.unasked} nobody asked for` : !openScreens.length && !openApi.length ? "read the words before and after" : "all for requirements you know"} · agree or send each back`, req: null, criterion: null, question: null });
   else if (sc.state === "stale" && sc.items.length) inbox.push({ group: "needs", kind: "change", title: "See what this branch does to the screens now", sub: `The pictures are old. ${sc.why}`, req: null, criterion: null, question: null });

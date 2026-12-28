@@ -2,6 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { sendBack } from "../src/accept.ts";
 import { baseOf } from "../src/basetests.ts";
 import { changeView, renderChange } from "../src/change.ts";
 import { initParsers } from "../src/parse.ts";
@@ -41,4 +42,8 @@ test("values: a limit that no screen, answer or test shows is listed, with the r
   ]);
   const v = await s.using((db) => changeView(s.dir, db));
   assert.match(renderChange(v), /KEEP_DAYS is 365, was 14 {2}src\/rules\.js:1\n {6}used by R-001 Delete your own items, whose words didn't change/);
+  // sent back, it's the agent's turn, not something still to answer
+  s.using((db) => sendBack(s.dir, db, "R-001", "KEEP_DAYS is 365, was 14: two weeks"));
+  const after = await s.using((db) => changeView(s.dir, db));
+  assert.deepEqual([after.open, after.sentBack - v.sentBack], [v.open, 1]);
 });
