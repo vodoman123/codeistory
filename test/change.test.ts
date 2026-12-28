@@ -114,6 +114,7 @@ test("change: words already on main that nobody agreed to are shown, not just as
   assert.deepEqual([w.agreed, w.changed.length, w.waiting.map((c) => c.id)], [false, 0, ["A1"]]);
   assert.match(renderChange(v), /Not changed here\. Already on main.*\n  A1: .*\[-403 ?-\]\{\+404 ?\+\}/);
   assert.match(renderChange(v), /saved under the name git has: Pat\./);
+  assert.match(renderChange(v), /2 to answer, 1 about words already on main/);
   assert.deepEqual(v.words.find((x) => x.req.id === "R-002")!.waiting, []);
   s.using((db) => setStatus(s.dir, db, "R-001", "changed"));
   assert.equal(loadReqs(s.dir)[0].status, "changed");
@@ -152,4 +153,12 @@ test("change: a screen that serves two requirements is shown under one, and the 
   assert.match(under(first), /· \/remove/);
   assert.ok(under(second).includes(`also changes /remove, under ${first}`), under(second));
   assert.ok(!under(first).includes("also changes"));
+});
+
+test("help: one command's own lines, and all of it for a name that isn't one", async () => {
+  const { helpFor } = await import("../src/main.ts");
+  assert.match(helpFor(["todo"]), /^Usage: .*\n\n  todo  [^\n]*$/);
+  assert.match(helpFor(["reqs", "change"]), /\n\n  reqs confirm\|change\|reject <id>[^\n]*$/);
+  assert.match(helpFor(["reqs", "R-001"]), /reqs draft[^]*reqs verify/);
+  assert.equal(helpFor(["nope"]), "");
 });

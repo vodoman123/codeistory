@@ -5,7 +5,9 @@ argument-hint: "[requirement id]"
 ---
 
 You are building to a requirement, not to a task list. Done means every acceptance criterion is verified by
-evidence codeistory checks - not that the code was written. Use the `codeistory` MCP tools.
+evidence codeistory checks - not that the code was written. Use the `codeistory` MCP tools. Where they aren't connected, `cis` in a terminal does the same: `index`,
+`next` (next_to_build), `reqs R-012` (req), `change`, `entries`, `reqs verify --junit <report>` (reqs_test_results and
+reqs_verify_work), `reqs verdict --record <file>` (verdicts). `cis <command> --help` says how each is used.
 
 ## 1. Understand the outcome
 
@@ -18,7 +20,10 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
    Call `change` too: a screen or endpoint marked "sent back" has the person's reason, and that's your instruction as well.
 3. If the requirement is `inferred` or `rejected`, stop and ask: inferred ones need a person to confirm them
    first; rejected ones describe behaviour that should be removed - confirm that's the job.
-4. If a criterion is ambiguous, ask the user one question before writing code. Don't guess an outcome.
+4. If a criterion is ambiguous, ask the user one question before writing code. Don't guess an outcome. If nobody can
+   answer now, build the smallest thing that's easy to undo, and write the question under `## Left open` (step 3.6),
+   saying what you did meanwhile.
+   To propose a change to the words, edit the criteria in the requirement's file; a person agrees to them, not you.
 5. For a flow it names that doesn't exist (`flowsMissing`), you are creating that entry point.
 6. Say your plan in a few lines: which flows and files change, and which criteria each change satisfies.
 

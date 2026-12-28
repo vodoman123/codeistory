@@ -26,6 +26,7 @@ import { changedValues, valueLine, type ChangedValue } from "./values.ts";
 export interface ChangeView {
   base: { ref: string; branch: string | null };
   open: number; // what still needs an answer
+  openBefore: number; // of those, requirements this branch doesn't reword: their words were waiting before it
   as: string; // the name answers are saved under
   sentBack: number; // answered "not this", and not put right yet
   /** The tickets this branch names, or its changed requirements came from. null: this repo doesn't use any. */
@@ -82,6 +83,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
   return {
     base: { ref, branch },
     open: d.change?.open ?? 0,
+    openBefore: words.filter((w) => !w.agreed && !w.sentBack && w.waiting.length && !w.changed.length && !w.removed.length && !w.about.length).length,
     as: who(repo),
     sentBack: d.change?.sentBack ?? 0,
     tickets: await askedIn(repo, db, d),
@@ -184,7 +186,7 @@ export const provedText = (r: { proved: number; of: number; checked: boolean }) 
 const diffed = (words: { t: string; op: string }[]) => words.map((x) => (x.op === "=" ? x.t : x.op === "+" ? `{+${x.t}+}` : `[-${x.t}-]`)).join("");
 
 export function renderChange(v: ChangeView): string {
-  const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
+  const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer${v.openBefore ? `, ${v.openBefore} about words already on ${v.base.ref}` : ""}` : "nothing waiting for an answer"}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   const screen = (i: ScreenItem) => {
     return [`  ${mark(i.state)} ${named(i)}  ${i.what}; ${said(i)}`, ...(i.dataOnly ? [ONLY_DATA] : [...saysNow(i), ...(i.dataCame.length ? [`Now says, with the new demo data: ${i.dataCame.slice(0, 6).map((x) => `“${x}”`).join(", ")}${i.dataCame.length > 6 ? ` and ${i.dataCame.length - 6} more` : ""}`] : [])]).map((l) => `      ${l}`)].join("\n");
   };

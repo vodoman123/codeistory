@@ -261,11 +261,12 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
     for (const s of sides) mkdirSync(dirname(s));
     say("Copying the app as it was and as it is now…");
     const { stale } = checkout(repo, range.base, sides[0], notes);
-    if (range.head) checkout(repo, range.head, sides[1], []);
-    else {
-      copyRepo(repo, sides[1]);
-      if (!existsSync(join(sides[1], ".git"))) gitlog.git(sides[1], ["init", "--quiet"]); // a worktree's isn't copied
-    }
+    const asItIs = (side: string) => {
+      if (range.head) return void checkout(repo, range.head, side, []);
+      copyRepo(repo, side);
+      if (!existsSync(join(side, ".git"))) gitlog.git(side, ["init", "--quiet"]); // a worktree's isn't copied
+    };
+    asItIs(sides[1]);
     if (stale && how.install) {
       say("Installing the packages it had then…");
       const r = await run(how.install, join(sides[0], how.cwd ?? ""), 15 * 60_000);
@@ -276,8 +277,7 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
     const held = async () => {
       const side = join(dir, "held", basename(repo));
       mkdirSync(dirname(side));
-      if (range.head) checkout(repo, range.head, side, []);
-      else copyRepo(repo, side);
+      asItIs(side);
       return side;
     };
     const taken = how.start ? await photograph(repo, sides, cfg, opts, notes, say, (a) => (app = a), range.base, held) : await fromTests(sides, how as { run: string; images: string }, say);
