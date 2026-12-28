@@ -252,7 +252,7 @@ export async function appData(repo: string, db: DB, opts: { app?: string } = {})
   const words = reqs.filter(inChange);
   const change = sc.items.length || sc.same.length || openApi.length || words.length || sc.touched ? { open: openScreens.length + openApi.length + words.filter((r) => !agreedNow(r)).length, unasked: [...openScreens, ...openApi].filter((x) => !x.asked.length).length, screens: sc.state, api: api.state } : null;
   const what = [openScreens.length && `${openScreens.length} screen${openScreens.length === 1 ? "" : "s"}`, openApi.length && `${openApi.length} API endpoint${openApi.length === 1 ? "" : "s"}`].filter(Boolean).join(" and ");
-  if (what) inbox.push({ group: "needs", kind: "change", title: `This branch changes ${what}`, sub: `${change!.unasked ? `${change!.unasked} nobody asked for` : "all part of a changed requirement"} · agree or send each back`, req: null, criterion: null, question: null });
+  if (what) inbox.push({ group: "needs", kind: "change", title: `This branch changes ${what}`, sub: `${change!.unasked ? `${change!.unasked} nobody asked for` : "all for requirements you know"} · agree or send each back`, req: null, criterion: null, question: null });
   else if (sc.state === "stale" && sc.items.length) inbox.push({ group: "needs", kind: "change", title: "See what this branch does to the screens now", sub: `The pictures are old. ${sc.why}`, req: null, criterion: null, question: null });
   for (const r of reqs.filter((x) => x.state === "needs")) {
     if (r.status === "changed") {

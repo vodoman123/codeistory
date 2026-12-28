@@ -7,8 +7,9 @@ import { acceptView, baseOf, type AcceptView } from "./accept.ts";
 import { agreedNow, appData, inChange, type AppData } from "./app.ts";
 import { apisOf, type ApiItem, type Apis } from "./api.ts";
 import { beforeAfter } from "./beforeafter.ts";
-import { resolveRange } from "./card.ts";
+import { changeRange } from "./card.ts";
 import { todos, type Todo } from "./questions.ts";
+import { settle } from "./reviewed.ts";
 import { coversOf, screensOf, type ScreenItem, type Screens } from "./screens.ts";
 import type { DB } from "./store.ts";
 import { branchTickets } from "./tickets.ts";
@@ -19,6 +20,7 @@ export interface ChangeView {
   /** The tickets this branch names, or its changed requirements came from. null: this repo doesn't use any. */
   tickets: { key: string; title: string | null; url: string | null; reqs: string[] }[] | null;
   words: (AcceptView & { agreed: boolean })[];
+  built: { id: string; title: string; proved: number; of: number }[]; // agreed before, and built here: something below is theirs
   broken: { req: string; title: string; why: string }[]; // what was agreed and doesn't hold now
   screens: Screens;
   api: Apis;
@@ -52,17 +54,32 @@ export async function changeView(repo: string, db: DB, data?: AppData): Promise<
   for (const r of d.reqs.filter(inChange)) words.push({ ...(await acceptView(repo, db, r.id, d)), agreed: agreedNow(r) });
   const { covers } = coversOf(repo, d.reqs);
   const api = apisOf(repo, covers);
+  const screens = screensOf(repo, covers);
+  const theirs = new Set([...screens.items, ...api.items].map((i) => i.asked[0]).filter((id) => id && !words.some((w) => w.req.id === id)));
   return {
     base: { ref, branch },
     open: d.change?.open ?? 0,
     tickets: await askedIn(repo, db, d),
     words,
     broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].join(" ") || r.why })),
-    screens: screensOf(repo, covers),
+    built: d.reqs.filter((r) => theirs.has(r.id)).map((r) => ({ id: r.id, title: r.title, proved: r.proved, of: r.of })),
+    screens,
     api,
     apiLine: apiLine(api),
     todos: todos(repo, db).filter((t) => !t.done),
   };
+}
+
+/** Straight on the main branch: note what the answers were about, and once nothing is open, compare the next change with this. */
+export async function noteSettled(repo: string, db: DB): Promise<boolean> {
+  const b = baseOf(repo);
+  if (!b.branch || b.ref.split(" ")[0] !== b.branch) return false;
+  const c = (await appData(repo, db)).change;
+  if (!c) return false;
+  // pictures or an API reading that were never taken, or are old, leave something unasked
+  const done = !c.open && c.api === "ready" && c.screens !== "none" && c.screens !== "stale";
+  settle(repo, b.sha, done);
+  return done;
 }
 
 // ---------------------------------------------------------------- taking the pictures from the page
@@ -81,7 +98,7 @@ export function shoot(repo: string, push: (s: Shooting) => void): Shooting {
   set({ running: true, say: "Starting…", error: null });
   void (async () => {
     try {
-      await beforeAfter(repo, resolveRange(repo), { say: (t) => set({ running: true, say: t.trim(), error: null }) });
+      await beforeAfter(repo, changeRange(repo), { say: (t) => set({ running: true, say: t.trim(), error: null }) });
       set({ running: false, say: "", error: null });
     } catch (e) {
       set({ running: false, say: "", error: (e as Error).message });
@@ -124,7 +141,7 @@ export function apiLine(a: Apis): string {
 const where = (u: { path: string; line: number; screen: string | null }) => `${u.screen ? `the ${u.screen} screen, ` : ""}${u.path}:${u.line}`;
 
 export function renderChange(v: ChangeView): string {
-  const out = [`What this branch changes, compared with ${v.base.ref}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}`, ...(v.tickets ? [ticketsLine(v)] : [])];
+  const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   const screen = (i: ScreenItem) => {
     return `  ${mark(i.state)} ${i.screen}  ${i.what}; ${said(i)}`;
   };
@@ -145,6 +162,7 @@ export function renderChange(v: ChangeView): string {
     for (const c of w.removed) out.push(`  ${c.id} (removed): [-${c.text}-]`);
     out.push(...v.screens.items.filter((i) => i.asked[0] === w.req.id).map(screen), ...v.api.items.filter((i) => i.asked[0] === w.req.id).flatMap(api));
   }
+  for (const b of v.built) out.push("", `${b.id} ${b.title}  (agreed before, built here; ${b.proved} of ${b.of} proved)`, ...v.screens.items.filter((i) => i.asked[0] === b.id).map(screen), ...v.api.items.filter((i) => i.asked[0] === b.id).flatMap(api));
   const lost = v.api.unread.filter((u) => u.touched);
   if (v.screens.unread.length || lost.length) out.push("", "Couldn't be compared", ...v.screens.unread.map((u) => `  ${u.screen}  ${u.what}`), ...lost.map((u) => `  ${u.endpoint}  its code changed. ${u.why}`));
   const line = [screensLine(v.screens), apiLine(v.api)].filter(Boolean).join("\n");

@@ -56,6 +56,75 @@ export function bodyOf(text: string, line: number, path: string): string | null 
 
 const CHECKS = /assert|expect|should|verif|check|ensure|raise|reject|throw|fail|snapshot|XCT|waitFor|\bt\.(is|not|true|false|truthy|falsy|equal|same|ok|deep\w*|like|plan)\b|\b(equal|deepEqual|strictEqual|deepStrictEqual|notEqual|ok|is|same)\s*\(/i;
 
+/**
+ * When everything a JavaScript, TypeScript or Python test checks is inside a loop over something worked out as it runs,
+ * the test passes without checking anything if there's nothing to go over. Gives what it goes over; null when a check
+ * stands outside one, when the list is written out, or when it can't be told.
+ */
+export function onlyInLoop(repo: string, file: string, line: number): string | null {
+  if (!/\.([cm]?[jt]sx?|py)$/.test(file)) return null;
+  let text = "";
+  try {
+    text = readFileSync(join(repo, file), "utf8");
+  } catch {
+    return null;
+  }
+  const python = file.endsWith(".py");
+  const body = bodyOf(text, line, file);
+  if (body === null) return null;
+  const code = bare(body, python);
+  const whole = bare(text, python);
+  // a list written out in the file always has something in it
+  const literal = (over: string) => /^[[(]\s*[^\])\s]/.test(over) || (/^\w+$/.test(over) && new RegExp(`\\b${over}\\b[^=\\n]{0,80}=\\s*(?:Object\\.freeze\\()?[[({]\\s*[^\\])}\\s]`).test(whole)) || /^(Object\.(entries|keys|values)\()?[{[]/.test(over) || /^(range|Array\.from|Array)\b/.test(over) || listFrom(over);
+  // or one a helper in the file writes out: const at = (r) => [open(r, 1), open(r, 2)]
+  const listFrom = (o: string) => {
+    const name = /^(?:await\s+)?(\w+)\(/.exec(o)?.[1];
+    return !!name && new RegExp(`\\b${name}\\s*=\\s*(?:async\\s*)?(?:\\([^()]*\\)|\\w+)\\s*=>\\s*\\[\\s*[^\\]\\s]`).test(whole);
+  };
+  let rest = code;
+  let over: string | null = null;
+  const loop = python ? /^([ \t]*)for\s+[^\n]+?\s+in\s+([^\n]+?):[ \t]*$/m : /\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)\s+[^;()]*?\s+of\s+|([\w.()[\]]+)\.forEach\(/;
+  for (let m = loop.exec(rest), n = 0; m && n < 50; m = loop.exec(rest), n++) {
+    let end: number;
+    let list: string;
+    if (python) {
+      list = m[2].trim();
+      const after = rest.slice(m.index + m[0].length + 1).split("\n");
+      const k = after.findIndex((l) => l.trim() && /^[ \t]*/.exec(l)![0].length <= m![1].length);
+      end = m.index + m[0].length + 1 + (k < 0 ? after : after.slice(0, k)).join("\n").length;
+    } else {
+      const open = m[1] ? m.index + m[0].length - 1 : rest.indexOf("(", m.index);
+      const shut = close(rest, open);
+      if (shut < 0) return null;
+      list = m[1] ?? rest.slice(m.index + m[0].length, shut).trim();
+      end = shut + 1;
+      if (!m[1]) {
+        const b = /^\s*\{/.exec(rest.slice(end));
+        if (b) end = close(rest, end + b[0].length - 1) + 1;
+        else end += /^[^;\n]*(?:\n(?=\s*[.)])[^;\n]*)*;?/.exec(rest.slice(end))![0].length;
+        if (end <= shut) return null;
+      }
+    }
+    const inside = rest.slice(m.index, end);
+    if (literal(list)) rest = `${rest.slice(0, m.index)}${CHECKS.test(inside) ? " assert " : ""}${rest.slice(end)}`;
+    else {
+      if (CHECKS.test(inside)) over ??= list.replace(/\s+/g, " ").slice(0, 60);
+      rest = rest.slice(0, m.index) + rest.slice(end);
+    }
+  }
+  return over && !CHECKS.test(rest.split("\n").slice(python ? 1 : 0).join("\n")) ? over : null;
+}
+/** Where the bracket at `from` closes; -1 when it doesn't. */
+function close(code: string, from: number): number {
+  const pairs: Record<string, string> = { "(": ")", "{": "}", "[": "]" };
+  let depth = 0;
+  for (let i = from; i < code.length; i++) {
+    if (code[i] === code[from]) depth++;
+    else if (code[i] === pairs[code[from]] && --depth === 0) return i;
+  }
+  return -1;
+}
+
 /** Whether a test checks anything, itself or in a function it calls. When its end can't be told, it's taken to. */
 export function hasCheck(repo: string, db: DB, file: string, line: number): boolean {
   let text = "";

@@ -51,7 +51,7 @@ import { loadShots, SHOTS_DIR, type Shot } from "./shots.ts";
 import { bundleResults } from "./xcresult.ts";
 import { git, revParse, showFile } from "./gitlog.ts";
 import { UserError, type DB } from "./store.ts";
-import { hasCheck } from "./testbody.ts";
+import { hasCheck, onlyInLoop } from "./testbody.ts";
 import * as views from "./views.ts";
 
 export const REQS_DIR = "reqs";
@@ -616,10 +616,13 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
         });
         // the one that says the worst speaks for all: a fresh failure, then one that's out of date, then a pass
         const res = got.find((g) => g.status === "fail" && !g.why) ?? got.find((g) => g.why) ?? got.find((g) => g.status === "pass") ?? got[0];
-        const empty = res?.status === "pass" && !res.why && !checked(t);
+        const passed = res?.status === "pass" && !res.why;
+        const none = passed && !checked(t);
+        const over = passed && !none ? onlyInLoop(repo, t.file, t.line) : null;
+        const empty = none || !!over;
         ev.push({
           kind: "test",
-          text: `${t.name}${res ? ` ${res.status === "pass" ? "passed" : res.status === "fail" ? "failed" : "skipped"}${res.why}${empty ? ", but it has no check in it" : ""}` : " (no result yet)"}`,
+          text: `${t.name}${res ? ` ${res.status === "pass" ? "passed" : res.status === "fail" ? "failed" : "skipped"}${res.why}${none ? ", but it has no check in it" : over ? `, but all it checks is inside a loop over ${over}: with nothing in there it checks nothing. Have it check there's something first` : ""}` : " (no result yet)"}`,
           at: `${t.file}:${t.line}`,
           ok: res && !res.why && !empty ? (res.status === "pass" ? true : res.status === "fail" ? false : null) : null,
           ...(empty ? { blocks: true } : {}),

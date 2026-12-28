@@ -12,9 +12,9 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { loadScreenAnswers, recordScreen, type ScreenAnswer } from "./agreed.ts";
 import { appFiles, leftOut, OUT_DIR, what, type BeforeAfter, type Compared, type Verdict } from "./beforeafter.ts";
-import { resolveRange } from "./card.ts";
+import { changeRange } from "./card.ts";
 import * as gitlog from "./gitlog.ts";
-import { coverage, reqsEdited } from "./reqs.ts";
+import { coverage, reqAt, reqsEdited } from "./reqs.ts";
 import { baseOf } from "./basetests.ts";
 import { loadConfig } from "./shots.ts";
 import { UserError, type DB } from "./store.ts";
@@ -51,15 +51,22 @@ export interface Screens {
   touched: number; // app files this branch changes
 }
 
-export type Covers = { id: string; title: string; flows: { name: string; app?: string | null }[]; changed: boolean };
+export type Covers = { id: string; title: string; flows: { name: string; app?: string | null }[]; changed: boolean; planned: string[] | null };
+/** Who asked for something: a requirement this change rewords, or, for something new, one agreed before that hadn't been built. */
+export function askers(covering: Covers[], isNew: boolean, names: string[]): Covers[] {
+  return covering.filter((r) => r.changed || (isNew && !!r.planned && (!r.planned.length || r.planned.some((n) => names.includes(n)))));
+}
+/** That, in words. */
+export const partOf = (asked: Covers[]) => `${asked.some((r) => r.changed) ? "Part of" : "Built for"} ${asked.map((r) => `${r.id} ${r.title}`).join(", ")}`;
 
 /** Requirements by the screens they cover, and whether this branch changed their words. */
 export function coversOf(repo: string, reqs: { id: string; title: string; status: string; file: string; unagreed: string[]; flows: { name: string }[]; flowsMissing?: string[] }[]): { covers: Covers[]; edited: Set<string> } {
-  const files = reqsEdited(repo, baseOf(repo));
+  const base = baseOf(repo);
+  const files = reqsEdited(repo, base);
   const edited = new Set(reqs.filter((r) => files?.has(r.file) && wordsChanged(repo, r.file)).map((r) => r.id));
   const covers = reqs
     .filter((r) => r.status !== "rejected" && r.status !== "inferred") // a draft nobody confirmed asks for nothing
-    .map((r) => ({ id: r.id, title: r.title, flows: [...r.flows, ...(r.flowsMissing ?? []).map((name) => ({ name }))], changed: r.unagreed.length > 0 || r.status === "changed" || r.status === "proposed" || edited.has(r.id) }));
+    .map((r) => ({ id: r.id, title: r.title, flows: [...r.flows, ...(r.flowsMissing ?? []).map((name) => ({ name }))], changed: r.unagreed.length > 0 || r.status === "changed" || r.status === "proposed" || edited.has(r.id), planned: files?.has(r.file) ? (reqAt(repo, base.sha, r.file)?.flows ?? null) : [...r.flows.map((f) => f.name), ...(r.flowsMissing ?? [])] }));
   return { covers, edited };
 }
 function wordsChanged(repo: string, file: string): boolean {
@@ -91,7 +98,7 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
   const res = load(repo);
   let base: string;
   try {
-    base = resolveRange(repo).base;
+    base = changeRange(repo).base;
   } catch {
     return { ...none, why: "The repository has no commits yet." };
   }
@@ -126,7 +133,7 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
 function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<string, ScreenAnswer & { said: string | null }>): ScreenItem {
   const subject = res.app ? `${res.app} ${s.screen}` : s.screen;
   const covering = reqs.filter((r) => r.flows.some((f) => f.name === `screen ${s.screen}`));
-  const asked = covering.filter((r) => r.changed);
+  const asked = askers(covering, s.verdict === "new", [`screen ${s.screen}`]);
   const print = s.verdict === "removed" ? null : (s.print ?? null);
   const a = answers.get(subject);
   // the same picture, or one that differs only in what moves by itself
@@ -143,7 +150,7 @@ function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<stri
     print,
     asked: asked.map((r) => r.id),
     why: asked.length
-      ? `Part of ${asked.map((r) => `${r.id} ${r.title}`).join(", ")}`
+      ? partOf(asked)
       : covering.length
         ? `${covering.map((r) => r.id).join(", ")} cover${covering.length === 1 ? "s" : ""} this screen, and ${covering.length === 1 ? "its" : "their"} words didn't change`
         : res.opened

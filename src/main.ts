@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import * as gitlog from "./gitlog.ts";
 import { backtest, renderBacktest, saveReport } from "./backtest.ts";
-import { buildCard, renderCard, resolveRange } from "./card.ts";
+import { buildCard, changeRange, renderCard, resolveRange } from "./card.ts";
 import { e2eFlow, renderE2E, type FlowStart } from "./e2e.ts";
 import { flowOf, renderFlow } from "./flow.ts";
 import { build } from "./indexer.ts";
@@ -781,7 +781,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "before-after": {
       const { beforeAfter, renderBeforeAfter } = await import("./beforeafter.ts");
-      const r = await beforeAfter(repo, resolveRange(repo, rest[0]), { screens: values.screen, app: values.app, allowRemote: values["allow-remote"], say: (s) => process.stderr.write(s + "\n") });
+      const r = await beforeAfter(repo, changeRange(repo, rest[0]), { screens: values.screen, app: values.app, allowRemote: values["allow-remote"], say: (s) => process.stderr.write(s + "\n") });
       if (values.json) printJson(r);
       else print(`\n${renderBeforeAfter(r)}`);
       return 0;

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { loadApiAnswers, recordApi, type ApiAnswer } from "./agreed.ts";
 import { appOf, loadWorkspace } from "./apps.ts";
 import { appFiles } from "./beforeafter.ts";
-import { resolveRange } from "./card.ts";
+import { changeRange } from "./card.ts";
 import { Reader, type Answer, type Contract, type Fields, type Taken } from "./contract.ts";
 import { collectEntries, type Entry } from "./entries.ts";
 import * as gitlog from "./gitlog.ts";
@@ -23,7 +23,7 @@ import { entryUrls } from "./mounts.ts";
 import { oneOf, partsOf, readSpec, SPEC_FILE } from "./openapi.ts";
 import { initParsers, isSourcePath, isTestPath, parseFile, type FileFacts } from "./parse.ts";
 import { coverage } from "./reqs.ts";
-import { coversOf, type Covers } from "./screens.ts";
+import { askers, partOf, coversOf, type Covers } from "./screens.ts";
 import { UserError, type DB } from "./store.ts";
 
 export interface Use {
@@ -414,7 +414,7 @@ export interface Apis {
 
 function keyNow(repo: string): { key: string; base: string; touched: number } | null {
   try {
-    const { base } = resolveRange(repo);
+    const { base } = changeRange(repo);
     const files = appFiles(repo, base);
     return { key: createHash("sha256").update(JSON.stringify([VERSION, base, files])).digest("hex").slice(0, 16), base, touched: Object.keys(files).length };
   } catch {
@@ -465,7 +465,7 @@ function itemOf(d: ApiDiff, reqs: Covers[], answers: Map<string, ApiAnswer & { s
   const subject = d.app ? `${d.app} ${d.endpoint}` : d.endpoint;
   const print = createHash("sha256").update(JSON.stringify([d.verdict, ...d.changes.map((c) => c.text).sort()])).digest("hex").slice(0, 16);
   const covering = reqs.filter((r) => r.flows.some((f) => d.names.includes(f.name)));
-  const asked = covering.filter((r) => r.changed);
+  const asked = askers(covering, d.verdict === "new", d.names);
   const a = answers.get(subject);
   const holds = a?.after === print;
   const ids = covering.map((r) => r.id).join(", ");
@@ -474,7 +474,7 @@ function itemOf(d: ApiDiff, reqs: Covers[], answers: Map<string, ApiAnswer & { s
     subject,
     print,
     asked: asked.map((r) => r.id),
-    why: asked.length ? `Part of ${asked.map((r) => `${r.id} ${r.title}`).join(", ")}` : covering.length ? `${ids} cover${covering.length === 1 ? "s" : ""} this endpoint, and ${covering.length === 1 ? "its" : "their"} words didn't change` : "No requirement covers this endpoint",
+    why: asked.length ? partOf(asked) : covering.length ? `${ids} cover${covering.length === 1 ? "s" : ""} this endpoint, and ${covering.length === 1 ? "its" : "their"} words didn't change` : "No requirement covers this endpoint",
     state: holds ? a!.decision : "open",
     by: holds ? a!.by : null,
     note: holds && a!.decision === "agreed" ? null : (a?.said ?? null),

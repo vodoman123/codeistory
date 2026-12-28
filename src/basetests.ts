@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Agreed } from "./agreed.ts";
 import { showFile } from "./gitlog.ts";
+import { lastReviewed } from "./reviewed.ts";
 import { copyRepo } from "./noticed.ts";
 import { isTestPath } from "./parse.ts";
 import { inputsOf, namedIn, reqAt, reqsEdited, resultsOf, testIn, testsNaming, type Inputs, type Req, type TestRef } from "./reqs.ts";
@@ -30,7 +31,7 @@ export interface BaseRef {
   branch: string | null;
 }
 const mergeBases = new Map<string, string | null>(); // two commits' merge base never changes
-/** Where this branch started from: the merge base with the default branch (or HEAD on it). */
+/** Where this branch started from: the merge base with the default branch. On that branch itself, what its open answers are about (src/reviewed.ts), or HEAD. */
 export function baseOf(repo: string): BaseRef {
   const [head, name] = (git(repo, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]) ?? "").split("\n");
   if (!head || !name) return { ref: "HEAD", sha: "HEAD", branch: null }; // no commits yet
@@ -44,6 +45,10 @@ export function baseOf(repo: string): BaseRef {
     const key = `${head} ${sha}`;
     if (!mergeBases.has(key)) mergeBases.set(key, git(repo, ["merge-base", head, sha]));
     const mb = mergeBases.get(key);
+    if (mb && name === ref && mb === head) {
+      const seen = lastReviewed(repo, head);
+      if (seen && seen.sha !== head) return { ref: `${ref} as of ${seen.at} (${seen.sha.slice(0, 7)})`, sha: seen.sha, branch: name };
+    }
     if (mb) return { ref, sha: mb, branch: name };
   }
   return { ref: "HEAD", sha: head, branch: name };
