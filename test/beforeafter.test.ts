@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { beforeAfter, renderBeforeAfter } from "../src/beforeafter.ts";
+import { beforeAfter, dataFiles, saysNow, renderBeforeAfter } from "../src/beforeafter.ts";
 import { resolveRange } from "../src/card.ts";
 import { initParsers } from "../src/parse.ts";
 import { difference, readPng, sideBySide, writePng, type Picture } from "../src/png.ts";
@@ -193,4 +193,48 @@ export const chromium = { launch: async () => ({ newContext: async () => ({ newP
   assert.doesNotMatch(execFileSync("ps", ["-axo", "command"], { encoding: "utf8" }), /cis-test-server\.mjs \d+/);
   write({ "codeistory.shots.json": JSON.stringify({ apps: { web: "http://localhost:1" }, compare: { start: "echo broken; exit 3" } }) });
   await assert.rejects(beforeAfter(r, resolveRange(r), { wait: 5 }), /stopped before it answered:[^]*broken/);
+});
+
+test("before-after: demo data that changed is told apart from the app's own changes", async () => {
+  const pageOf = (t: string) => `export default function Page() { return "${t}"; }\n`;
+  const start = "npm run -s seed && node cis-test-server.mjs {port}";
+  const { r, write } = repo({
+    "package.json": '{"name":"web","dependencies":{"next":"15"},"scripts":{"seed":"node scripts/seed.mjs --fresh"}}',
+    "app/page.tsx": pageOf("desk "),
+    "app/pricing/page.tsx": pageOf("price "),
+    "app/about/page.tsx": pageOf("about"),
+    "scripts/seed.mjs": 'import fs from "node:fs"; fs.writeFileSync("data.txt", "4 h");\n',
+    ".gitignore": "node_modules\n.codeistory\ndata.txt\n",
+    "cis-test-server.mjs": `import http from "node:http"; import fs from "node:fs";
+http.createServer((q, s) => { const f = "app" + (q.url === "/" ? "" : q.url) + "/page.tsx"; const t = /"(.*)"/.exec(fs.readFileSync(f, "utf8"))[1]; s.end(t.endsWith(" ") ? t + fs.readFileSync("data.txt", "utf8") : t); }).listen(process.argv[2]);`,
+    "codeistory.shots.json": JSON.stringify({ apps: { web: "http://localhost:1" }, compare: { start } }),
+  });
+  assert.deepEqual(dataFiles(r, { start }), ["scripts/seed.mjs"]);
+  assert.deepEqual(dataFiles(r, { start: "node scripts/seed.mjs" }), [], "what runs last is the app");
+  assert.deepEqual(dataFiles(r, { start, data: [] }), []);
+  write({
+    "node_modules/playwright/package.json": '{"name":"playwright","type":"module"}',
+    "node_modules/playwright/index.mjs": `import { writeFileSync } from "node:fs";
+import { writePng } from ${JSON.stringify(new URL("../src/png.ts", import.meta.url).href)};
+const page = () => { let text = "", at = ""; return { on() {}, async goto(u) { at = u; text = await (await fetch(u)).text(); return { status: () => 200 }; }, async waitForLoadState() {}, async evaluate() {}, url: () => at, title: async () => text,
+  async screenshot({ path }) { writeFileSync(path, writePng({ width: 40, height: 40, data: Buffer.from(Array.from({ length: 6400 }, (_, i) => (i % 4 === 3 ? 255 : (text.length * 20) % 256))) })); } }; };
+export const chromium = { launch: async () => ({ newContext: async () => ({ newPage: async () => page(), close: async () => {} }), close: async () => {} }) };`,
+    "scripts/seed.mjs": 'import fs from "node:fs"; fs.writeFileSync("data.txt", "14 h");\n',
+    "app/pricing/page.tsx": pageOf("new price "),
+  });
+  const res = await beforeAfter(r, resolveRange(r), { wait: 30 });
+  assert.deepEqual(res.screens.map((s) => [s.screen, s.verdict, s.held?.same]).sort(), [["/", "changed", true], ["/about", "same", undefined], ["/pricing", "changed", false]]);
+  assert.match(res.notes.join(), /demo data changed too \(scripts\/seed\.mjs\): the new version was also run/);
+  assert.match(renderBeforeAfter(res), /Looks as it did before when the demo data is as it was/);
+  assert.match(readFileSync(join(r, "scripts/seed.mjs"), "utf8"), /14 h/, "the repo isn't touched");
+  // the old data doesn't work with the new version: said, and nothing is claimed
+  write({ "cis-test-server.mjs": readFileSync(join(r, "cis-test-server.mjs"), "utf8") + '\nif (fs.readFileSync("data.txt", "utf8") === "4 h") process.exit(1);\n' });
+  const no = await beforeAfter(r, resolveRange(r), { wait: 30 });
+  assert.match(no.notes.join(), /couldn't be run with it as it was/);
+  assert.ok(no.screens.every((s) => !s.held));
+});
+
+test("what a screen says: the new demo data's lines are apart", () => {
+  const s = { gone: ["8 h", "Backups"], came: ["Change the plan", "$120 an hour"], held: { same: false, gone: ["8 h"], came: ["Change the plan", "4 h"] } };
+  assert.deepEqual(saysNow(s), ["No longer says “8 h”", "Now says “Change the plan”", "Now says, with the new demo data: “$120 an hour”"]);
 });

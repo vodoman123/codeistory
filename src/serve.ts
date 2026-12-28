@@ -244,10 +244,10 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
             const B = await import("./builder.ts");
             return send(res, 200, "application/json", JSON.stringify(B.stopBuild(repo)));
           }
-          const ab = /^\/api\/reqs\/(R-\d+)\/(accept|sendback)$/.exec(url.pathname);
+          const ab = /^\/api\/reqs\/(R-\d+)\/(accept|sendback|open)$/.exec(url.pathname);
           if (ab) {
             const A = await import("./accept.ts");
-            const said = ab[2] === "accept" ? A.accept(repo, db, ab[1], b.seen) : A.sendBack(repo, db, ab[1], String(b.note ?? ""));
+            const said = ab[2] === "accept" ? A.accept(repo, db, ab[1], b.seen) : ab[2] === "open" ? A.settleOpen(repo, db, ab[1], String(b.item ?? ""), String(b.answer ?? "")) : A.sendBack(repo, db, ab[1], String(b.note ?? ""));
             noteSoon();
             return send(res, 200, "application/json", JSON.stringify(said));
           }

@@ -150,6 +150,9 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
   features, and says whether a test was written since they met. Two features built one after the other count when each
   commit brings its requirement's words and its code. Read from `git blame`, so it doesn't see two features that meet in the
   data without touching the same function, nor whose code it was when a branch's commits were squashed together.
+- **Left open for you.** What came up while it was built and nobody decided: who isn't told, what happens to people who
+  already use it. The agent writes these under `## Left open` in the requirement's file, a line each. Answer one and it's the
+  agent's next instruction; **Leave it as it is** keeps a note that you said so. They aren't part of the words you agree to.
 - **Values that changed in the code.** A limit, a price, how long something lasts, a switch: `DAYS is 365, was 14`, and
   whose code uses it. These needn't show on any screen, and tests rarely say them. There's nothing to agree to; **Not
   this** sends back the requirement it belongs to. Sample data, scripts and sizes in the layout aren't listed.

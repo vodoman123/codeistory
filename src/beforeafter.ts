@@ -54,6 +54,7 @@ export interface Compared {
   printBefore?: string;
   gone?: string[]; // what the screen said before and doesn't now, line by line
   came?: string[]; // and the other way round
+  held?: { same: boolean; came: string[]; gone: string[] }; // the new version with the demo data as it was: looks as it did before, or what's different then
   like?: string; // the last answered picture, when this one differs only in what moves by itself
 }
 export interface BeforeAfter {
@@ -79,6 +80,7 @@ export interface Taken {
   note?: string;
   words?: string[]; // what it says
   wordsAgain?: string[];
+  held?: { file: string; words?: string[] }; // the new version, with the demo data as it was
 }
 
 /** The lines on one screen and not on the other, leaving out what differs each time a screen is opened. */
@@ -213,6 +215,23 @@ export interface Options {
   say?: (s: string) => void;
 }
 
+/**
+ * The demo data: files that `start` names in what it runs before the app itself (`npm run seed && npm run dev`), or the
+ * ones listed as "data" under "compare". A migration isn't data: it's part of what changed.
+ */
+export function dataFiles(side: string, how: NonNullable<ShotsConfig["compare"]>): string[] {
+  if (how.data) return how.data;
+  const cwd = join(side, how.cwd ?? "");
+  let scripts: Record<string, string> = {};
+  try {
+    scripts = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).scripts ?? {};
+  } catch {}
+  const spelled = (step: string, deep = 0): string => (deep > 2 ? step : step.replace(/\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:-\S+\s+)*([\w:.-]+)/g, (all, name) => (scripts[name] ? spelled(scripts[name], deep + 1) : all)));
+  const steps = (how.start ?? "").split(/&&|;/).slice(0, -1).map((s) => spelled(s)).join(" ");
+  const files = steps.split(/[\s'"=]+/).filter((t) => /\.\w+$/.test(t) && !/migrat|node_modules/i.test(t)).map((t) => relative(side, resolve(cwd, t)));
+  return [...new Set(files)].filter((f) => !f.startsWith("..") && existsSync(join(side, f)) && statSync(join(side, f)).isFile());
+}
+
 export async function beforeAfter(repo: string, range: CardRange, opts: Options = {}): Promise<BeforeAfter> {
   const at = Date.now();
   const files = range.head ? undefined : appFiles(repo, range.base); // before copying: an edit meanwhile makes them old
@@ -254,7 +273,14 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
     } else if (stale) notes[notes.length - 1] += ` Both sides ran with today's; set "install" (such as "npm ci") under "compare" if that matters.`;
 
     let app: string | null = null;
-    const taken = how.start ? await photograph(repo, sides, cfg, opts, notes, say, (a) => (app = a), range.base) : await fromTests(sides, how as { run: string; images: string }, say);
+    const held = async () => {
+      const side = join(dir, "held", basename(repo));
+      mkdirSync(dirname(side));
+      if (range.head) checkout(repo, range.head, side, []);
+      else copyRepo(repo, side);
+      return side;
+    };
+    const taken = how.start ? await photograph(repo, sides, cfg, opts, notes, say, (a) => (app = a), range.base, held) : await fromTests(sides, how as { run: string; images: string }, say);
     say("Comparing…");
     return report(repo, range, taken, how, notes, at, { app, only: opts.screens, files });
   } finally {
@@ -265,12 +291,15 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
 }
 
 /** A web app: start each side in turn on the same port, and open every screen. */
-async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts: Options, notes: string[], say: (s: string) => void, ran: (app: string) => void, base: string): Promise<Taken[][]> {
+async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts: Options, notes: string[], say: (s: string) => void, ran: (app: string) => void, base: string, another: () => Promise<string>): Promise<Taken[][]> {
   const how = cfg.compare!;
   const apps = Object.keys(cfg.apps ?? {});
   const port = await freePort();
   const taken: Taken[][] = [];
   const key = beforeKey(sides[0], base, cfg, opts);
+  let name = "";
+  const onPort = (side: string, app: string) => writeFileSync(join(side, CONFIG_FILE), JSON.stringify({ ...cfg, apps: { ...cfg.apps, [app]: `http://localhost:${port}` } }));
+  const shoot = async (side: string, db: ReturnType<typeof connect>, app: string, screens?: string[], signedIn?: Set<string>) => (await takeShots(side, db, { signedIn, only: "screens", app, screens, still: true, allowRemote: opts.allowRemote, playwright: opts.playwright ?? process.env.CIS_PLAYWRIGHT ?? repo })).shots;
   for (const [i, side] of sides.entries()) {
     const kept = i || opts.fresh ? null : loadBefore(repo, key);
     if (kept) {
@@ -304,12 +333,12 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
         }
         throw new UserError(`No screens in '${app}'. With screens: ${withScreens.join(", ") || "none"}`);
       }
-      ran(app);
-      writeFileSync(join(side, CONFIG_FILE), JSON.stringify({ ...cfg, apps: { ...cfg.apps, [app]: `http://localhost:${port}` } }));
+      ran((name = app));
+      onPort(side, app);
       const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180);
       try {
         // the repo's own Playwright, for the side that may not have it yet
-        const take = async (signedIn?: Set<string>) => (await takeShots(side, db, { signedIn, only: "screens", app, screens: opts.screens, still: true, allowRemote: opts.allowRemote, playwright: opts.playwright ?? process.env.CIS_PLAYWRIGHT ?? repo })).shots;
+        const take = (signedIn?: Set<string>) => shoot(side, db, app, opts.screens, signedIn);
         const shots = await take().catch((e) => {
           if (!i && opts.screens?.length && /^Nothing to capture/.test((e as Error).message)) return [] as Shot[]; // a new screen
           throw e;
@@ -330,9 +359,46 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
       db.close();
     }
   }
+  await withOldData();
   const others = apps.filter((a) => a !== (opts.app ?? how.app) && cfg.apps![a]);
   if (others.length > 0 && apps.length > 1) notes.push(`Only one app was run from each version. Anything else it talks to was the same for both.`);
   return taken;
+
+  /** Demo data that changed makes screens look different too: the new version is run once more with it as it was. */
+  async function withOldData() {
+    const [before, after] = taken;
+    const data = dataFiles(sides[1], how).filter((f) => {
+      const was = gitlog.showFile(repo, base, f);
+      return was !== null && was !== readFileSync(join(sides[1], f), "utf8");
+    });
+    const same = (a: string, b: string) => readFileSync(a).equals(readFileSync(b));
+    const differ = after.filter((a) => { const b = before.find((t) => t.screen === a.screen); return a.file && b?.file && !(b.status && b.status >= 400) && existsSync(b.file) && !same(a.file, b.file); });
+    if (!data.length || !differ.length) return;
+    say(`Running it once more with the demo data as it was (${data.join(", ")})…`);
+    try {
+      const side = await another();
+      for (const f of data) writeFileSync(join(side, f), gitlog.showFile(repo, base, f)!);
+      await build(side, {});
+      const db = connect(side);
+      try {
+        onPort(side, name);
+        const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180);
+        try {
+          for (const s of await shoot(side, db, name, [...new Set(differ.map((d) => d.screen.split(STATE)[0]))])) {
+            const a = differ.find((d) => d.screen === shotName(s));
+            if (a && s.image && !(s.status && s.status >= 400)) a.held = { file: join(side, SHOTS_DIR, s.image), words: s.words };
+          }
+        } finally {
+          await server.stop();
+        }
+      } finally {
+        db.close();
+      }
+      notes.push(`The demo data changed too (${data.join(", ")}): the new version was also run with it as it was, to tell the two apart.`);
+    } catch (e) {
+      notes.push(`The demo data changed too (${data.join(", ")}), and the new version couldn't be run with it as it was, so a screen may look different only for that: ${(e as Error).message.split("\n")[0]}`);
+    }
+  }
 }
 
 const BEFORE = join(".codeistory", "before-kept");
@@ -440,6 +506,9 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
         const d = difference(pb, pa, { moving: newly ? null : again, ignoreTop });
         c.verdict = d.pixels >= 20 ? "changed" : "same"; // fewer is a stray edge, not something a person would see
         [c.share, c.box] = [d.share, d.box];
+        const old = c.verdict === "changed" && a!.held ? readPng(readFileSync(a!.held.file)) : null;
+        // it was looked at once, so nothing is left out as moving by itself: at worst it's said to differ
+        if (old) c.held = { same: difference(pb, old, { ignoreTop }).pixels < 20, came: b!.words ? linesOnly({ screen, ...a!.held! }, b!) : [], gone: b!.words ? linesOnly(b!, { screen, ...a!.held! }) : [] };
         // answered already? The same screen can come out a little different when part of it moves
         const said = answers.get(of.app ? `${of.app} ${screen}` : screen)?.last?.after;
         const kept = said ? keptPicture(repo, said, extname(c.after)) : null;
@@ -497,10 +566,21 @@ export function what(s: Compared): string {
   return [s.verdict === "changed" ? `${pct} of it changed` : s.verdict, ...(s.moves ? ["part of it moves by itself and wasn't counted"] : []), ...s.notes].join("; ");
 }
 
+export const ONLY_DATA = "Looks as it did before when the demo data is as it was. Only something that shows with the new data could be new here.";
+/** What's different on a screen, apart from what only the new demo data brings. */
+export function byData(s: { gone?: string[]; came?: string[]; held?: Compared["held"] }): { only: boolean; gone: string[]; came: string[]; data: string[] } {
+  const [gone, came] = [s.gone ?? [], s.came ?? []];
+  if (!s.held) return { only: false, gone, came, data: [] };
+  const h = s.held;
+  return { only: h.same, gone: gone.filter((l) => h.gone.includes(l)), came: came.filter((l) => h.came.includes(l)), data: came.filter((l) => !h.came.includes(l)) };
+}
+
 /** What a changed screen says no longer, and what it says now, each in a line. */
-export function saysNow(s: { gone?: string[]; came?: string[] }): string[] {
+export function saysNow(s: { gone?: string[]; came?: string[]; held?: Compared["held"] }): string[] {
   const list = (ls: string[]) => ls.slice(0, 12).map((l) => `“${l.length > 100 ? `${l.slice(0, 99)}…` : l}”`).join(", ") + (ls.length > 12 ? ` and ${ls.length - 12} more` : "");
-  return [...(s.gone?.length ? [`No longer says ${list(s.gone)}`] : []), ...(s.came?.length ? [`Now says ${list(s.came)}`] : [])];
+  const p = byData(s);
+  if (p.only) return [ONLY_DATA];
+  return [...(p.gone.length ? [`No longer says ${list(p.gone)}`] : []), ...(p.came.length ? [`Now says ${list(p.came)}`] : []), ...(p.data.length ? [`Now says, with the new demo data: ${list(p.data)}`] : [])];
 }
 
 export function renderBeforeAfter(r: BeforeAfter): string {

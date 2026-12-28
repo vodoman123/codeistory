@@ -79,6 +79,7 @@ export interface Req {
   outcome: string;
   why: string;
   notes: string;
+  leftOpen?: string[]; // what whoever built it noticed and didn't decide, for a person
   criteria: Criterion[];
   path: string; // repo-relative file
   // from a tracker (#63): where it came from, what the tracker says, and the text it was last synced from
@@ -163,9 +164,21 @@ export function parseReq(text: string, path: string): Req {
     outcome: sections.get("") ?? "",
     why: sections.get("why") ?? "",
     notes: sections.get("notes") ?? "",
+    ...(sections.get("left open") ? { leftOpen: bullets(sections.get("left open")!) } : {}),
     criteria,
     path,
   };
+}
+
+/** A list's items, each on one line however it was wrapped. */
+function bullets(text: string): string[] {
+  const out: string[] = [];
+  for (const l of text.split("\n")) {
+    const b = /^[-*]\s+(.*)$/.exec(l);
+    if (b) out.push(b[1].trim());
+    else if (l.trim()) out.length ? (out[out.length - 1] += ` ${l.trim()}`) : out.push(l.trim());
+  }
+  return out.filter(Boolean);
 }
 
 export function renderReq(r: Req): string {
@@ -188,6 +201,7 @@ export function renderReq(r: Req): string {
     if (c.tests.length) L.push(`  - tests: ${c.tests.join(", ")}`);
   }
   L.push("");
+  if (r.leftOpen?.length) L.push("## Left open", "", ...r.leftOpen.map((x) => `- ${x}`), "");
   if (r.notes.trim()) L.push("## Notes", "", r.notes.trim(), "");
   return L.join("\n");
 }
@@ -1017,6 +1031,7 @@ export function renderOne(r: Coverage["reqs"][number]): string {
     "",
     ...(r.outcome.trim() ? [r.outcome.trim(), ""] : []),
     ...r.criteria.flatMap((c) => [`${mark(c.state)} ${c.id} ${c.text}`, ...c.evidence.map((e) => `      ${e.kind}: ${e.text}${e.said ? `. It stopped at: ${e.said}` : ""}${e.at ? `  ${e.at}` : ""}`)]),
+    ...(r.leftOpen?.length ? ["", "Left open:", ...r.leftOpen.map((x) => `  ? ${x}`)] : []),
     "",
     `Flows: ${[...r.flowsFound.map((f) => `${f.name}  ${f.path}:${f.line}`), ...r.flowsMissing.map((f) => `${f}  (${r.gone.includes(f) ? "gone" : "not built yet, or renamed"})`)].join("\n       ") || "none"}`,
   ].join("\n");

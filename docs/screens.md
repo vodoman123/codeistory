@@ -43,6 +43,13 @@ the screen counts as changed, so that a person sees it. With UI tests, only the 
 and their clock stopped. If your UI tests are slow, `"once": true` skips the second take, but then whatever moves or is
 random shows as a change.
 
+Demo data makes screens look different too. When `start` runs a script before the app (`npm run seed && npm run dev -- …`)
+and this branch changed that script, the new version is run once more with the script as it was, for the screens that look
+different. One that then looks as it did before is marked **Demo data** and comes last; on the others, what's only there
+with the new data is listed apart. A new feature may show only with the new data, so these still wait for an answer.
+`"data": ["fixtures/demo.json"]` names other files to put back; `"data": []` turns it off. If the new version can't run
+with the old data, the result says so.
+
 The version before stays the same while you work on a branch, so its pictures are used again for an hour, unless its
 configuration, packages or `.env` files changed. The result says so; `cis before-after --fresh` takes them again, and so
 does **Take the pictures** on the page. Use it when the data the app shows has changed since.

@@ -63,6 +63,7 @@ export interface AppReq {
   flows: { name: string; kind: string; path: string; line: number; screen: string | null; bad: boolean }[];
   flowsMissing: string[];
   unagreed: string[]; // words nobody has agreed to
+  leftOpen: string[]; // what whoever built it didn't decide
   editedTests: string[]; // what the main branch's version of a test edited here says, until a person agrees to the edit
   edited: boolean; // its words differ from the base branch's
   hash: string; // of its flows' code
@@ -229,6 +230,7 @@ function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; h
     criteria,
     alarms: r.alarms,
     metric: r.metric ?? null,
+    leftOpen: r.leftOpen ?? [],
     file: r.path,
     asks: [],
     answers: [],

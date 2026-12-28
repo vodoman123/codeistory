@@ -964,7 +964,7 @@ main{flex:1;min-height:0;display:flex}
   }
   function screenCard(s, stale) {
     var b = el("div", "chg"), h = el("div", "chg-h");
-    add(h, el("b", null, s.called || s.screen), s.called ? el("code", "muted", s.screen) : null, el("span", "tag2", s.verdict === "new" ? "New screen" : s.verdict === "removed" ? "Removed" : "Changed"), el("span", "cwhy", s.verdict === "changed" ? (s.gone.length + s.came.length ? s.what.replace(/^[\d.]+% of it changed(; )?/, "") : s.what) : s.what.replace(/^(new|removed)(; )?/, ""))); b.appendChild(h);
+    add(h, el("b", null, s.called || s.screen), s.called ? el("code", "muted", s.screen) : null, el("span", "tag2", s.verdict === "new" ? "New screen" : s.verdict === "removed" ? "Removed" : s.dataOnly ? "Demo data" : "Changed"), el("span", "cwhy", s.verdict === "changed" ? (s.gone.length + s.came.length ? s.what.replace(/^[\d.]+% of it changed(; )?/, "") : s.what) : s.what.replace(/^(new|removed)(; )?/, ""))); b.appendChild(h);
     if (!s.asked.length) b.appendChild(el("div", "cwhy", s.why + "."));
     if (s.asked.length > 1) { var too = el("div", "cwhy", "Also in " + s.asked.slice(1).join(", ")); too.title = s.why; b.appendChild(too); }
     var ver = "?v=" + encodeURIComponent(s.print || s.screen);
@@ -981,7 +981,8 @@ main{flex:1;min-height:0;display:flex}
       g.onload = function () { if (s.box) closeUp(c, g, s.box, s.web); };
       g.src = src; c.onclick = function () { zoom(s.web || s.verdict === "new" ? src : whole || src, s.web); }; col.appendChild(add(c, g));
     });
-    [["No longer says", s.gone, "del"], ["Now says", s.came, "ins"]].forEach(function (x) {
+    if (s.dataOnly) b.appendChild(el("div", "says", "Looks as it did before when the demo data is as it was. Only something that shows with the new data could be new here."));
+    [["No longer says", s.gone, "del"], ["Now says", s.came, "ins"], ["Now says, with the new demo data", s.dataCame, "span"]].forEach(function (x) {
       if (!x[1].length) return;
       var p = el("div", "says"); p.appendChild(el("span", "muted", x[0] + " "));
       var put = function (l) { p.appendChild(el(x[2], null, l)); p.appendChild(document.createTextNode(" ")); };
@@ -1079,7 +1080,7 @@ main{flex:1;min-height:0;display:flex}
       m.innerHTML = ""; m.appendChild(sc);
       if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
       var S = v.screens, A = v.api, stale = S.state !== "ready", brokenN = v.broken.reduce(function (n, b) { return n + Math.max(b.ids.length, 1); }, 0), partToo = A.items.filter(function (i) { return i.asked.length && i.state === "open"; }).length;
-      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" + (partToo ? ", " + (partToo === v.open ? "all" : partToo) + " of them for an engineer" : "") : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "") + (v.broken.length ? " · " + brokenN + (brokenN === 1 ? " thing agreed before doesn't hold now" : " things agreed before don't hold now") : "")), v.open ? el("p", "muted", "Your answers are saved under the name git has here: " + v.as + ".") : null);
+      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" + (partToo ? ", " + (partToo === v.open ? "all" : partToo) + " of them for an engineer" : "") : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "") + (v.leftOpen.length ? " · " + v.leftOpen.length + " left open for you" : "") + (v.broken.length ? " · " + brokenN + (brokenN === 1 ? " thing agreed before doesn't hold now" : " things agreed before don't hold now") : "")), v.open ? el("p", "muted", "Your answers are saved under the name git has here: " + v.as + ".") : null);
       if (v.tickets) {
         var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
         v.tickets.forEach(function (t, i) {
@@ -1127,6 +1128,18 @@ main{flex:1;min-height:0;display:flex}
           w.appendChild(add(c, add(row, no, lk, what))); });
       }
       if (existing) { section("This changes data that's already stored"); w.appendChild(el("p", null, "Putting the old code back doesn't undo it. Before it goes out, ask whether it was tried on a copy of the real data. What it does is under For an engineer, below.")); }
+      if (v.leftOpen.length) {
+        section("Left open for you", "What came up while this was built, and wasn't decided.");
+        v.leftOpen.forEach(function (x) {
+          var c = add(el("div", "chg"), el("div", null, x.text), el("div", "cwhy", x.req + " " + x.title));
+          var row = el("div", "answer"), what = el("input", "note"), send = el("button", "btn", "Send"), leave = el("button", "btn ghost", "Leave it as it is");
+          what.placeholder = "What should happen? The agent gets it as its next instruction"; what.setAttribute("aria-label", "What should happen: " + x.text);
+          var say = function (text, done) { send.disabled = leave.disabled = true; answered(api("/api/reqs/" + x.req + "/open", { item: x.text, answer: text }), done); };
+          send.onclick = function () { if (!what.value.trim()) { what.focus(); return; } say(what.value.trim(), "Sent to the agent"); };
+          leave.onclick = function () { say("", "Left as it is"); };
+          w.appendChild(add(c, add(row, send, leave, what)));
+        });
+      }
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
       if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
       if (v.shared.length) {
