@@ -1,6 +1,8 @@
 /** Git facts: tracked files, per-file commit history, and per-line blame. */
 
 import { execFile, execFileSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -34,9 +36,49 @@ export function git(repo: string, args: string[], check = true): string {
   }
 }
 
+/** What a repo's branches point at, read from its files: the same until one of them moves. Null when it can't be told that way. */
+const dirs = new Map<string, [string, string] | null>();
+function refsNow(repo: string): string | null {
+  if (!dirs.has(repo)) {
+    const [own, shared] = git(repo, ["rev-parse", "--absolute-git-dir", "--git-common-dir"], false).trim().split("\n");
+    dirs.set(repo, own && shared && !existsSync(join(resolve(repo, shared), "reftable")) ? [own, resolve(repo, shared)] : null);
+  }
+  const d = dirs.get(repo);
+  if (!d) return null;
+  const read = (p: string) => {
+    try {
+      return readFileSync(p, "utf8").trim();
+    } catch {
+      return "";
+    }
+  };
+  const at = read(join(d[0], "HEAD"));
+  const origin = read(join(d[1], "refs/remotes/origin/HEAD"));
+  if (!at) return null;
+  let packed = "";
+  try {
+    const s = statSync(join(d[1], "packed-refs"), { bigint: true });
+    packed = `${s.mtimeNs} ${s.size} ${s.ino}`;
+  } catch {}
+  const names = [at, origin, origin.replace("refs/remotes/origin/", "refs/heads/")].map((x) => x.replace(/^ref: /, "")).filter((x) => x.startsWith("refs/"));
+  return [at, origin, packed, ...[...names, "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"].map((n) => read(join(d[1], n)))].join("\n");
+}
+const known = new Map<string, { refs: string; value: unknown }>();
+/** Work out something that only depends on where the branches point, once until one moves. */
+export function whileRefsStay<T>(repo: string, what: string, work: () => T): T {
+  const refs = refsNow(repo);
+  if (refs === null) return work();
+  const k = `${what}\t${repo}`;
+  const had = known.get(k);
+  if (had?.refs === refs) return had.value as T;
+  const value = work();
+  known.set(k, { refs, value });
+  return value;
+}
+
 export const repoRoot = (path: string) => git(path, ["rev-parse", "--show-toplevel"]).trim();
 
-export const head = (repo: string): string | null => git(repo, ["rev-parse", "--verify", "-q", "HEAD"], false).trim() || null;
+export const head = (repo: string): string | null => whileRefsStay(repo, "head", () => git(repo, ["rev-parse", "--verify", "-q", "HEAD"], false).trim() || null);
 
 /** Tracked files plus untracked ones that aren't ignored. */
 export function listFiles(repo: string): string[] {
@@ -249,16 +291,18 @@ export const revParse = (repo: string, rev: string): string | null =>
 export const mergeBase = (repo: string, a: string, b: string): string | null =>
   git(repo, ["merge-base", a, b], false).trim() || null;
 
-export const currentBranch = (repo: string): string | null => {
-  const b = git(repo, ["rev-parse", "--abbrev-ref", "HEAD"], false).trim();
-  return b && b !== "HEAD" ? b : null;
-};
+export const currentBranch = (repo: string): string | null =>
+  whileRefsStay(repo, "branch", () => {
+    const b = git(repo, ["rev-parse", "--abbrev-ref", "HEAD"], false).trim();
+    return b && b !== "HEAD" ? b : null;
+  });
 
 /**
  * The ref the change map follows and branches are compared with: the local copy of the default branch if
  * there is one (it may hold commits not pushed yet), else origin's, else null (use HEAD).
  */
-export function mainRef(repo: string): string | null {
+export const mainRef = (repo: string): string | null => whileRefsStay(repo, "main", () => findMain(repo));
+function findMain(repo: string): string | null {
   const def = defaultBranch(repo);
   if (!def) return null;
   const local = def.replace(/^origin\//, "");
@@ -292,7 +336,19 @@ export function diffNumstat(repo: string, base: string, head: string | null): Ma
 }
 
 /** A file's content at a commit, or null if it isn't there. */
+const shown = new Map<string, string | null>(); // a file at a commit never changes
 export function showFile(repo: string, rev: string, path: string): string | null {
+  if (!/^[0-9a-f]{40}$/.test(rev)) return readAt(repo, rev, path);
+  const k = `${rev}:${path}\t${repo}`;
+  if (!shown.has(k)) {
+    const text = readAt(repo, rev, path);
+    if (text === null && !revParse(repo, rev)) return null; // the commit itself isn't here (yet)
+    if (shown.size > 2000) shown.clear();
+    shown.set(k, text);
+  }
+  return shown.get(k)!;
+}
+function readAt(repo: string, rev: string, path: string): string | null {
   try {
     return execFileSync("git", ["-C", repo, "show", `${rev}:${path}`], { stdio: ["ignore", "pipe", "ignore"] }).toString("utf8");
   } catch {

@@ -302,6 +302,7 @@ export function watchRepo(repo: string, onResult: (r: Recheck) => void, opts: { 
   const w = fsWatch(repo, { recursive: true }, (_ev, name) => {
     if (!name) return;
     const f = String(name).split("\\").join("/");
+    if (f.startsWith("reqs/agreed/")) return; // an answer changes no code
     if (skip.test(f) || /\.(xml|log|tmp|swp)$|~$/.test(f)) return;
     pending.add(f);
     if (timer) clearTimeout(timer);

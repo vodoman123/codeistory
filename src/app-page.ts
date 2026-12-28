@@ -185,7 +185,7 @@ main{flex:1;min-height:0;display:flex}
 .chg{margin-top:26px}
 .chg-h{display:flex;gap:10px;align-items:baseline;margin-bottom:4px}
 .tag2{font-size:11px;font-weight:650;color:var(--accent);background:var(--accent-soft);padding:1px 7px;border-radius:5px}
-.ba{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.ba{display:grid;grid-template-columns:1fr 1fr;gap:14px}.change .ba.one{grid-template-columns:minmax(0,680px)}
 .ba-l{font-size:12px;color:var(--text-3);margin-bottom:6px}.ba-l b{color:var(--text)}
 .folded{margin-top:26px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;font-size:13px;color:var(--text-2);background:var(--bg)}
 @media (max-width:900px){.ba{grid-template-columns:1fr}}
@@ -320,10 +320,13 @@ main{flex:1;min-height:0;display:flex}
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
   function state(s, why) { var e = el("span", "state st-" + s, s === "progress" && /^not built yet/.test(why || "") ? "Not built" : WORDS[s]); if (why) e.title = why; return e; }
   function toast(t) { var x = $("toast"); x.textContent = t; x.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(function () { x.style.display = "none"; }, 2600); }
+  var saving = 0; // answers on their way: closing the page now could lose them
+  window.addEventListener("beforeunload", function (e) { if (saving) { e.preventDefault(); e.returnValue = ""; } });
   function api(path, body) {
+    saving++;
     return fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-cis": "1" }, body: JSON.stringify(body) }).then(function (r) {
       return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; });
-    });
+    }).then(function (j) { saving--; return j; }, function (e) { saving--; throw e; });
   }
   function load(then) {
     return fetch("/api/app").then(function (r) { return r.json(); }).then(function (d) { D = d; $("repo").textContent = d.repo; var n = d.inbox.length; $("ncount").textContent = n ? String(n) : ""; $("ncount").className = "count" + (d.inbox.some(function (i) { return i.group === "broken"; }) ? " red" : ""); if (then) then(); });
@@ -877,8 +880,9 @@ main{flex:1;min-height:0;display:flex}
       var yes = el("button", "btn primary", "Agree"), no = el("button", "btn", "Not this"), note = el("input", "note");
       note.placeholder = "What's wrong? The agent gets it as its next instruction"; note.setAttribute("aria-label", "What's wrong"); note.value = drafts[key] || "";
       note.oninput = function () { drafts[key] = note.value; };
-      yes.onclick = function () { yes.disabled = no.disabled = true; agree().then(null, function () { yes.disabled = no.disabled = false; }); };
-      no.onclick = function () { if (!note.value.trim()) { note.focus(); toast("Say what's wrong first"); return; } yes.disabled = no.disabled = true; back(note.value).then(function () { delete drafts[key]; }, function () { yes.disabled = no.disabled = false; }); };
+      function send(p) { box.innerHTML = ""; var s = el("span", "said", "Saving…"); s.setAttribute("role", "status"); box.appendChild(s); return p.then(function (r) { s.textContent = "Saved"; return r; }, function () { ask(); }); }
+      yes.onclick = function () { send(agree()); };
+      no.onclick = function () { if (!note.value.trim()) { note.focus(); toast("Say what's wrong first"); return; } send(back(note.value).then(function () { delete drafts[key]; })); };
       note.onkeydown = function (e) { if (e.key === "Enter") no.click(); };
       add(box, yes, no, note);
     }
@@ -887,7 +891,7 @@ main{flex:1;min-height:0;display:flex}
     add(box, el("span", st === "agreed" ? "said ok" : "said no", (st === "agreed" ? "✓ Agreed" : "✗ Sent back") + (by ? " by " + by : "")), ch);
     return box;
   }
-  function answered(p, done) { return p.then(function () { toast(done); return load(route); }, function (e) { toast("Not saved: " + e.message); load(route); throw e; }); }
+  function answered(p, done) { return p.then(function () { toast(done); if (!saving) load(route); }, function (e) { toast("Not saved: " + e.message); if (!saving) load(route); throw e; }); }
   /** Show the part of a screen that changed, with some of what's around it and a line round it. */
   function closeUp(c, g, box) {
     var W = g.naturalWidth, H = g.naturalHeight, pad = Math.max(24, W * 0.02);
@@ -901,15 +905,18 @@ main{flex:1;min-height:0;display:flex}
     var b = el("div", "chg"), h = el("div", "chg-h");
     add(h, el("b", null, s.screen), el("span", "tag2", s.verdict === "new" ? "New screen" : s.verdict === "removed" ? "Removed" : "Changed"), el("span", "cwhy", s.verdict === "changed" ? s.what : s.what.replace(/^(new|removed)(; )?/, ""))); b.appendChild(h);
     if (!s.asked.length) b.appendChild(el("div", "cwhy", s.why + "."));
+    if (s.asked.length > 1) b.appendChild(el("div", "cwhy", s.why + "."));
     var ver = "?v=" + encodeURIComponent(s.print || s.screen);
     var ba = el("div", "ba"), whole = s.picture ? "/before-after/" + encodeURIComponent(s.picture) + ver : null;
+    if (s.verdict === "new") ba.className = "ba one";
     [s.before, s.after].forEach(function (f, i) {
-      var col = add(el("div"), el("div", "ba-l", i ? "After" : "Before")); ba.appendChild(col);
+      if (s.verdict === "new" && !i) return; // nothing was there
+      var col = add(el("div"), s.verdict === "new" ? null : el("div", "ba-l", i ? "After" : "Before")); ba.appendChild(col);
       if (!f) { col.appendChild(el("div", "muted", s.verdict === "new" && !i ? "Not there before." : s.verdict === "removed" && i ? "Gone." : "No picture.")); return; }
       var c = el("button", "crop"), g = el("img"), src = "/before-after/" + encodeURIComponent(f) + ver;
       c.title = "See the whole screen"; g.alt = s.screen + (i ? " after" : " before");
       g.onload = function () { if (s.box) closeUp(c, g, s.box); };
-      g.src = src; c.onclick = function () { zoom(whole || src); }; col.appendChild(add(c, g));
+      g.src = src; c.onclick = function () { zoom(s.verdict === "new" ? src : whole || src); }; col.appendChild(add(c, g));
     });
     b.appendChild(ba);
     if (s.note) b.appendChild(el("div", "saidwas", (s.state === "sent back" ? "" : "You asked before for: ") + "“" + s.note + "”"));
@@ -934,6 +941,8 @@ main{flex:1;min-height:0;display:flex}
     var b = el("div", "chg"), h = el("div", "chg-h");
     add(h, el("b", "ep", a.endpoint), el("span", "tag2", a.verdict === "new" ? "New endpoint" : a.verdict === "removed" ? "Removed" : "Changed"), el("span", "cwhy", a.at + (a.source !== "code" ? ", as that file declares it" : ""))); b.appendChild(h);
     if (!a.asked.length) b.appendChild(el("div", "cwhy", a.why + "."));
+    if (a.asked.length > 1) b.appendChild(el("div", "cwhy", a.why + "."));
+    if (a.shape && a.shape.length) { var sh = el("ul", "apid"); a.shape.forEach(function (t) { sh.appendChild(el("li", null, t)); }); b.appendChild(sh); }
     if (a.verdict === "changed") {
       var ul = el("ul", "apid"), all = a.changes.slice().sort(function (x, y) { return (y.users.length ? 1 : 0) - (x.users.length ? 1 : 0); }), most = 8;
       var line = function (c) { var li = el("li", c.op); add(li, el("span", null, (c.op === "gone" ? "− " : c.op === "new" ? "+ " : "~ ") + c.text)); if (c.users.length) add(li, add(el("div", "cwhy", "Read on " + ref + " by "), usesOf(c.users, 3))); return li; };
@@ -942,7 +951,7 @@ main{flex:1;min-height:0;display:flex}
       add(b, ul, more || null);
     }
     if (a.callers.length) b.appendChild(add(el("div", "cwhy", a.verdict === "removed" ? "Still called from " : "Called from "), usesOf(a.callers, 4)));
-    else b.appendChild(el("div", "cwhy", "Nothing in this repo calls it by its path. Callers elsewhere can't be seen."));
+    else b.appendChild(el("div", "cwhy", "No call to it was found here. One that puts its address together from parts, or is in another repo, can't be seen."));
     if (a.note) b.appendChild(el("div", "saidwas", (a.state === "sent back" ? "" : "You asked before for: ") + "“" + a.note + "”"));
     function say(decision, done) { return function (note) { return answered(api("/api/change/api", { subject: a.subject, print: a.print, decision: decision, note: note }), done); }; }
     b.appendChild(answerRow("a " + a.subject + a.print, a.state, a.by, say("agreed", "Agreed to " + a.endpoint), say("sent back", "Sent back to the agent")));
@@ -989,7 +998,7 @@ main{flex:1;min-height:0;display:flex}
       m.innerHTML = ""; m.appendChild(sc);
       if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
       var S = v.screens, A = v.api, stale = S.state !== "ready";
-      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" : "nothing waiting for an answer")));
+      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" : "nothing waiting for an answer") + (v.sentBack ? " · " + v.sentBack + " sent back" : "")));
       if (v.tickets) {
         var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
         v.tickets.forEach(function (t, i) {

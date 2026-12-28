@@ -322,7 +322,7 @@ export function failuresOf(flow: E2E, handlers: GlobalHandler[], entryKind: stri
     if (seen.has(key + frames.length)) return;
     seen.add(key + frames.length);
     const name = x.fid ? `${x.name}()` : x.name;
-    const walk = (steps: Step[], frames: Frame[], before: Signal[]) => {
+    const walk = (steps: Step[], frames: Frame[], before: Signal[], caught: string | null = null) => {
       let prior = [...before]; // signals earlier on this path, since the last branch
       for (const s of steps) {
         const sigs = "calls" in s ? signalsIn(s.calls) : [];
@@ -357,7 +357,9 @@ export function failuresOf(flow: E2E, handlers: GlobalHandler[], entryKind: stri
               if (h) f.observed = `${h.kind === "sentry" ? "Sentry" : `global ${h.kind} error handler${h.conditional ? " (error level for some failures only)" : ""}`} at ${h.path}:${h.line}`;
             }
           }
-          out.push(f);
+          // what a catch was given, thrown on as it came, is the failure it was before, not one more
+          const again = caught !== null && s.k === "throw" && [caught, ""].includes(s.value.trim());
+          if (!again || f.observed) out.push(f);
         }
         prior.push(...sigs);
         // calls made here run inside the current frames: a throw inside them is caught by these catches
@@ -366,14 +368,15 @@ export function failuresOf(flow: E2E, handlers: GlobalHandler[], entryKind: stri
           if (s.k === "defines" && called.has(String(t.call ?? "").split(".").pop() ?? "")) continue;
           visit(t.flow, frames, [...chain, name]);
         }
-        if (s.k === "if") (walk(s.then, frames, prior), walk(s.else ?? [], frames, prior));
-        else if (s.k === "switch") for (const c of s.cases) walk(c.body, frames, prior);
-        else if (s.k === "loop" || s.k === "returnsFn") walk(s.body, frames, prior);
+        if (s.k === "if") (walk(s.then, frames, prior, caught), walk(s.else ?? [], frames, prior, caught));
+        else if (s.k === "switch") for (const c of s.cases) walk(c.body, frames, prior, caught);
+        else if (s.k === "loop") walk(s.body, frames, prior, caught);
+        else if (s.k === "returnsFn") walk(s.body, frames, prior);
         else if (s.k === "try") {
           const ci = catchInfo(s);
           const frame: Frame = { catchSignals: s.catch ? ci.signals : null, catchRethrows: ci.rethrows, at: `${x.path}:${s.catch?.body[0]?.line ?? s.line}`, fn: key };
           walk(s.body, [...frames, frame], prior);
-          if (s.catch) walk(s.catch.body, frames, prior);
+          if (s.catch) walk(s.catch.body, frames, prior, /\w+/.exec(s.catch.param)?.[0] ?? "");
           if (s.finally) walk(s.finally, frames, prior);
         }
         if (s.k === "if" || s.k === "switch" || s.k === "try") prior = [...before]; // past a branch: what happened inside it may not have

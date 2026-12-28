@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Agreed } from "./agreed.ts";
-import { showFile } from "./gitlog.ts";
+import { showFile, whileRefsStay } from "./gitlog.ts";
 import { lastReviewed } from "./reviewed.ts";
 import { copyRepo } from "./noticed.ts";
 import { isTestPath } from "./parse.ts";
@@ -32,7 +32,8 @@ export interface BaseRef {
 }
 const mergeBases = new Map<string, string | null>(); // two commits' merge base never changes
 /** Where this branch started from: the merge base with the default branch. On that branch itself, what its open answers are about (src/reviewed.ts), or HEAD. */
-export function baseOf(repo: string): BaseRef {
+export const baseOf = (repo: string): BaseRef => whileRefsStay(repo, "base", () => findBase(repo));
+function findBase(repo: string): BaseRef {
   const [head, name] = (git(repo, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]) ?? "").split("\n");
   if (!head || !name) return { ref: "HEAD", sha: "HEAD", branch: null }; // no commits yet
   const refs = new Map((git(repo, ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)", "refs/heads", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"]) ?? "").split("\n").map((l) => l.split("\t")).map(([ref, sha, to]) => [ref, { sha, to }]));

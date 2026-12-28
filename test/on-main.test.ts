@@ -2,7 +2,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accept } from "../src/accept.ts";
 import { decideApi, refreshApi } from "../src/api.ts";
@@ -88,6 +89,37 @@ test("on main: what's still open stays on the page when the rest is answered and
   assert.equal(v.api.items.find((i) => i.state === "open")!.endpoint, second.endpoint);
   assert.equal(await agreeAll(s), true);
   const done = commit(s, "the other");
+  assert.equal(baseOf(s.dir).sha, done);
+});
+
+test("on main: what's sent back stays until it's put right, committed or not", async () => {
+  await initParsers();
+  const s = await shop();
+  s.edit("src/server.js", "export default app;", LIST);
+  await s.index();
+  const [item] = (await view(s)).api.items;
+  assert.deepEqual(item.shape, ["answers 200 with a list of id (string)"]);
+  s.using((db) => decideApi(s.dir, db, { subject: item.subject, print: item.print, decision: "sent back", note: "Say its size" }));
+  assert.equal(await s.using((db) => noteSettled(s.dir, db)), false);
+  commit(s, "answers");
+  await s.index();
+  const v = await view(s);
+  assert.deepEqual([v.open, v.sentBack, v.todos.map((t) => t.text)], [0, 1, ["GET /items: Say its size"]]);
+  assert.match(renderChange(v), /nothing waiting for an answer; 1 sent back/);
+  // an answer kept by an older version, which didn't look at what a new endpoint answers
+  const kept = join(s.dir, "reqs/agreed", readdirSync(join(s.dir, "reqs/agreed")).find((f) => f.includes("GET-items"))!);
+  const old = createHash("sha256").update(JSON.stringify(["new", "a new endpoint"])).digest("hex").slice(0, 16);
+  const answer = readFileSync(kept, "utf8");
+  writeFileSync(kept, answer.replace(item.print!, old));
+  assert.equal((await view(s)).sentBack, 1);
+  writeFileSync(kept, answer);
+  // put right: another answer to a new endpoint is another thing to look at
+  s.edit("src/server.js", '{ id: "a" }', '{ id: "a", size: 1 }');
+  commit(s, "size");
+  await s.index();
+  assert.equal((await view(s)).open, 1);
+  assert.equal(await agreeAll(s), true);
+  const done = commit(s, "agreed");
   assert.equal(baseOf(s.dir).sha, done);
 });
 
