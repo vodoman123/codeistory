@@ -18,7 +18,8 @@
  *              "headers": { "x-api-key": "$API_KEY" } },
  *     "params": { "id": "1" },
  *     "requests": { "POST /api/v1/items/": { "json": { "title": "Example" } } },
- *     "skip": ["screen /reset-password"]
+ *     "skip": ["screen /reset-password"],
+ *     "screens": { "/orders/[id]": { "size": "phone", "states": { "refused": { "id": "7" } } } }
  *   }
  * Only local hosts are contacted unless --allow-remote: this sends requests with your credentials.
  */
@@ -42,6 +43,8 @@ export interface ShotsConfig {
   params?: Record<string, string>;
   requests?: Record<string, { json?: unknown; form?: Record<string, string>; headers?: Record<string, string> }>;
   skip?: string[];
+  /** How a screen is looked at: a size ("phone", or "820x1180"), and other states of it, each a set of params that shows it. */
+  screens?: Record<string, { size?: string; states?: Record<string, Record<string, string>> }>;
   /** UI-test screenshots to screens, for names that don't say which screen: { "android-*-room*": "Room" } (glob → screen) */
   map?: Record<string, string>;
   /** How `cis before-after` gets its pictures (src/beforeafter.ts) */
@@ -68,6 +71,7 @@ export interface Shot {
   source?: "browser" | "tests"; // taken by cis shots, or imported from UI-test screenshots (cis shots --from)
   gallery?: { image: string; name: string; at: string; test?: string }[]; // UI-test screenshots of this screen, newest first
   commit?: string; // the commit the app was running from (#69); "-dirty" when the working tree had changes
+  state?: string; // which of its states this is ("screens" in the config); none: the usual one
   signedIn?: boolean; // taken with a session (the screen sends visitors to sign in)
 }
 
@@ -79,7 +83,22 @@ interface Target {
   method: string;
   route: string; // path with parameters (/items/{id}, /users/:id)
   base: string;
+  size: { width: number; height: number };
+  state?: string;
+  params?: Record<string, string>; // what shows that state
 }
+
+/** "phone", "820x1180", or nothing: a laptop's window. */
+export function sizeOf(size: string | undefined, screen: string): { width: number; height: number } {
+  if (!size) return { width: 1280, height: 800 };
+  if (size === "phone") return { width: 390, height: 844 };
+  const m = /^(\d{2,4})x(\d{2,4})$/.exec(size);
+  if (!m) throw new UserError(`${CONFIG_FILE}: the size of ${screen} is "phone" or a width and height such as "820x1180", not "${size}"`);
+  return { width: Number(m[1]), height: Number(m[2]) };
+}
+/** A screen in one of its states is named after both: "/orders/[id] · refused". */
+export const STATE = " · ";
+export const shotName = (s: { label: string; state?: string }) => s.label.replace(/^screen /, "") + (s.state ? STATE + s.state : "");
 
 /** "$NAME" → the environment variable; anything else as written. */
 function env(v: string, e: Record<string, string | undefined>): string {
@@ -190,7 +209,10 @@ function targets(db: DB, cfg: ShotsConfig, only?: "screens" | "api", app?: strin
     const key = `${r.app}\t${kind}\t${verb}\t${route}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ app: r.app, kind, label: r.label, path: r.path, method: kind === "screen" ? "GET" : verb, route, base: base.replace(/\/$/, "") });
+    const how = kind === "screen" ? (cfg.screens?.[route] ?? cfg.screens?.[r.label]) : undefined;
+    const t: Target = { app: r.app, kind, label: r.label, path: r.path, method: kind === "screen" ? "GET" : verb, route, base: base.replace(/\/$/, ""), size: sizeOf(how?.size, route) };
+    out.push(t);
+    for (const [state, params] of Object.entries(how?.states ?? {})) out.push({ ...t, state, params });
   }
   // lists before the routes under them, so their ids can fill parameters
   return out.sort((a, b) => a.route.split("/").length - b.route.split("/").length || a.route.localeCompare(b.route));
@@ -283,12 +305,12 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
   let spec: string | null = null;
   if (screens.length) {
     const plan = screens.map((t) => {
-      const path = fill(t.route, params, seen);
-      return { t, path, image: `${slug(t.app, t.label)}.png` };
+      const path = fill(t.route, { ...params, ...envAll(t.params, e) }, seen);
+      return { t, path, image: `${slug(t.app, t.state ? `${t.label}${STATE}${t.state}` : t.label)}.png` };
     });
     const login = cfg.login ? { base: cfg.apps?.[cfg.login.app ?? screens[0].app]?.replace(/\/$/, "") ?? screens[0].base, path: cfg.login.path, fields: cfg.login.fields, submit: cfg.login.submit, waitFor: cfg.login.waitFor } : null;
-    spec = writeSpec(out, plan.filter((p) => p.path).map((p) => ({ name: p.t.label, url: p.t.base + p.path, image: p.image })), login);
-    for (const p of plan.filter((x) => !x.path)) shots.push({ app: p.t.app, label: p.t.label, path: p.t.path, kind: "screen", url: p.t.route, at: now(), ok: false, status: null, ms: null, note: `needs ${(p.t.route.match(/:(\w+)|\[(\w+)|\{(\w+)/g) ?? []).map((x) => x.replace(/[{:[]/, "")).join(", ")}: set it under "params"` });
+    spec = writeSpec(out, plan.filter((p) => p.path).map((p) => ({ name: p.t.state ? `${p.t.label}${STATE}${p.t.state}` : p.t.label, url: p.t.base + p.path, image: p.image, size: p.t.size })), login);
+    for (const p of plan.filter((x) => !x.path)) shots.push({ app: p.t.app, label: p.t.label, path: p.t.path, kind: "screen", ...(p.t.state ? { state: p.t.state } : {}), url: p.t.route, at: now(), ok: false, status: null, ms: null, note: `needs ${(p.t.route.match(/:(\w+)|\[(\w+)|\{(\w+)/g) ?? []).map((x) => x.replace(/[{:[]/, "")).join(", ")}: set it under "params"` });
     const pw = await loadPlaywright(repo, opts.playwright ?? e.CIS_PLAYWRIGHT);
     const browser = await pw.chromium.launch().catch((err: Error) => {
       throw new UserError(`Playwright couldn't start Chromium: ${err.message.split("\n")[0]}. Install it with \`npx playwright install chromium\`.`);
@@ -296,8 +318,8 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
     // Logged out first: public screens (sign-in, sign-up) look like themselves, not like the redirect a session
     // gives them. Screens that send a visitor to sign in are visited again after logging in.
     const toLogin = (u: string) => (login ? new URL(u).pathname.replace(/\/$/, "") === login.path.replace(/\/$/, "") : false) || /\/(login|sign-?in|auth)\b/i.test(new URL(u).pathname);
-    const session = async (logIn: boolean) => {
-      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...(opts.still ? { reducedMotion: "reduce" } : {}) });
+    const session = async (logIn: boolean, size: Target["size"]) => {
+      const ctx = await browser.newContext({ viewport: size, ...(size.width < 600 ? { isMobile: true, hasTouch: true } : {}), ...(opts.still ? { reducedMotion: "reduce" } : {}) });
       if (opts.still) await ctx.clock?.setFixedTime(STILL_TIME); // Playwright 1.45 and later
       const page = await ctx.newPage();
       const errors: string[] = [];
@@ -322,7 +344,7 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
         errors.length = 0;
         const url = p.t.base + p.path;
         const t0 = Date.now();
-        const shot: Shot = { app: p.t.app, label: p.t.label, path: p.t.path, kind: "screen", url, at: now(), ok: false, status: null, ms: null };
+        const shot: Shot = { app: p.t.app, label: p.t.label, path: p.t.path, kind: "screen", ...(p.t.state ? { state: p.t.state } : {}), url, at: now(), ok: false, status: null, ms: null };
         try {
           const res = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
           await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
@@ -332,7 +354,7 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
           const moved = new URL(finalUrl).pathname !== new URL(url).pathname;
           Object.assign(shot, { ok: !!res && res.status() < 400 && !(moved && toLogin(finalUrl)), status: res?.status() ?? null, ms: Date.now() - t0, image: p.image, title: await page.title(), finalUrl, console: [...errors] });
           if (moved) shot.note = `ended up at ${new URL(finalUrl).pathname}${toLogin(finalUrl) ? ": needs a session" + (login ? " (logging in didn't give one)" : ' (set "login" in the config)') : ""}`;
-          say(`  ${shot.status ?? "—"} ${p.t.label}${moved ? ` → ${new URL(finalUrl).pathname}` : ""}${logIn ? " (signed in)" : ""}`);
+          say(`  ${shot.status ?? "—"} ${p.t.label}${p.t.state ? STATE + p.t.state : ""}${moved ? ` → ${new URL(finalUrl).pathname}` : ""}${logIn ? " (signed in)" : ""}`);
         } catch (err) {
           shot.note = `didn't load: ${(err as Error).message.split("\n")[0]}`;
         }
@@ -341,21 +363,21 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
       return { visit, close: () => ctx.close() };
     };
     try {
-      const anon = await session(false);
-      const taken: Shot[] = [];
-      for (const p of plan.filter((x) => x.path)) taken.push(await anon.visit(p));
-      await anon.close();
-      const again = login ? plan.filter((p) => p.path && taken.some((s) => s.label === p.t.label && s.app === p.t.app && s.finalUrl && toLogin(s.finalUrl) && !toLogin(s.url))) : [];
-      if (again.length) {
-        const signed = await session(true);
-        for (const p of again) {
-          const s = await signed.visit(p);
-          s.signedIn = true;
-          taken[taken.findIndex((x) => x.label === p.t.label && x.app === p.t.app)] = s;
+      const taken = new Map<(typeof plan)[number], Shot>();
+      const open = plan.filter((x) => x.path);
+      for (const size of new Set(open.map((p) => `${p.t.size.width}x${p.t.size.height}`))) {
+        const mine = open.filter((p) => `${p.t.size.width}x${p.t.size.height}` === size);
+        const anon = await session(false, mine[0].t.size);
+        for (const p of mine) taken.set(p, await anon.visit(p));
+        await anon.close();
+        const again = login ? mine.filter((p) => ((s) => s.finalUrl && toLogin(s.finalUrl) && !toLogin(s.url))(taken.get(p)!)) : [];
+        if (again.length) {
+          const signed = await session(true, mine[0].t.size);
+          for (const p of again) taken.set(p, { ...(await signed.visit(p)), signedIn: true });
+          await signed.close();
         }
-        await signed.close();
       }
-      shots.push(...taken);
+      shots.push(...open.map((p) => taken.get(p)!));
     } finally {
       await browser.close();
     }
@@ -417,7 +439,7 @@ async function loadPlaywright(repo: string, hint?: string): Promise<any> {
 }
 
 /** The same steps as a Playwright test file, to copy into the repo's tests and run in CI. */
-function writeSpec(out: string, screens: { name: string; url: string; image: string }[], login: { base: string; path: string; fields: Record<string, string>; submit?: string } | null): string {
+function writeSpec(out: string, screens: { name: string; url: string; image: string; size: { width: number; height: number } }[], login: { base: string; path: string; fields: Record<string, string>; submit?: string } | null): string {
   const q = (s: string) => JSON.stringify(s);
   const val = (v: string) => (/^\$\w+$/.test(v) ? `process.env.${v.slice(1)}!` : q(v));
   const lines = [
@@ -426,7 +448,7 @@ function writeSpec(out: string, screens: { name: string; url: string; image: str
     'import { test, expect, type Page } from "@playwright/test";',
     "",
     "const SCREENS = [",
-    ...screens.map((s) => `  { name: ${q(s.name)}, url: ${q(s.url)}, image: ${q(s.image)} },`),
+    ...screens.map((s) => `  { name: ${q(s.name)}, url: ${q(s.url)}, image: ${q(s.image)}, size: { width: ${s.size.width}, height: ${s.size.height} } },`),
     "];",
     "",
     "test.describe.configure({ mode: \"serial\" });",
@@ -441,7 +463,7 @@ function writeSpec(out: string, screens: { name: string; url: string; image: str
     lines.push('  await page.waitForLoadState("networkidle");');
   }
   lines.push("});", "test.afterAll(async () => page.close());", "");
-  lines.push("for (const s of SCREENS) {", "  test(s.name, async () => {", "    const errors: string[] = [];", '    page.on("pageerror", (e) => errors.push(e.message));', "    const res = await page.goto(s.url);", '    await page.waitForLoadState("networkidle");', '    await page.screenshot({ path: "shots/" + s.image });', "    expect(res?.status() ?? 0, s.url).toBeLessThan(400);", "    expect(errors, \"errors on \" + s.url).toEqual([]);", "  });", "}", "");
+  lines.push("for (const s of SCREENS) {", "  test(s.name, async () => {", "    const errors: string[] = [];", '    page.on("pageerror", (e) => errors.push(e.message));', "    await page.setViewportSize(s.size);", "    const res = await page.goto(s.url);", '    await page.waitForLoadState("networkidle");', '    await page.screenshot({ path: "shots/" + s.image });', "    expect(res?.status() ?? 0, s.url).toBeLessThan(400);", "    expect(errors, \"errors on \" + s.url).toEqual([]);", "  });", "}", "");
   const p = join(out, "screens.spec.ts");
   writeFileSync(p, lines.join("\n"));
   return p;
@@ -458,7 +480,12 @@ export function commitOf(repo: string): string | null {
   }
 }
 
-export function saveShots(repo: string, shots: Shot[]) {
+export function saveShots(repo: string, taken: Shot[]) {
+  // a screen has one picture that stands for it; its other states are shown beside it
+  const shots = taken.filter((s) => !s.state).map((s) => {
+    const states = taken.filter((x) => x.state && x.image && x.app === s.app && x.label === s.label && x.path === s.path);
+    return states.length ? { ...s, gallery: [...states.map((x) => ({ image: x.image!, name: x.state!, at: x.at })), ...(s.gallery ?? [])] } : s;
+  });
   const dir = join(repo, SHOTS_DIR);
   mkdirSync(dir, { recursive: true });
   const commit = commitOf(repo);

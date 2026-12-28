@@ -301,9 +301,10 @@ or came back, a few seconds after the edit that caused it:
 ```
 
 The app updates itself, and the broken criterion leads the inbox with the edit that caught it. An edit no
-criterion depends on runs nothing. pytest and vitest are found on their own (the nearest `pyproject.toml` with a
-`.venv` or `pytest` on your PATH; the nearest `package.json` with vitest installed); anything else, such as tests
-that run in a container, goes in `codeistory.tests.json`:
+criterion depends on runs nothing. pytest, vitest and Node's own runner are found on their own (the nearest
+`pyproject.toml` with a `.venv` or `pytest` on your PATH; the nearest `package.json` with vitest installed; a test that
+imports `node:test`, run with the options in the package's `test` script); anything else, such as tests that need a
+build first or run in a container, goes in `codeistory.tests.json`:
 
 ```json
 { "suites": [ { "root": "backend", "cwd": ".",

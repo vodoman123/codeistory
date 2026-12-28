@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { build } from "../src/indexer.ts";
 import { connect } from "../src/store.ts";
-import { redact, takeShots } from "../src/shots.ts";
+import { loadShots, redact, shotName, SHOTS_DIR, takeShots } from "../src/shots.ts";
 import { buildView } from "../src/viewer.ts";
 
 function repo(files: Record<string, string>) {
@@ -86,4 +86,29 @@ test("shots: remote addresses need --allow-remote; the page shows what was captu
 test("redact: secret-looking keys and bearer tokens", () => {
   assert.equal(JSON.parse(redact(JSON.stringify({ password: "x", nested: { apiKey: "y", name: "n" } }))).nested.apiKey, "[redacted]");
   assert.match(redact("Authorization: Bearer abcdefghijklmnopqrstuvwxyz"), /Bearer \[redacted\]/);
+});
+
+test("shots: a screen at phone size, and each of its states with a picture and a name of its own", async () => {
+  const r = repo({
+    "package.json": '{"name":"web","dependencies":{"next":"15"}}',
+    "app/page.tsx": 'export default function Page() { return "home"; }\n',
+    "app/orders/[id]/page.tsx": 'export default function Page() { return "order"; }\n',
+    "node_modules/playwright/package.json": '{"name":"playwright","type":"module"}',
+    // stands in for a browser: writes down what it was asked to open, and how big its window was
+    "node_modules/playwright/index.mjs": `import { writeFileSync } from "node:fs";
+const page = (c) => { let at = ""; return { on() {}, async goto(u) { at = u; return { status: () => 200 }; }, async waitForLoadState() {}, url: () => at, title: async () => "", async screenshot({ path }) { writeFileSync(path, c.viewport.width + "x" + c.viewport.height + " " + new URL(at).pathname); } }; };
+export const chromium = { launch: async () => ({ newContext: async (c) => ({ newPage: async () => page(c), close: async () => {} }), close: async () => {} }) };`,
+  });
+  await build(r);
+  const db = connect(r);
+  const config = (size: string) => writeFileSync(join(r, "codeistory.shots.json"), JSON.stringify({ apps: { web: "http://localhost:1" }, params: { id: "1" }, screens: { "/orders/[id]": { size, states: { refused: { id: "7" } } } } }));
+  config("phone");
+  const { shots } = await takeShots(r, db, { only: "screens" });
+  const seen = (image: string) => readFileSync(join(r, SHOTS_DIR, image), "utf8");
+  assert.deepEqual(shots.map((s) => [shotName(s), seen(s.image!)]), [["/", "1280x800 /"], ["/orders/[id]", "390x844 /orders/1"], ["/orders/[id] · refused", "390x844 /orders/7"]]);
+  const kept = loadShots(r);
+  assert.deepEqual(kept.map((s) => [s.label, s.gallery?.map((g) => [g.name, seen(g.image)])]), [["screen /", undefined], ["screen /orders/[id]", [["refused", "390x844 /orders/7"]]]], "one picture stands for the screen; its states are beside it");
+  config("small");
+  await assert.rejects(takeShots(r, db, { only: "screens" }), /size of \/orders\/\[id\] is "phone" or a width and height/);
+  db.close();
 });

@@ -29,7 +29,7 @@ import { build } from "./indexer.ts";
 import { isTestPath } from "./parse.ts";
 import { copyRepo, relink, run, tail } from "./noticed.ts";
 import { difference, readPng, sideBySide, writePng, type Box } from "./png.ts";
-import { CONFIG_FILE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
+import { shotName, CONFIG_FILE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
 import { connect, UserError } from "./store.ts";
 import { bundleShots } from "./xcresult.ts";
 
@@ -284,7 +284,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
           cpSync(from, first, { recursive: true });
           await take();
         }
-        taken.push(shots.map((s) => ({ screen: s.label.replace(/^screen /, ""), file: s.image ? join(first, s.image) : null, again: s.image ? join(from, s.image) : null, status: s.status, note: s.note ?? (s.console?.length && i ? `errors in the console: ${s.console[0]}` : undefined) })));
+        taken.push(shots.map((s) => ({ screen: shotName(s), file: s.image ? join(first, s.image) : null, again: s.image ? join(from, s.image) : null, status: s.status, note: s.note ?? (s.console?.length && i ? `errors in the console: ${s.console[0]}` : undefined) })));
       } finally {
         await server.stop();
       }

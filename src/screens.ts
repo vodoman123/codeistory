@@ -16,7 +16,7 @@ import { changeRange } from "./card.ts";
 import * as gitlog from "./gitlog.ts";
 import { coverage, reqAt, reqsEdited } from "./reqs.ts";
 import { baseOf } from "./basetests.ts";
-import { loadConfig } from "./shots.ts";
+import { STATE, loadConfig } from "./shots.ts";
 import { UserError, type DB } from "./store.ts";
 
 export interface ScreenItem {
@@ -132,8 +132,9 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
 
 function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<string, ScreenAnswer & { said: string | null }>): ScreenItem {
   const subject = res.app ? `${res.app} ${s.screen}` : s.screen;
-  const covering = reqs.filter((r) => r.flows.some((f) => f.name === `screen ${s.screen}`));
-  const asked = askers(covering, s.verdict === "new", [`screen ${s.screen}`]);
+  const flow = `screen ${s.screen.split(STATE)[0]}`; // a requirement names the screen, not each state of it
+  const covering = reqs.filter((r) => r.flows.some((f) => f.name === flow));
+  const asked = askers(covering, s.verdict === "new", [flow]);
   const print = s.verdict === "removed" ? null : (s.print ?? null);
   const a = answers.get(subject);
   // the same picture, or one that differs only in what moves by itself
@@ -155,7 +156,7 @@ function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<stri
         ? `${covering.map((r) => r.id).join(", ")} cover${covering.length === 1 ? "s" : ""} this screen, and ${covering.length === 1 ? "its" : "their"} words didn't change`
         : res.opened
           ? "No requirement covers this screen"
-          : `No requirement names "screen ${s.screen}", so there's no telling who asked`,
+          : `No requirement names "${flow}", so there's no telling who asked`,
     state: holds ? a!.decision : "open",
     by: holds ? a!.by : null,
     at: holds ? a!.at : null,

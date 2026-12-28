@@ -1,14 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { build } from "../src/indexer.ts";
 import { connect } from "../src/store.ts";
 import * as R from "../src/reqs.ts";
 import { appData } from "../src/app.ts";
-import { recheck, renderRecheck, suites, testsFor } from "../src/watch.ts";
+import { shop } from "./helpers/shop.ts";
+import { nodeTest, recheck, renderRecheck, runTests, suites, testsFor } from "../src/watch.ts";
 
 const ROUTES = [
   "from fastapi import FastAPI, HTTPException",
@@ -88,4 +89,20 @@ test("watch: a save re-runs only the tests behind the criteria it touches; a reg
   writeFileSync(join(r, "app/main.py"), ROUTES);
   res = await recheck(r, ["app/main.py"]);
   assert.deepEqual(res.changes.map((c) => [c.criterion, c.to]), [["A1", "done"]]);
+});
+
+test("watch: Node's own runner is found from the test itself, with the package's options, and runs just what it's asked", async () => {
+  assert.equal(nodeTest("node --test", "bin"), "node --test");
+  assert.equal(nodeTest("tsc && NODE_ENV=test node --import ./setup.js --test --test-concurrency=1 --test-reporter spec --test-name-pattern=x 'test/*.js'", "bin"), "NODE_ENV=test node --import ./setup.js --test-concurrency=1 --test");
+  assert.equal(nodeTest("tsx --test", "/x"), "'/x/tsx' --test");
+  assert.equal(nodeTest("jest", "bin"), "node --test");
+
+  const s = await shop();
+  rmSync(join(s.dir, "codeistory.tests.json"));
+  s.edit("test/items.test.js", 'test("R-001/A1', 'test("fails, and isn\'t asked for", () => assert.fail());\ntest("R-001/A1');
+  await s.index();
+  assert.deepEqual(suites(s.dir, ["test/items.test.js"]).map((x) => x.kind), ["node"]);
+  const res = await s.using((db) => runTests(s.dir, db, testsFor(s.dir, db, ["R-001"])));
+  assert.deepEqual([res.ran, res.note, res.results.map((x) => x.status)], [1, null, ["pass"]]);
+  assert.equal(s.a1().state, "verified", s.a1().says);
 });
