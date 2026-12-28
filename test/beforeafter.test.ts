@@ -71,6 +71,7 @@ test("difference: a box around what changed; what moves by itself, and the rest 
   assert.deepEqual(difference(a, b).box, { x: 50, y: 200, width: 20, height: 10 });
   assert.equal(difference(a, a).pixels, 0);
   assert.equal(difference(a, blank(400, 320)).box!.y, 300, "a page that got longer");
+  assert.deepEqual(difference(a, paint(blank(400, 900), 100, 350, 200, 40, 0)).box, { x: 100, y: 350, width: 200, height: 40 }, "longer: around what's there, not its margins");
   // a clock at the top: its seconds differ between takes, its minutes only from the older picture
   const now = paint(paint(b, 60, 20, 8, 10, 0), 100, 20, 8, 10, 0);
   const later = paint(paint(b, 60, 20, 8, 10, 0), 100, 20, 8, 10, 90);

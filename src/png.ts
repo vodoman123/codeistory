@@ -131,7 +131,7 @@ export interface Box {
 export interface Difference {
   pixels: number;
   share: number; // of the larger picture
-  box: Box | null; // around everything that changed
+  box: Box | null; // around everything that changed; where only one of them has a page at all, around what's on it
 }
 
 /** What's different between two pictures. `moving`: a second take of `b`; where those two differ doesn't count. */
@@ -194,6 +194,13 @@ export function difference(a: Picture, b: Picture, opts: { moving?: Picture | nu
         const j = (y * b.width + x) * 4;
         if (!far(a, i, b, j) || (restless.size && restless.has(Math.floor(y / CELL) * across + Math.floor(x / CELL)))) continue;
       } else if (!inA && !inB) continue;
+      else {
+        // one page is longer: its empty margins aren't something to look at
+        pixels++;
+        const [p, i] = inA ? [a, y * a.width + x] : [b, y * b.width + x];
+        if (!far(p, i * 4, p, (y * p.width) * 4)) continue;
+        pixels--;
+      }
       pixels++;
       if (x < x0) x0 = x;
       if (x > x1) x1 = x;
@@ -201,6 +208,7 @@ export function difference(a: Picture, b: Picture, opts: { moving?: Picture | nu
       if (y > y1) y1 = y;
     }
   }
+  if (pixels && x1 < 0) return { pixels, share: pixels / (width * height), box: { x: 0, y: Math.min(a.height, b.height), width, height: Math.max(1, height - Math.min(a.height, b.height)) } };
   return { pixels, share: pixels / (width * height), box: pixels ? { x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1 } : null };
 }
 

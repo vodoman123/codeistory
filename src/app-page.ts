@@ -162,6 +162,7 @@ main{flex:1;min-height:0;display:flex}
 .lightbox{position:fixed;inset:0;background:rgba(0,0,0,.8);display:none;align-items:center;justify-content:center;z-index:9;cursor:zoom-out;padding:24px}
 .lightbox.on{display:flex}
 .lightbox img{max-width:100%;max-height:100%;border-radius:8px}
+.lightbox.full{align-items:flex-start;overflow:auto}.lightbox.full img{max-height:none}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:13px;display:none;z-index:10}
 /* build this */
 .bpanel{border:1px solid var(--accent-line);border-radius:12px;background:var(--bg);margin:18px 0;overflow:hidden}
@@ -187,7 +188,7 @@ main{flex:1;min-height:0;display:flex}
 .chg{margin-top:26px}
 .chg-h{display:flex;gap:10px;align-items:baseline;margin-bottom:4px}
 .tag2{font-size:11px;font-weight:650;color:var(--accent);background:var(--accent-soft);padding:1px 7px;border-radius:5px}
-.ba{display:grid;grid-template-columns:1fr 1fr;gap:14px}.change .ba.one{grid-template-columns:minmax(0,680px)}
+.ba{display:grid;grid-template-columns:1fr 1fr;gap:14px}.change .ba.one{grid-template-columns:minmax(0,680px)}.change .ba.wide{grid-template-columns:minmax(0,1fr)}
 .ba-l{font-size:12px;color:var(--text-3);margin-bottom:6px}.ba-l b{color:var(--text)}
 .folded{margin-top:26px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;font-size:13px;color:var(--text-2);background:var(--bg)}
 @media (max-width:900px){.ba{grid-template-columns:1fr}}
@@ -203,7 +204,7 @@ main{flex:1;min-height:0;display:flex}
 .apid li.gone>span{color:var(--red)}
 .apid li.new>span{color:var(--green)}
 .uses .bad{color:var(--red);font-weight:500}
-.around{position:absolute;border:2px solid var(--red);border-radius:3px;pointer-events:none}
+.around{position:absolute;outline:2px solid var(--red);outline-offset:5px;border-radius:3px;pointer-events:none}
 .change .ba-l{margin:10px 0 4px}
 .answer{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
 .answer.more .note{flex-basis:100%}
@@ -337,7 +338,7 @@ main{flex:1;min-height:0;display:flex}
   }
   function act(p, done) { p.then(function () { toast(done); load(route); }, function (e) { toast("Not saved: " + e.message); }); }
   function reqById(id) { return D.reqs.filter(function (r) { return r.id === id; })[0]; }
-  function zoom(src) { $("lbimg").src = src; $("lightbox").classList.add("on"); }
+  function zoom(src, full) { $("lbimg").src = src; $("lightbox").className = "lightbox on" + (full ? " full" : ""); }
   $("lightbox").onclick = function () { this.classList.remove("on"); };
 
   // ---------------------------------------------------------------- proof
@@ -930,11 +931,12 @@ main{flex:1;min-height:0;display:flex}
   }
   function answered(p, done) { return p.then(function () { toast(done); if (!saving) load(route); }, function (e) { toast("Not saved: " + e.message); if (!saving) load(route); throw e; }); }
   /** Show the part of a screen that changed, with some of what's around it and a line round it. */
-  function closeUp(c, g, box) {
+  function closeUp(c, g, box, web) {
     var W = g.naturalWidth, H = g.naturalHeight, pad = Math.max(24, W * 0.02);
     var w = Math.min(W, Math.max(box.width + pad * 2, W * 0.3)), x = Math.max(0, Math.min(W - w, box.x + box.width / 2 - w / 2));
     var y = Math.max(0, box.y - w * 0.22), h = Math.min(Math.max(H, box.y + box.height) - y, box.y - y + box.height + pad, w * 1.1);
     c.style.aspectRatio = w + " / " + h;
+    if (web) c.style.maxWidth = Math.round(w * 1.1) + "px"; // about its own size, not blown up
     g.style.cssText = "position:absolute;max-width:none;width:" + (W / w * 100) + "%;left:" + (-x / w * 100) + "%;top:" + (-y / h * 100) + "%";
     var o = el("span", "around"); o.style.cssText = "left:" + ((box.x - x) / w * 100) + "%;top:" + ((box.y - y) / h * 100) + "%;width:" + (box.width / w * 100) + "%;height:" + (box.height / h * 100) + "%"; c.appendChild(o);
   }
@@ -951,14 +953,16 @@ main{flex:1;min-height:0;display:flex}
     var ver = "?v=" + encodeURIComponent(s.print || s.screen);
     var ba = el("div", "ba"), whole = s.picture ? "/before-after/" + encodeURIComponent(s.picture) + ver : null;
     if (s.verdict === "new") ba.className = "ba one";
+    // side by side, a wide part would shrink until it can't be read: one above the other
+    else if (s.web && s.box && s.box.width > 820) ba.className = "ba wide";
     [s.before, s.after].forEach(function (f, i) {
       if (s.verdict === "new" && !i) return; // nothing was there
       var col = add(el("div"), s.verdict === "new" ? null : el("div", "ba-l", i ? "After" : "Before")); ba.appendChild(col);
       if (!f) { col.appendChild(el("div", "muted", s.verdict === "new" && !i ? "Not there before." : s.verdict === "removed" && i ? "Gone." : "No picture.")); return; }
       var c = el("button", "crop"), g = el("img"), src = "/before-after/" + encodeURIComponent(f) + ver;
       c.title = "See the whole screen"; g.alt = (s.called || s.screen) + (i ? " after" : " before");
-      g.onload = function () { if (s.box) closeUp(c, g, s.box); };
-      g.src = src; c.onclick = function () { zoom(s.verdict === "new" ? src : whole || src); }; col.appendChild(add(c, g));
+      g.onload = function () { if (s.box) closeUp(c, g, s.box, s.web); };
+      g.src = src; c.onclick = function () { zoom(s.web || s.verdict === "new" ? src : whole || src, s.web); }; col.appendChild(add(c, g));
     });
     [["No longer says", s.gone, "del"], ["Now says", s.came, "ins"]].forEach(function (x) {
       if (!x[1].length) return;
