@@ -212,9 +212,11 @@ edit that changed the delete message was flagged on the card as drift, and its c
    made of requirements with acceptance criteria, plus a few questions where the description is silent ("Someone
    opens a share link while signed out. What happens?"), each with two or three choices. The draft is checked
    before it's kept: every requirement has criteria, every question is about one of them.
-3. **Clarify and confirm.** Answer in the app with a click; each answer adds or changes a criterion. **Confirm and
-   write reqs/** writes the requirements (agreed) and `reqs/journeys.json` (the order to build in), and commits
-   them: the first commit is the agreement, before any code.
+3. **Clarify and confirm.** Answer in the app with a click, or in your own words; each answer adds or changes a
+   criterion, and you can reword any of them. **Confirm and write reqs/** writes the requirements (agreed),
+   `reqs/journeys.json` (the order to build in) and `reqs/brief.md` (your description whole, with what it rules out
+   and what to build it with, and each question with what was turned down), and commits them: the first commit is the
+   agreement, before any code. Whoever builds is given the brief along with the requirement.
 4. **Build next.** The **Build** tab shows the journeys as a track, each requirement not built, in progress or
    done, with its screen once it's captured. `cis next` (and `/codeistory:build` with no id) names the first
    requirement, in journey order, that isn't proved; the agent builds it until every criterion is.

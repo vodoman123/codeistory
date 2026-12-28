@@ -254,7 +254,8 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
             const N = await import("./newproject.ts");
             const what = url.pathname.slice("/api/new/".length);
             if (what === "describe") return send(res, 200, "application/json", JSON.stringify(N.describe(repo, b)));
-            if (what === "answer") return send(res, 200, "application/json", JSON.stringify(N.answerNew(repo, String(b.id ?? ""), Number(b.choice), b.note ? String(b.note) : undefined)));
+            if (what === "answer") return send(res, 200, "application/json", JSON.stringify(N.answerNew(repo, String(b.id ?? ""), Number(b.choice ?? -1), b.note ? String(b.note) : undefined, b.own ? String(b.own) : undefined)));
+            if (what === "criterion") return send(res, 200, "application/json", JSON.stringify(N.editDraft(repo, String(b.key ?? ""), Number(b.n), String(b.text ?? ""))));
             if (what === "confirm") return send(res, 200, "application/json", JSON.stringify(N.confirmNew(repo)));
           }
           if (url.pathname === "/api/sync") {
