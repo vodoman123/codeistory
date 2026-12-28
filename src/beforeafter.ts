@@ -14,10 +14,13 @@
  *
  * A web app's versions are each photographed twice: what differs between two takes moves by itself (a carousel, a
  * random avatar). It isn't counted as a change when the screen moved before too, and the result says it was left out.
+ * The version before doesn't change while a branch is worked on, so a web app's pictures of it are used again for an hour,
+ * when nothing that goes into them differs. A person pressing "Take the pictures" always gets new ones.
  * With UI tests only the new version is, as they're slow ("once": true under "compare" for one take).
  */
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -29,7 +32,7 @@ import { build } from "./indexer.ts";
 import { isTestPath } from "./parse.ts";
 import { copyRepo, relink, run, tail } from "./noticed.ts";
 import { difference, readPng, sideBySide, writePng, type Box } from "./png.ts";
-import { shotName, CONFIG_FILE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
+import { shotName, CONFIG_FILE, STATE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
 import { connect, UserError } from "./store.ts";
 import { bundleShots } from "./xcresult.ts";
 
@@ -204,6 +207,7 @@ export interface Options {
   app?: string;
   playwright?: string;
   allowRemote?: boolean;
+  fresh?: boolean; // take the version before again too
   wait?: number; // seconds for the app to start
   say?: (s: string) => void;
 }
@@ -244,7 +248,7 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
     } else if (stale) notes[notes.length - 1] += ` Both sides ran with today's; set "install" (such as "npm ci") under "compare" if that matters.`;
 
     let app: string | null = null;
-    const taken = how.start ? await photograph(repo, sides, cfg, opts, notes, say, (a) => (app = a)) : await fromTests(sides, how as { run: string; images: string }, say);
+    const taken = how.start ? await photograph(repo, sides, cfg, opts, notes, say, (a) => (app = a), range.base) : await fromTests(sides, how as { run: string; images: string }, say);
     say("Comparing…");
     return report(repo, range, taken, how, notes, at, { app, only: opts.screens, files });
   } finally {
@@ -255,12 +259,21 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
 }
 
 /** A web app: start each side in turn on the same port, and open every screen. */
-async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts: Options, notes: string[], say: (s: string) => void, ran: (app: string) => void): Promise<Taken[][]> {
+async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts: Options, notes: string[], say: (s: string) => void, ran: (app: string) => void, base: string): Promise<Taken[][]> {
   const how = cfg.compare!;
   const apps = Object.keys(cfg.apps ?? {});
   const port = await freePort();
   const taken: Taken[][] = [];
+  const key = beforeKey(sides[0], base, cfg, opts);
   for (const [i, side] of sides.entries()) {
+    const kept = i || opts.fresh ? null : loadBefore(repo, key);
+    if (kept) {
+      const ago = Math.round((Date.now() - kept.at) / 60_000);
+      say(`Using the pictures of it as it was from ${ago < 1 ? "just now" : `${ago} minute${ago === 1 ? "" : "s"} ago`}…`);
+      notes.push(`The pictures of the version before are from ${ago < 1 ? "just now" : `${ago} minute${ago === 1 ? "" : "s"} ago`}. If the data it shows changed since, take them again (--fresh).`);
+      taken.push(kept.taken);
+      continue;
+    }
     say(i ? "Running it as it is now…" : "Running it as it was…");
     // what's already read doesn't need reading again
     const index = join(repo, ".codeistory", "index.db");
@@ -290,7 +303,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
       const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180);
       try {
         // the repo's own Playwright, for the side that may not have it yet
-        const take = async () => (await takeShots(side, db, { only: "screens", app, screens: opts.screens, still: true, allowRemote: opts.allowRemote, playwright: opts.playwright ?? process.env.CIS_PLAYWRIGHT ?? repo })).shots;
+        const take = async (signedIn?: Set<string>) => (await takeShots(side, db, { signedIn, only: "screens", app, screens: opts.screens, still: true, allowRemote: opts.allowRemote, playwright: opts.playwright ?? process.env.CIS_PLAYWRIGHT ?? repo })).shots;
         const shots = await take().catch((e) => {
           if (!i && opts.screens?.length && /^Nothing to capture/.test((e as Error).message)) return [] as Shot[]; // a new screen
           throw e;
@@ -300,9 +313,10 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
         let again: Shot[] = [];
         if (shots.length) {
           cpSync(from, first, { recursive: true });
-          again = await take();
+          again = await take(new Set(shots.filter((s) => s.signedIn).map((s) => (s.state ? `${s.label}${STATE}${s.state}` : s.label))));
         }
         taken.push(shots.map((s) => ({ words: s.words, wordsAgain: again.find((x) => shotName(x) === shotName(s))?.words, screen: shotName(s), file: s.image ? join(first, s.image) : null, again: s.image ? join(from, s.image) : null, status: s.status, note: s.note ?? (s.console?.length && i ? `errors in the console: ${s.console[0]}` : undefined) })));
+        if (!i) keepBefore(repo, key, taken[0]);
       } finally {
         await server.stop();
       }
@@ -313,6 +327,36 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
   const others = apps.filter((a) => a !== (opts.app ?? how.app) && cfg.apps![a]);
   if (others.length > 0 && apps.length > 1) notes.push(`Only one app was run from each version. Anything else it talks to was the same for both.`);
   return taken;
+}
+
+const BEFORE = join(".codeistory", "before-kept");
+const KEEP_MS = 60 * 60_000;
+/** Everything that goes into the pictures of the version before, other than what's in its database. */
+function beforeKey(side: string, base: string, cfg: ShotsConfig, opts: Options): string {
+  const roots = ["", ...gitlog.git(side, ["ls-files"]).split("\n").filter((f) => /(^|\/)package\.json$/.test(f)).map((f) => dirname(f))];
+  const envs = [...new Set(roots)].flatMap((r) => readdirSync(join(side, r)).filter((f) => /^\.env(\.|$)/.test(f)).map((f) => join(r, f))).filter((f) => statSync(join(side, f)).isFile());
+  const locks = [...new Set(roots)].flatMap((r) => [join(side, r, "node_modules", ".package-lock.json"), join(side, r, "node_modules", ".modules.yaml"), join(side, r, "node_modules", ".yarn-integrity")]).filter((f) => existsSync(f));
+  return createHash("sha256").update(JSON.stringify([1, base, cfg, opts.app, opts.screens, opts.playwright, new Date().toDateString(), envs.map((f) => [f, print(join(side, f))]), locks.map(print)])).digest("hex");
+}
+function loadBefore(repo: string, key: string): { at: number; taken: Taken[] } | null {
+  try {
+    const k = JSON.parse(readFileSync(join(repo, BEFORE, "kept.json"), "utf8")) as { key: string; at: number; taken: Taken[] };
+    const age = Date.now() - k.at;
+    const files = k.taken.flatMap((t) => [t.file, t.again]).filter((f): f is string => !!f);
+    if (k.key !== key || age < 0 || age > KEEP_MS || !files.every((f) => existsSync(join(repo, BEFORE, f)))) return null;
+    const at = (f?: string | null) => (f ? join(repo, BEFORE, f) : null);
+    return { at: k.at, taken: k.taken.map((t) => ({ ...t, file: at(t.file), again: at(t.again) })) };
+  } catch {
+    return null; // none, or not readable
+  }
+}
+function keepBefore(repo: string, key: string, taken: Taken[]) {
+  const dir = join(repo, BEFORE);
+  rmSync(dir, { recursive: true, force: true }); // only ever holds what this wrote
+  if (!taken.length || taken.some((t) => t.file === null)) return; // something didn't load: worth another try
+  mkdirSync(dir, { recursive: true });
+  const put = (f: string | null | undefined, name: string) => (f && existsSync(f) ? (cpSync(f, join(dir, name)), name) : null);
+  writeFileSync(join(dir, "kept.json"), JSON.stringify({ key, at: Date.now(), taken: taken.map((t, i) => ({ ...t, file: put(t.file, `${i}.png`), again: put(t.again, `${i}.again.png`) })) }));
 }
 
 /** Any app: run its own tests in each copy and collect the pictures they save. */

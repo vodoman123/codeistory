@@ -104,7 +104,7 @@ export function shoot(repo: string, push: (s: Shooting) => void): Shooting {
   set({ running: true, say: "Starting…", error: null });
   void (async () => {
     try {
-      await beforeAfter(repo, changeRange(repo), { say: (t) => set({ running: true, say: t.trim(), error: null }) });
+      await beforeAfter(repo, changeRange(repo), { fresh: true, say: (t) => set({ running: true, say: t.trim(), error: null }) });
       set({ running: false, say: "", error: null });
     } catch (e) {
       set({ running: false, say: "", error: (e as Error).message });

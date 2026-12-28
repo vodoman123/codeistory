@@ -43,6 +43,10 @@ the screen counts as changed, so that a person sees it. With UI tests, only the 
 and their clock stopped. If your UI tests are slow, `"once": true` skips the second take, but then whatever moves or is
 random shows as a change.
 
+The version before stays the same while you work on a branch, so its pictures are used again for an hour, unless its
+configuration, packages or `.env` files changed. The result says so; `cis before-after --fresh` takes them again, and so
+does **Take the pictures** on the page. Use it when the data the app shows has changed since.
+
 "Looks the same when opened" is as far as it goes: a web page is opened and photographed, so something that only shows
 after a click isn't seen. A page that answers with an error is "couldn't compare", even when both sides show the same
 error.
