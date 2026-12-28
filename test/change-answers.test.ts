@@ -1,0 +1,81 @@
+/** Agreeing to a screen, or sending it back: only ever the picture that was shown. */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { renderChange } from "../src/change.ts";
+import { todos } from "../src/questions.ts";
+import { decideScreen } from "../src/screens.ts";
+import { change } from "./helpers/screens.ts";
+
+test("change: agreeing to a screen is agreeing to that picture; a new picture asks again, only for that screen", async () => {
+  const s = await change();
+  for (const p of ["index", "items"]) s.edit(`pages/${p}.tsx`, "<p>", "<p>New. ");
+  await s.index();
+  s.shoot({ "/": [10, 90], "/items": [10, 90] });
+  await s.decide("/", "agreed");
+  await s.decide("/items", "agreed");
+  assert.deepEqual(await s.asked(), [["/", "", "agreed"], ["/items", "", "agreed"]]);
+  assert.equal((await s.view()).open, 0);
+  const recs = readdirSync(join(s.dir, "reqs/agreed")).map((f) => JSON.parse(readFileSync(join(s.dir, "reqs/agreed", f), "utf8"))).filter((a) => a.kind === "screen");
+  assert.deepEqual(recs.map((a) => [a.subject, a.by, a.for]).sort(), [["shop /", "Pat", []], ["shop /items", "Pat", []]]);
+  assert.ok(!readdirSync(join(s.dir, "reqs/agreed")).some((f) => !f.endsWith(".json")), "no picture is put in the repo");
+  // committed and photographed again: the same pictures are still agreed
+  s.git("add", "-A");
+  s.git("commit", "-qm", "agreed");
+  s.shoot({ "/": [10, 90], "/items": [10, 90] });
+  assert.equal((await s.view()).open, 0);
+  // one changes again
+  s.edit("pages/items.tsx", "New. ", "Newer. ");
+  await s.index();
+  s.shoot({ "/": [10, 90], "/items": [10, 200] });
+  assert.deepEqual(await s.asked(), [["/items", "", "open"], ["/", "", "agreed"]]);
+  // back to one agreed earlier isn't agreed now: the newest answer counts
+  await s.decide("/items", "agreed");
+  s.shoot({ "/": [10, 90], "/items": [10, 90] });
+  assert.deepEqual((await s.asked())[0], ["/items", "", "open"]);
+});
+
+test("change: the code moves on after the pictures: they're shown as old, and can't be agreed to", async () => {
+  const s = await change();
+  s.edit("pages/index.tsx", "<p>", "<p>New. ");
+  await s.index();
+  s.shoot({ "/": [10, 90] });
+  const seen = (await s.view()).screens.items[0];
+  s.edit("src/unrelated.js", "1", "2");
+  let v = await s.view();
+  assert.equal(v.screens.state, "stale");
+  assert.match(v.screens.why, /src\/unrelated\.js changed/);
+  assert.throws(() => s.using((db) => decideScreen(s.dir, db, { subject: seen.subject, print: seen.print, decision: "agreed" })), /take the pictures again/i);
+  // a test, a requirement or a doc doesn't change what the app looks like
+  s.edit("src/unrelated.js", "2", "1");
+  s.write("notes.md", "x");
+  s.edit("test/items.test.js", "bob", "eve");
+  v = await s.view();
+  assert.equal(v.screens.state, "ready", v.screens.why);
+  // and a picture other than the one on the page is refused
+  assert.throws(() => s.using((db) => decideScreen(s.dir, db, { subject: seen.subject, print: "other", decision: "agreed" })), /changed since you opened/);
+});
+
+test("change: 'not this' needs a reason, reaches the agent, and is settled when the screen changes back", async () => {
+  const s = await change();
+  s.edit("pages/items.tsx", "<p>", "<p>New. ");
+  await s.index();
+  s.shoot({ "/items": [10, 90] });
+  await assert.rejects(s.decide("/items", "sent back", " "), /say what's wrong/);
+  await s.decide("/items", "sent back", "Keep the old heading");
+  let v = await s.view();
+  assert.deepEqual([v.screens.items[0].state, v.screens.items[0].note, v.open], ["sent back", "Keep the old heading", 0]);
+  assert.match(renderChange(v), /Keep the old heading/);
+  const work = () => s.using((db) => todos(s.dir, db)).map((t) => [t.kind, t.text, t.done]);
+  assert.deepEqual(work(), [["fix", "/items: Keep the old heading", false]]);
+  // something else came out: a person looks again, and sees what they said
+  s.shoot({ "/items": [10, 120] });
+  v = await s.view();
+  assert.deepEqual([v.screens.items[0].state, v.screens.items[0].note], ["open", "Keep the old heading"]);
+  s.git("checkout", "-q", "main", "--", "pages/items.tsx");
+  s.edit("pages/index.tsx", "<p>", "<p>New. ");
+  s.shoot({ "/items": [10, 10] });
+  assert.deepEqual(work(), [["fix", "/items: Keep the old heading", true]]);
+});

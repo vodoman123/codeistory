@@ -59,12 +59,9 @@ The loop:
    answered questions stay listed under **Decided**. On a phone the inbox is one list: an item opens in place with
    one piece of proof and thumb-sized buttons.
 
-   **Accept a build.** When a requirement someone changed is built and every criterion is proved, it waits in the
-   inbox. Its review shows only what changed: each criterion's words as a diff against the default branch, the
-   outcome before and after (captures are kept by the commit they were taken on), and a warning when a reworded
-   criterion is proved only by tests that didn't change. Unchanged criteria fold to one line. **Accept**
-   confirms it against the code as it is; **Send back** takes one sentence, which the agent reads as its next
-   instruction (`/codeistory:build`), and the requirement reads "sent back" until the code changes.
+   **This change.** One page for everything a branch does that a person can see: the words of its requirements, as a
+   diff against the default branch with their proof, and every screen it alters, before and after. What nobody asked
+   for comes first. See [One page for a change](#one-page-for-a-change).
 
    **Build this.** On a requirement that isn't done, **Build this** runs your own Claude Code in the repo,
    headless (`claude -p "/codeistory:build R-004"`, with your login; codeistory never sees a key). You choose
@@ -119,6 +116,28 @@ branch's.
 An agent can't agree for you: `cis reqs confirm` refuses to run under Claude Code, Cursor, Gemini CLI or Codex. That
 stops a mistake, not a determined program, and the name in the file is whatever git is set to. On a team, an approval
 on the pull request is what says who agreed.
+
+### One page for a change
+
+**This change** in `cis serve` (`cis change` in the terminal, the `change` tool for an agent) lists what a branch does:
+
+- **Agreed, and doesn't hold now.** Criteria that fail, and flows that are gone.
+- **Nobody asked for this.** Screens that look different, with no requirement behind them whose words changed: either
+  none covers the screen, or the one that does reads as it did.
+- **Each changed requirement**, its words and its screens together.
+- **What looks the same**, and what couldn't be compared or wasn't looked at.
+
+**Take the pictures** runs [`cis before-after`](screens.md#before-and-after). A requirement covers a screen when it
+lists it under `flows:` (`screen /cancel`); codeistory doesn't guess from the code.
+
+Each item takes an answer. **Agree** is to those words, or to that picture. **Not this** takes a sentence, which the
+agent gets as its next instruction (`cis todo`). Agreeing to something nobody asked for is how it becomes agreed.
+Answers are files in `reqs/agreed/`: commit them with the change.
+
+An answer about a screen holds while the screen comes out the same, and only that screen is asked about again when it
+doesn't. Pictures taken before the code last changed can't be agreed to. The file holds the picture's fingerprint, never
+the picture, which may show data that doesn't belong in a repo. So on another computer, where text is drawn a little
+differently, the same screen is asked about again.
 
 ## Trackers
 

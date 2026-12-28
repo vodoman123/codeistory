@@ -45,6 +45,8 @@ random shows as a change.
 after a click isn't seen. A page that answers with an error is "couldn't compare", even when both sides show the same
 error.
 
+The pictures are also on the **This change** page of `cis serve`, to [agree to or send back](requirements.md#one-page-for-a-change).
+
 In Claude Code, the plugin does this on its own after a change you could see.
 
 ## Screenshots

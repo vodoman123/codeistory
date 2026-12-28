@@ -1,7 +1,8 @@
 /**
  * Accepting a build (#69). Reviewing a change to a requirement means reviewing only what changed: each changed
  * criterion as a word diff against the base branch, then the outcome before and after, captured from the running
- * app by codeistory (not by the agent). Unchanged criteria fold to one line. Two outcomes:
+ * app by codeistory (not by the agent). Unchanged criteria fold to one line. It's part of the page for a change
+ * (change.ts), beside the screens. Two outcomes:
  *   accept     the requirement is confirmed again, against the code as it now is
  *   send back  one sentence, kept on the requirement as the agent's next instruction; it reads "sent back" until
  *              the code changes again
@@ -12,7 +13,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { baseOf } from "./basetests.ts";
 import { appData, type AppCriterion, type AppReq, type Proof } from "./app.ts";
-import { coverage, loadReqs, parseReq, saveReq, setStatus } from "./reqs.ts";
+import { differing, wordsOf } from "./agreed.ts";
+import { coverage, loadReqs, parseReq, saveReq, setStatus, type Req } from "./reqs.ts";
 import { shotsBefore } from "./shots.ts";
 import { UserError, type DB } from "./store.ts";
 
@@ -58,13 +60,14 @@ export interface AcceptView {
   req: AppReq;
   base: { ref: string; sha: string; branch: string | null };
   changed: { id: string; kind: "changed" | "added"; words: Word[]; after: AppCriterion; before: Proof[]; warn: string | null }[];
+  about: { id: "Title" | "Outcome"; words: Word[] }[]; // when those changed
   removed: { id: string; text: string }[];
   unchanged: AppCriterion[];
   sentBack: { at: string; note: string } | null;
 }
 
-export async function acceptView(repo: string, db: DB, id: string): Promise<AcceptView> {
-  const d = await appData(repo, db);
+export async function acceptView(repo: string, db: DB, id: string, data?: { reqs: AppReq[] }): Promise<AcceptView> {
+  const d = data ?? (await appData(repo, db));
   const req = d.reqs.find((r) => r.id === id);
   if (!req) throw new UserError(`no requirement ${id}`);
   const base = baseOf(repo);
@@ -88,7 +91,10 @@ export async function acceptView(repo: string, db: DB, id: string): Promise<Acce
     }
   }
   const removed = (old?.criteria ?? []).filter((x) => !req.criteria.some((c) => c.id === x.id)).map((x) => ({ id: x.id, text: x.text }));
-  return { req, base, changed, removed, unchanged, sentBack: sentBackOf(repo, db, id) };
+  const about: AcceptView["about"] = [];
+  if (old && old.title !== req.title) about.push({ id: "Title", words: wordDiff(old.title, req.title) });
+  if (old && old.outcome.trim() !== req.outcome.trim()) about.push({ id: "Outcome", words: wordDiff(old.outcome.trim(), req.outcome.trim()) });
+  return { req, base, about, changed, removed, unchanged, sentBack: sentBackOf(repo, db, id, req.hash) };
 }
 
 function loadSent(repo: string): Record<string, { at: string; note: string; hash: string }> {
@@ -99,10 +105,10 @@ function loadSent(repo: string): Record<string, { at: string; note: string; hash
   }
 }
 /** Sent back, and the code hasn't changed since: the agent hasn't acted on it yet. */
-export function sentBackOf(repo: string, db: DB, id: string): { at: string; note: string } | null {
+export function sentBackOf(repo: string, db: DB, id: string, hash?: string): { at: string; note: string } | null {
   const s = loadSent(repo)[id];
   if (!s) return null;
-  const now = coverage(repo, db).reqs.find((r) => r.id === id)?.hashNow;
+  const now = hash ?? coverage(repo, db).reqs.find((r) => r.id === id)?.hashNow;
   return now === s.hash ? { at: s.at, note: s.note } : null;
 }
 
@@ -123,7 +129,11 @@ export function sendBack(repo: string, db: DB, id: string, note: string) {
   return r;
 }
 
-export function accept(repo: string, db: DB, id: string) {
+/** `seen`: the words the person was looking at, so that agreeing is never to others. */
+export function accept(repo: string, db: DB, id: string, seen?: Pick<Req, "title" | "outcome"> & { criteria: { id: string; text: string }[] }) {
+  const r = loadReqs(repo).find((x) => x.id === id);
+  if (seen && r && differing(wordsOf(seen as Req), wordsOf(r)).length) throw new UserError(`${id}'s words changed since you opened the page: reload it and read them again.`);
+
   const all = loadSent(repo);
   delete all[id];
   mkdirSync(join(repo, ".codeistory"), { recursive: true });

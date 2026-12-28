@@ -10,6 +10,10 @@
  *     "tests": { "A2": "9f3c…" },                          tests that differ from the main branch's, agreed with it
  *     "by": "Pat", "at": "2026-12-28T10:12:00.000Z" }
  *
+ * A screen a change alters is answered the same way (src/screens.ts), by the picture's fingerprint:
+ *   { "kind": "screen", "subject": "web /cart", "decision": "agreed" or "sent back", "note": "…", "for": ["R-001"],
+ *     "before": "9f3c…", "after": "77ab…" }
+ *
  * No commit is named, so a rebase or a squash merge changes nothing; one file per decision, so two people deciding at
  * once don't conflict. "by" is the name git has, which is a claim: anything running as you can write it. On a team, an
  * approval on the pull request is what says who it was.
@@ -18,8 +22,8 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { extname, join } from "node:path";
 import * as gitlog from "./gitlog.ts";
 import type { Req } from "./reqs.ts";
 
@@ -55,21 +59,69 @@ export function differing(a: Record<string, string>, b: Record<string, string>):
   return [...new Set([...Object.keys(b), ...Object.keys(a)])].filter((k) => a[k] !== b[k]);
 }
 
-/** What's agreed now, by requirement. A file that can't be read agrees to nothing. */
-export function loadAgreed(repo: string): Map<string, Agreed> {
-  const all: Agreement[] = [];
+/** Every answer on file, oldest first. One that can't be read says nothing. */
+function records<T extends { kind: string; subject: string; at: string }>(repo: string, kind: T["kind"]): T[] {
+  const all: T[] = [];
   let names: string[] = [];
   try {
     names = readdirSync(join(repo, AGREED_DIR)).filter((f) => f.endsWith(".json"));
   } catch {}
   for (const n of names) {
     try {
-      const a = JSON.parse(readFileSync(join(repo, AGREED_DIR, n), "utf8")) as Agreement;
-      if (a.kind === "requirement" && a.decision === "agreed" && a.subject && a.after && typeof a.at === "string") all.push(a);
+      const a = JSON.parse(readFileSync(join(repo, AGREED_DIR, n), "utf8")) as T;
+      if (a.kind === kind && typeof a.subject === "string" && typeof a.at === "string") all.push(a);
     } catch {}
   }
+  return all.sort((x, y) => x.at.localeCompare(y.at));
+}
+
+function write(repo: string, a: { subject: string; at: string }): string {
+  const text = JSON.stringify(a, null, 2) + "\n";
+  mkdirSync(join(repo, AGREED_DIR), { recursive: true });
+  const slug = a.subject.replace(/[^\w-]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
+  const path = join(AGREED_DIR, `${a.at.slice(0, 10)}-${slug}-${createHash("sha1").update(text).digest("hex").slice(0, 6)}.json`);
+  writeFileSync(join(repo, path), text);
+  return path;
+}
+const who = (repo: string) => gitlog.git(repo, ["config", "user.name"], false).trim() || "unknown";
+/** Always later than what it adds to, even on a clock that's behind. */
+const after = (at?: string) => new Date(Math.max(Date.now(), at ? Date.parse(at) + 1 : 0)).toISOString();
+
+export interface ScreenAnswer {
+  kind: "screen";
+  subject: string;
+  for: string[]; // the requirements that asked for it; empty: nobody had
+  before: string | null;
+  after: string | null; // null: the screen was removed
+  decision: "agreed" | "sent back";
+  note?: string;
+  by: string;
+  at: string;
+}
+export const print = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex").slice(0, 16);
+const KEPT = join(".codeistory", "answered");
+/** The picture an answer was about, on the machine it was given on. */
+export function keptPicture(repo: string, fingerprint: string, ext: string): string {
+  return join(repo, KEPT, fingerprint + ext);
+}
+/** The newest answer about each screen, and what was said the last time it was sent back. */
+export function loadScreenAnswers(repo: string): Map<string, ScreenAnswer & { said: string | null }> {
+  const out = new Map<string, ScreenAnswer & { said: string | null }>();
+  for (const a of records<ScreenAnswer>(repo, "screen")) if (a.decision === "agreed" || a.decision === "sent back") out.set(a.subject, { ...a, said: a.decision === "sent back" ? (a.note ?? null) : null });
+  return out;
+}
+export function recordScreen(repo: string, a: Omit<ScreenAnswer, "kind" | "by" | "at">, picture: string | null): string {
+  if (picture && a.after) {
+    mkdirSync(join(repo, KEPT), { recursive: true });
+    cpSync(picture, keptPicture(repo, a.after, extname(picture)));
+  }
+  return write(repo, { kind: "screen", ...a, by: who(repo), at: after(loadScreenAnswers(repo).get(a.subject)?.at) } as ScreenAnswer);
+}
+
+/** What's agreed now, by requirement. */
+export function loadAgreed(repo: string): Map<string, Agreed> {
   const out = new Map<string, Agreed>();
-  for (const a of all.sort((x, y) => x.at.localeCompare(y.at))) {
+  for (const a of records<Agreement>(repo, "requirement").filter((x) => x.decision === "agreed" && x.after)) {
     const now = out.get(a.subject) ?? { words: {}, flows: [], tests: {}, by: "", at: "" };
     for (const [k, v] of Object.entries(a.after)) {
       if (v === null) delete now.words[k];
@@ -80,15 +132,12 @@ export function loadAgreed(repo: string): Map<string, Agreed> {
   return out;
 }
 
-/** `was`: the words agreed before there were records.
- * A person agrees to a requirement as it's written. Nothing is written when it says nothing new. */
+/** A person agrees to a requirement as it's written. Nothing is written when it says nothing new. `was`: the words agreed before there were records. */
 export function agree(repo: string, r: Req, flows: string[], tests: Record<string, string> = {}, was: Record<string, string> = {}): string | null {
   const now = loadAgreed(repo).get(r.id);
   const words = wordsOf(r);
   const keys = differing(now?.words ?? {}, words);
   if (now && !keys.length && now.flows.join("\n") === flows.join("\n") && Object.entries(tests).every(([k, v]) => now.tests[k] === v)) return null;
-  // always later than what it adds to, even on a clock that's behind
-  const at = new Date(Math.max(Date.now(), now ? Date.parse(now.at) + 1 : 0)).toISOString();
   const a: Agreement = {
     kind: "requirement",
     subject: r.id,
@@ -97,14 +146,10 @@ export function agree(repo: string, r: Req, flows: string[], tests: Record<strin
     after: Object.fromEntries(keys.map((k) => [k, words[k] ?? null])),
     flows,
     ...(Object.keys(tests).length ? { tests } : {}),
-    by: gitlog.git(repo, ["config", "user.name"], false).trim() || "unknown",
-    at,
+    by: who(repo),
+    at: after(now?.at),
   };
-  const text = JSON.stringify(a, null, 2) + "\n";
-  mkdirSync(join(repo, AGREED_DIR), { recursive: true });
-  const path = join(AGREED_DIR, `${at.slice(0, 10)}-${r.id}-${createHash("sha1").update(text).digest("hex").slice(0, 6)}.json`);
-  writeFileSync(join(repo, path), text);
-  return path;
+  return write(repo, a);
 }
 
 /** The coding agent a command is running under, when it says so in the environment. */

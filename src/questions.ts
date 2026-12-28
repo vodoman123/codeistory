@@ -16,6 +16,8 @@
  * an answer don't come back, unless the code they were about changes.
  */
 
+import { loadScreenAnswers } from "./agreed.ts";
+import { coversOf, screensOf } from "./screens.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -400,7 +402,8 @@ export interface Todo {
 /** Work the answers created: fixes to build, tests to add, flows to remove; done once the evidence shows it. */
 export function todos(repo: string, db: DB): Todo[] {
   const decided = loadDecisions(repo);
-  if (!Object.keys(decided).length) return [];
+  const back = screenWork(repo, db);
+  if (!Object.keys(decided).length) return back;
   const cov = coverage(repo, db);
   const state = (key?: string) => {
     if (!key) return null;
@@ -421,7 +424,16 @@ export function todos(repo: string, db: DB): Todo[] {
       out.push({ kind: "remove", text: `Remove ${d.flows.join(", ")}`, req: null, done: d.flows.every((f) => !names.has(f)), why: d.question });
     }
   }
-  return out.sort((a, b) => Number(a.done) - Number(b.done));
+  return [...out, ...back].sort((a, b) => Number(a.done) - Number(b.done));
+}
+/** Screens a person sent back, until they come out differently (src/screens.ts). */
+function screenWork(repo: string, db: DB): Todo[] {
+  const back = [...loadScreenAnswers(repo).values()].filter((a) => a.decision === "sent back");
+  if (!back.length) return [];
+  const s = screensOf(repo, coversOf(repo, coverage(repo, db).reqs.map((r) => ({ ...r, file: r.path, flows: r.flowsFound }))).covers);
+  // on another branch, or before its pictures are taken, there's nothing to say about it
+  if (s.state === "none" || s.state === "unset") return [];
+  return back.map((a) => ({ kind: "fix" as const, text: `${a.subject.split(" ").at(-1)}: ${a.note}`, req: null, done: s.state === "ready" && !s.items.some((i) => i.subject === a.subject && i.state === "sent back"), why: `${a.by} sent this screen back` }));
 }
 
 /**

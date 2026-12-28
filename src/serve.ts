@@ -88,12 +88,12 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         const bin = B.claudeBin();
         return send(res, 200, "application/json", JSON.stringify({ claude: bin, modes: B.MODES, build: B.loadBuild(repo) }));
       }
-      const av = /^\/api\/accept\/(R-\d+)$/.exec(url.pathname);
-      if (req.method === "GET" && av) {
-        const { acceptView } = await import("./accept.ts");
+      if (req.method === "GET" && url.pathname === "/api/change") {
+        // everything this branch does that a person can see, to agree to or send back
+        const C = await import("./change.ts");
         const db = connect(repo);
         try {
-          return send(res, 200, "application/json", JSON.stringify(await acceptView(repo, db, av[1])));
+          return send(res, 200, "application/json", JSON.stringify({ ...(await C.changeView(repo, db)), shooting: C.shooting(repo) }));
         } finally {
           db.close();
         }
@@ -136,6 +136,12 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         const p = join(repo, SHOTS_DIR, rel);
         if (rel.startsWith("..") || !existsSync(p)) return send(res, 404, "text/plain", "not found");
         return send(res, 200, TYPES[extname(p)] ?? "application/octet-stream", readFileSync(p));
+      }
+      if (req.method === "GET" && url.pathname.startsWith("/before-after/")) {
+        const name = decodeURIComponent(url.pathname.slice("/before-after/".length));
+        const p = join(repo, ".codeistory", "before-after", name);
+        if (!/^[\w.-]+\.(png|jpe?g)$/i.test(name) || !existsSync(p)) return send(res, 404, "text/plain", "not found");
+        return send(res, 200, TYPES[extname(p).toLowerCase()] ?? "image/jpeg", readFileSync(p));
       }
       if (req.method === "GET" && url.pathname === "/api/questions") {
         // the import flow's clarify step: open questions, and the work earlier answers created
@@ -189,6 +195,16 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
               return send(res, 200, "application/json", JSON.stringify({ captured: r.shots.length, ok: r.shots.filter((s) => s.ok).length }));
             }
           }
+          if (url.pathname === "/api/change/screen") {
+            const S = await import("./screens.ts");
+            return send(res, 200, "application/json", JSON.stringify(S.decideScreen(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined })));
+          }
+          if (url.pathname === "/api/change/shoot") {
+            const C = await import("./change.ts");
+            return send(res, 200, "application/json", JSON.stringify(C.shoot(repo, (s) => {
+              for (const l of listeners) l.write(`event: shoot\ndata: ${JSON.stringify(s)}\n\n`);
+            })));
+          }
           if (url.pathname === "/api/build/stop") {
             const B = await import("./builder.ts");
             return send(res, 200, "application/json", JSON.stringify(B.stopBuild(repo)));
@@ -196,7 +212,7 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           const ab = /^\/api\/reqs\/(R-\d+)\/(accept|sendback)$/.exec(url.pathname);
           if (ab) {
             const A = await import("./accept.ts");
-            return send(res, 200, "application/json", JSON.stringify(ab[2] === "accept" ? A.accept(repo, db, ab[1]) : A.sendBack(repo, db, ab[1], String(b.note ?? ""))));
+            return send(res, 200, "application/json", JSON.stringify(ab[2] === "accept" ? A.accept(repo, db, ab[1], b.seen) : A.sendBack(repo, db, ab[1], String(b.note ?? ""))));
           }
           const ce = /^\/api\/reqs\/(R-\d+)\/criterion$/.exec(url.pathname);
           if (ce) return send(res, 200, "application/json", JSON.stringify(editCriterion(repo, ce[1], b)));

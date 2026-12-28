@@ -11,7 +11,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, cpSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { constants, cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, sep } from "node:path";
 import type { Node } from "web-tree-sitter";
@@ -140,9 +140,17 @@ export function copyRepo(repo: string, copy: string) {
       return st.isFile() || st.isDirectory() || st.isSymbolicLink(); // not sockets or pipes
     },
   });
+  relink(join(repo, "node_modules"), join(copy, "node_modules"));
+}
+/** node_modules can be a link, as in a worktree; a relative one would point nowhere from the copy. */
+export function relink(from: string, to: string) {
+  if (!lstatSync(from, { throwIfNoEntry: false })?.isSymbolicLink() || !existsSync(from)) return;
+  if (lstatSync(to, { throwIfNoEntry: false })) unlinkSync(to); // rmSync passes over a link that points nowhere
+  symlinkSync(realpathSync(from), to);
 }
 
-export const tail = (s: string) => s.trimEnd().split("\n").slice(-12).map((l) => `  ${l}`).join("\n");
+/** The end of what a command said, without stack lines: they push out the line that says what's wrong. */
+export const tail = (s: string) => s.replace(/^\s+at .*(\n|$)/gm, "").trimEnd().split("\n").slice(-12).map((l) => `  ${l}`).join("\n");
 
 export async function noticed(repo: string, db: DB, target: string, opts: { test: string; limit?: number; patience?: number; say?: (s: string) => void }): Promise<NoticedReport> {
   const at = Date.now();

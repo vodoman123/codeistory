@@ -1,0 +1,170 @@
+/**
+ * Screens a change alters, who asked for each, and what a person said about it.
+ *
+ * The pictures are the last `cis before-after` run's. An answer is a file in reqs/agreed/, like an agreement to words,
+ * and holds for exactly the picture that was on the page: when the screen comes out differently, it's asked again.
+ * The file has the picture's fingerprint, not the picture, which can show data that doesn't belong in a repo.
+ *
+ * "Asked for" is worked out, never guessed: a requirement that covers the screen, and whose words this branch changed.
+ */
+
+import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { loadScreenAnswers, recordScreen, type ScreenAnswer } from "./agreed.ts";
+import { appFiles, OUT_DIR, what, type BeforeAfter, type Compared, type Verdict } from "./beforeafter.ts";
+import { resolveRange } from "./card.ts";
+import * as gitlog from "./gitlog.ts";
+import { coverage, reqsEdited } from "./reqs.ts";
+import { baseOf } from "./basetests.ts";
+import { loadConfig } from "./shots.ts";
+import { UserError, type DB } from "./store.ts";
+
+export interface ScreenItem {
+  screen: string;
+  subject: string; // "web /cart": what the answer is about
+  verdict: Verdict;
+  what: string; // "4.1% of it changed"
+  before: string | null; // file names in .codeistory/before-after
+  after: string | null;
+  box: { x: number; y: number; width: number; height: number } | null; // where it changed
+  picture: string | null; // both sides in one, around the change
+  print: string | null; // of the new picture; null when the screen was removed
+  asked: string[]; // requirements that cover it, whose words changed here
+  why: string; // who asked, or why nobody did
+  state: "open" | "agreed" | "sent back";
+  by: string | null;
+  at: string | null;
+  note: string | null; // what was said the last time it was sent back
+}
+export interface Screens {
+  /** ready: of the code as it is. stale: it changed since. none: not taken for this branch. unset: no way to run the app is known. */
+  state: "ready" | "stale" | "none" | "unset";
+  why: string;
+  items: ScreenItem[]; // what changed: nobody asked first, then what still needs an answer
+  unread: { screen: string; what: string }[]; // couldn't be compared
+  same: string[];
+  only: string[] | null; // when just some screens were asked for
+  opened: boolean;
+  notes: string[];
+  at: string | null;
+  touched: number; // app files this branch changes
+}
+
+export type Covers = { id: string; title: string; flows: { name: string; app?: string | null }[]; changed: boolean };
+
+/** Requirements by the screens they cover, and whether this branch changed their words. */
+export function coversOf(repo: string, reqs: { id: string; title: string; status: string; file: string; unagreed: string[]; flows: { name: string }[]; flowsMissing?: string[] }[]): { covers: Covers[]; edited: Set<string> } {
+  const files = reqsEdited(repo, baseOf(repo));
+  const edited = new Set(reqs.filter((r) => files?.has(r.file) && wordsChanged(repo, r.file)).map((r) => r.id));
+  const covers = reqs
+    .filter((r) => r.status !== "rejected" && r.status !== "inferred") // a draft nobody confirmed asks for nothing
+    .map((r) => ({ id: r.id, title: r.title, flows: [...r.flows, ...(r.flowsMissing ?? []).map((name) => ({ name }))], changed: r.unagreed.length > 0 || r.status === "changed" || r.status === "proposed" || edited.has(r.id) }));
+  return { covers, edited };
+}
+function wordsChanged(repo: string, file: string): boolean {
+  const old = gitlog.showFile(repo, baseOf(repo).sha, file);
+  if (old === null) return true;
+  // the front matter's status and dates aren't words anyone agrees to
+  const words = (t: string) => `${/^title:.*$/m.exec(t)?.[0] ?? ""}\n${t.replace(/^---\n[\s\S]*?\n---\n/, "").split("\n").filter((l) => !/^\s+- (verify|at|tests):/.test(l)).join("\n")}`.replace(/\s+/g, " ").trim();
+  try {
+    return words(old) !== words(readFileSync(join(repo, file), "utf8"));
+  } catch {
+    return true;
+  }
+}
+
+function load(repo: string): BeforeAfter | null {
+  try {
+    return JSON.parse(readFileSync(join(repo, OUT_DIR, "result.json"), "utf8")) as BeforeAfter;
+  } catch {
+    return null;
+  }
+}
+
+export function screensOf(repo: string, reqs: Covers[]): Screens {
+  const none: Screens = { state: "none", why: "", items: [], unread: [], same: [], only: null, opened: true, notes: [], at: null, touched: 0 };
+  let how;
+  try {
+    how = loadConfig(repo)?.compare;
+  } catch {} // a config that can't be read says nothing
+  const res = load(repo);
+  let base: string;
+  try {
+    base = resolveRange(repo).base;
+  } catch {
+    return { ...none, why: "The repository has no commits yet." };
+  }
+  const now = appFiles(repo, base);
+  none.touched = Object.keys(now).length;
+  if (!res || !res.files || !res.taken) {
+    if (!how?.start && !how?.run) return { ...none, state: "unset", why: 'codeistory.shots.json doesn\'t say how to run the app ("compare").' };
+    return { ...none, why: res ? "The pictures here are of another range of commits." : "No pictures of this change yet." };
+  }
+  const moved = [...new Set([...Object.keys(now), ...Object.keys(res.files)])].find((p) => now[p] !== res.files![p]);
+  if (res.base !== base && moved) return { ...none, why: "The pictures here are of an earlier change." };
+  const answers = loadScreenAnswers(repo);
+  const items = res.screens
+    .filter((s) => s.verdict === "changed" || s.verdict === "new" || s.verdict === "removed")
+    .map((s) => itemOf(res, s, reqs, answers));
+  const rank = (i: ScreenItem) => (i.state === "open" ? 0 : 2) + (i.asked.length ? 1 : 0);
+  return {
+    state: moved ? "stale" : "ready",
+    why: moved ? `Taken before ${moved} changed.` : "",
+    items: items.sort((a, b) => rank(a) - rank(b)),
+    unread: res.screens.filter((s) => s.verdict === "couldn't compare").map((s) => ({ screen: s.screen, what: what(s) })),
+    same: res.screens.filter((s) => s.verdict === "same").map((s) => s.screen),
+    only: res.only ?? null,
+    opened: res.opened,
+    notes: res.notes,
+    at: res.taken,
+    touched: none.touched,
+  };
+}
+
+function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<string, ScreenAnswer & { said: string | null }>): ScreenItem {
+  const subject = res.app ? `${res.app} ${s.screen}` : s.screen;
+  const covering = reqs.filter((r) => r.flows.some((f) => f.name === `screen ${s.screen}`));
+  const asked = covering.filter((r) => r.changed);
+  const print = s.verdict === "removed" ? null : (s.print ?? null);
+  const a = answers.get(subject);
+  // the same picture, or one that differs only in what moves by itself
+  const holds = !!a && (a.after === print || (a.after !== null && a.after === s.like));
+  return {
+    screen: s.screen,
+    subject,
+    verdict: s.verdict,
+    what: what(s),
+    before: s.before && basename(s.before),
+    after: s.verdict === "removed" ? null : s.after && basename(s.after),
+    box: s.verdict === "changed" ? s.box : null,
+    picture: s.picture && basename(s.picture),
+    print,
+    asked: asked.map((r) => r.id),
+    why: asked.length
+      ? `Part of ${asked.map((r) => `${r.id} ${r.title}`).join(", ")}`
+      : covering.length
+        ? `${covering.map((r) => r.id).join(", ")} cover${covering.length === 1 ? "s" : ""} this screen, and ${covering.length === 1 ? "its" : "their"} words didn't change`
+        : res.opened
+          ? "No requirement covers this screen"
+          : `No requirement names "screen ${s.screen}", so there's no telling who asked`,
+    state: holds ? a!.decision : "open",
+    by: holds ? a!.by : null,
+    at: holds ? a!.at : null,
+    note: holds && a!.decision === "agreed" ? null : (a?.said ?? null),
+  };
+}
+
+/** What a person says about one screen, as it was on the page (`print`). */
+export function decideScreen(repo: string, db: DB, b: { subject: string; print: string | null; decision: string; note?: string }): ScreenItem {
+  if (b.decision !== "agreed" && b.decision !== "sent back") throw new UserError("decision is agreed or sent back");
+  const note = (b.note ?? "").trim();
+  if (b.decision === "sent back" && !note) throw new UserError("say what's wrong: it's the agent's next instruction");
+  const read = () => screensOf(repo, coversOf(repo, coverage(repo, db).reqs.map((r) => ({ ...r, file: r.path, flows: r.flowsFound }))).covers);
+  const s = read();
+  if (s.state !== "ready") throw new UserError(`${s.why} Take the pictures again first.`);
+  const item = s.items.find((x) => x.subject === b.subject);
+  if (!item || item.print !== (b.print ?? null)) throw new UserError("This screen changed since you opened the page: reload it and look again.");
+  recordScreen(repo, { subject: item.subject, for: item.asked, before: item.before ? (load(repo)!.screens.find((x) => x.screen === item.screen)?.printBefore ?? null) : null, after: item.print, decision: b.decision, ...(note ? { note } : {}) }, item.after ? join(repo, OUT_DIR, item.after) : null);
+  return read().items.find((x) => x.subject === b.subject)!;
+}
+

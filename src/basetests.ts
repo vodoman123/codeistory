@@ -29,18 +29,24 @@ export interface BaseRef {
   sha: string;
   branch: string | null;
 }
+const mergeBases = new Map<string, string | null>(); // two commits' merge base never changes
 /** Where this branch started from: the merge base with the default branch (or HEAD on it). */
 export function baseOf(repo: string): BaseRef {
-  const branch = git(repo, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const remoteHead = git(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  const [head, name] = (git(repo, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]) ?? "").split("\n");
+  if (!head || !name) return { ref: "HEAD", sha: "HEAD", branch: null }; // no commits yet
+  const refs = new Map((git(repo, ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)", "refs/heads", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"]) ?? "").split("\n").map((l) => l.split("\t")).map(([ref, sha, to]) => [ref, { sha, to }]));
+  const remote = refs.get("refs/remotes/origin/HEAD");
+  const local = remote?.to?.replace("refs/remotes/origin/", "");
   // the local default branch first: it's where agreed requirements live, and it may be ahead of the remote
-  const local = remoteHead?.replace(/^origin\//, "");
-  const candidates = [local, "main", "master", remoteHead, "origin/main", "origin/master"].filter((x): x is string => !!x && !!git(repo, ["rev-parse", "--verify", "--quiet", x]));
-  for (const ref of candidates) {
-    const mb = git(repo, ["merge-base", "HEAD", ref]);
-    if (mb) return { ref, sha: mb, branch };
+  const candidates: [string, string | undefined][] = [...[local, "main", "master"].map((b): [string, string | undefined] => [b ?? "", refs.get(`refs/heads/${b}`)?.sha]), [`origin/${local}`, remote?.sha], ...["origin/main", "origin/master"].map((b): [string, string | undefined] => [b, refs.get(`refs/remotes/${b}`)?.sha])];
+  for (const [ref, sha] of candidates) {
+    if (!sha) continue;
+    const key = `${head} ${sha}`;
+    if (!mergeBases.has(key)) mergeBases.set(key, git(repo, ["merge-base", head, sha]));
+    const mb = mergeBases.get(key);
+    if (mb) return { ref, sha: mb, branch: name };
   }
-  return { ref: "HEAD", sha: git(repo, ["rev-parse", "HEAD"]) ?? "HEAD", branch };
+  return { ref: "HEAD", sha: head, branch: name };
 }
 
 export interface ChangedTest {
