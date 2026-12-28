@@ -109,8 +109,10 @@ test("on main: what's sent back stays until it's put right, committed or not", a
   // an answer kept by an older version, which didn't look at what a new endpoint answers
   const kept = join(s.dir, "reqs/agreed", readdirSync(join(s.dir, "reqs/agreed")).find((f) => f.includes("GET-items"))!);
   const old = createHash("sha256").update(JSON.stringify(["new", "a new endpoint"])).digest("hex").slice(0, 16);
-  writeFileSync(kept, readFileSync(kept, "utf8").replace(item.print!, old));
+  const answer = readFileSync(kept, "utf8");
+  writeFileSync(kept, answer.replace(item.print!, old));
   assert.equal((await view(s)).sentBack, 1);
+  writeFileSync(kept, answer);
   // put right: another answer to a new endpoint is another thing to look at
   s.edit("src/server.js", '{ id: "a" }', '{ id: "a", size: 1 }');
   commit(s, "size");
