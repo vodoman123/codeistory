@@ -1098,6 +1098,15 @@ main{flex:1;min-height:0;display:flex}
       }
       v.words.forEach(function (x) {
         section(x.req.id + " " + x.req.title, (x.req.of ? x.req.proved + " of " + x.req.of + " proved" : "New") + (x.agreed ? "" : " · its words are waiting for you"));
+        x.elsewhere.forEach(function (e) {
+          var bn = el("div", "banner"), tx = el("div", null, e.line); bn.appendChild(tx); bn.style.display = "block";
+          if (e.changes.length) {
+            var dt = el("details"); dt.appendChild(el("summary", "muted", "What it says there"));
+            e.changes.forEach(function (c) { add(dt, el("div", "ba-l", c.id + (c.number ? ", a different one with the same number" : c.clash ? ", changed here too" : "")), el("p", "wdiff", c.now === null ? "Removed." : c.now)); });
+            bn.appendChild(dt);
+          }
+          w.appendChild(bn);
+        });
         w.appendChild(wordsCard(x, v.base.ref));
         S.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
         A.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); });
