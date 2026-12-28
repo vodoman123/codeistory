@@ -43,8 +43,8 @@ export interface ShotsConfig {
   params?: Record<string, string>;
   requests?: Record<string, { json?: unknown; form?: Record<string, string>; headers?: Record<string, string> }>;
   skip?: string[];
-  /** How a screen is looked at: a size ("phone", or "820x1180"), and other states of it, each a set of params that shows it. */
-  screens?: Record<string, { size?: string; states?: Record<string, Record<string, string>> }>;
+  /** What people call a screen, how it's looked at: a size ("phone", or "820x1180"), and other states of it, each a set of params that shows it ("?name" adds to the address). */
+  screens?: Record<string, { name?: string; size?: string; states?: Record<string, Record<string, string>> }>;
   /** UI-test screenshots to screens, for names that don't say which screen: { "android-*-room*": "Room" } (glob → screen) */
   map?: Record<string, string>;
   /** How `cis before-after` gets its pictures (src/beforeafter.ts) */
@@ -181,7 +181,8 @@ function fill(route: string, params: Record<string, string>, seen: Map<string, s
     }
     return encodeURIComponent(v);
   });
-  return missing ? null : out.replace(/\/{2,}/g, "/");
+  const query = Object.entries(params).filter(([k]) => k.startsWith("?")).map(([k, v]) => `${encodeURIComponent(k.slice(1))}=${encodeURIComponent(v)}`);
+  return missing ? null : out.replace(/\/{2,}/g, "/") + (query.length ? `?${query.join("&")}` : "");
 }
 
 /** Values a list response offers for the routes under it: GET /items/ → [{id: 3}] gives /items/{id} id=3. */

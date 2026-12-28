@@ -464,7 +464,7 @@ function apiBack(repo: string, back: { subject: string; note?: string; by: strin
 function screensBack(repo: string, back: { subject: string; note?: string; by: string }[], covers: Covers[]): Work[] {
   if (!back.length) return [];
   const s = screensOf(repo, covers);
-  return back.map((a) => ({ id: todoId("fix", "screen", a.subject, a.note ?? ""), kind: "fix" as const, text: `${a.subject.split(" ").at(-1)}: ${a.note}`, req: null, done: s.state === "ready" && !s.refused.includes(a.subject), why: `${a.by} sent this screen back`, about: { kind: "screen" as const, subject: a.subject } }));
+  return back.map((a) => ({ id: todoId("fix", "screen", a.subject, a.note ?? ""), kind: "fix" as const, text: `${s.items.find((i) => i.subject === a.subject)?.called ?? a.subject.replace(/^\S+ (?=\/)/, "")}: ${a.note}`, req: null, done: s.state === "ready" && !s.refused.includes(a.subject), why: `${a.by} sent this screen back`, about: { kind: "screen" as const, subject: a.subject } }));
 }
 
 /**

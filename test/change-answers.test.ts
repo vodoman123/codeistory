@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderChange } from "../src/change.ts";
 import { todos } from "../src/questions.ts";
@@ -81,4 +81,19 @@ test("change: 'not this' needs a reason, reaches the agent, and is settled when 
   s.edit("pages/index.tsx", "<p>", "<p>New. ");
   s.shoot({ "/items": [10, 10] });
   assert.deepEqual(work(), [["fix", "/items: Keep the old heading", true]]);
+});
+
+test("change: a screen is called what people call it, with its address beside it", async () => {
+  const s = await change();
+  const file = join(s.dir, "codeistory.shots.json");
+  const cfg = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...cfg, screens: { "/items": { name: "Your items" } } }));
+  s.edit("pages/items.tsx", "<p>", "<p>New. ");
+  await s.index();
+  s.shoot({ "/": [10, 10], "/items": [10, 90] });
+  const v = await s.view();
+  assert.deepEqual([v.screens.items[0].called, v.screens.same], ["Your items", ["/"]]);
+  assert.match(renderChange(v), /Your items \(\/items\)/);
+  await s.decide("/items", "sent back", "Too long");
+  assert.deepEqual((await s.view()).todos.map((t) => t.text), ["Your items: Too long"]);
 });
