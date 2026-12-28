@@ -782,7 +782,7 @@ class Walk {
       const made = this.constant(n);
       return made && this.sentences(made, depth + 1);
     }
-    // `closedSays(client.name)`: whatever the repo's own function gives back, each time it returns
+    // `whyNot(item)`: whatever the repo's own function gives back, each time it returns
     if (n.kind === SyntaxKind.CallExpression && /^(Identifier|PropertyAccessExpression)$/.test(SyntaxKind[bare(n.expression).kind])) {
       const d: any = this.declared(bare(n.expression));
       const fn = d && (isFn(d) ? d : /^const\b/.test(text(d.parent)) ? bare(d.initializer) : null);

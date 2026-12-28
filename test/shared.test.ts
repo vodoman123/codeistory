@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { baseOf } from "../src/basetests.ts";
 import { initParsers } from "../src/parse.ts";
-import { sharedCode, sharedSays, sideName } from "../src/shared.ts";
+import { sharedCode, settledByTests, sharedSays, sideName } from "../src/shared.ts";
 import { shop } from "./helpers/shop.ts";
 
 const PRICE = (tax: string, off: string) => `export function price(item) {
@@ -111,4 +111,47 @@ test("shared: nothing is said of one feature in several commits, of different fu
   const [x] = await found();
   assert.deepEqual([x.sides.map((a) => a[0].id), x.since], [["R-101", "R-102"], null]);
   assert.match(sharedSays(x), /one after the other/);
+});
+
+test("shared: a test written since counts for what it reaches, by its address or by name", async () => {
+  const { s, main, commit, found } = await start();
+  const APP = (fee: string, off: string) => `const express = require("express");
+const app = express();
+app.post("/items/:id/covered", covered);
+app.post("/items/:id/done", done);
+function covered(req, res) {
+  const fee = ${fee};
+  const item = req.params.id;
+  const off = ${off};
+  res.json({ item, fee, off });
+}
+function done(req, res) {
+  const fee = ${fee};
+  const item = req.params.id;
+  const off = ${off};
+  res.json({ done: item, fee, off });
+}
+module.exports = app;
+`;
+  s.git("checkout", "-qb", "ground", main);
+  s.write("src/app2.js", APP("0", "0"));
+  commit("ground");
+  for (const [branch, id, fee, off] of [["fees", "R-101", "1", "0"], ["offs", "R-102", "0", "5"]]) {
+    s.git("checkout", "-qb", branch, "ground");
+    s.write(`reqs/${id}-${branch}.md`, REQ(id, branch, `It has ${branch}`));
+    s.write("src/app2.js", APP(fee, off));
+    commit(branch);
+  }
+  s.git("checkout", "-qb", "both", "ground");
+  s.git("merge", "-q", "--no-ff", "--no-edit", "fees");
+  s.git("merge", "-q", "--no-ff", "--no-edit", "offs");
+  s.write("test/both.test.js", 'const { test } = require("node:test");\nconst post = (path) => fetch("http://localhost:1" + path, { method: "POST" });\ntest("covered, with both", async () => {\n  await post(`/items/${1}/covered`);\n});\n');
+  commit("together");
+  const [x] = await found();
+  assert.deepEqual(x.fns.map((f) => [f.name, f.tried]), [["covered", true], ["done", false]]);
+  assert.match(sharedSays(x), /in test\/both\.test\.js, but none was found that reaches done\./);
+  assert.equal(settledByTests(x), false);
+  s.write("test/both.test.js", 'const { test } = require("node:test");\nconst post = (path) => fetch("http://localhost:1" + path, { method: "POST" });\nconst finish = () => post("/items/1/done");\ntest("covered, then done", async () => {\n  await post(`/items/${1}/covered`);\n  await finish();\n});\n');
+  commit("and done");
+  assert.equal(settledByTests((await found())[0]), true, "through a helper too");
 });

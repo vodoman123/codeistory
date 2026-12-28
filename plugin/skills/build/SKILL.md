@@ -62,7 +62,10 @@ reqs_verify_work), `reqs verdict --record <file>` (verdicts). `cis <command> --h
    each, in the person's words, saying what happens now and what the choice is ("The client isn't told when the plan
    changes. Should they get an email?"). Think of people who already use it on the day this goes out, anyone who should
    hear about it and doesn't, two people doing it at once, and undoing it. At most five, the ones that would change
-   someone's mind first; none if there are none. Never settle one yourself by writing it as a criterion. The page asks
+   someone's mind first; none if there are none. Start one with `Before it goes out:` when leaving it as it is would
+   hurt people who already use it on the day it's released (an offer they hold dies, a total they were shown changes);
+   those are asked first, so keep it for them. And check what's already there: that what people approved, were shown or
+   were sent before this change reads the same after it. Write a test for it; where it doesn't, that's such a line. Never settle one yourself by writing it as a criterion. The page asks
    the person, and their answer comes back as your next instruction.
 7. When every criterion is verified: tell the user, list the evidence per criterion, and ask them to agree
    to the words, screens and API changes on the page (`cis serve`, then This change), or by running `cis reqs confirm <id>` in their own terminal. Never confirm it

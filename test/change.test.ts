@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { accept } from "../src/accept.ts";
 import { appData } from "../src/app.ts";
@@ -161,4 +161,28 @@ test("help: one command's own lines, and all of it for a name that isn't one", a
   assert.match(helpFor(["reqs", "change"]), /\n\n  reqs confirm\|change\|reject <id>[^\n]*$/);
   assert.match(helpFor(["reqs", "R-001"]), /reqs draft[^]*reqs verify/);
   assert.equal(helpFor(["nope"]), "");
+});
+
+test("change: a rule written here that fails isn't called agreed", async () => {
+  const { shop } = await import("./helpers/shop.ts");
+  const { changeView } = await import("../src/change.ts");
+  const s = await shop();
+  s.git("checkout", "-qb", "x");
+  s.write(s.REQ, `${readFileSync(join(s.dir, s.REQ), "utf8").trimEnd()}\n- **A2** A very long id is refused with 414.\n  - verify: test\n`);
+  s.write("test/long.test.js", 'import { test } from "node:test";\nimport assert from "node:assert";\nimport { deleteItem } from "../src/items.js";\ntest("R-001/A2 a very long id is refused", () => {\n  assert.equal(deleteItem("ann", "ann-" + "1".repeat(99)).status, 414);\n});\n');
+  await s.index();
+  s.run();
+  s.read();
+  let [b] = (await s.using((db) => changeView(s.dir, db))).broken;
+  assert.deepEqual([b.ids, b.fresh, b.unagreed], [["A2"], true, "A2 is new here, so nobody has agreed to it yet."]);
+  const text = () => s.using(async (db) => renderChange(await changeView(s.dir, db)));
+  assert.match(await text(), /Written here, and doesn't work yet\n/);
+  assert.doesNotMatch(await text(), /Agreed, and doesn't hold now/);
+  s.edit("src/compare.js", 'id.startsWith(user + "-")', "true");
+  await s.index();
+  s.run();
+  s.read();
+  [b] = (await s.using((db) => changeView(s.dir, db))).broken;
+  assert.deepEqual([b.ids, b.fresh], [["A1", "A2"], false]);
+  assert.match(await text(), /Agreed, and doesn't hold now[^]*A2 is new here/);
 });

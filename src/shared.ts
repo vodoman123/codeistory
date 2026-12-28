@@ -5,14 +5,18 @@
  * code together; its rules are the ones it rewords. A side that rewords none is left out, as nothing says whose it is.
  */
 
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { differing, wordsOf } from "./agreed.ts";
 import * as gitlog from "./gitlog.ts";
+import { reachedBy } from "./meet.ts";
 import { codeHash, flowInfo, flowsOfRepo, REQS_DIR, reqAt } from "./reqs.ts";
 import type { DB } from "./store.ts";
 
 export interface Shared {
   sides: [SharedSide, SharedSide];
-  fns: { name: string; at: string; flows: string[] }[]; // what both changed, and the flows that go through it
+  // what both changed, the flows that go through it, and whether a test written since reaches it (null: can't be told)
+  fns: { name: string; at: string; flows: string[]; tried: boolean | null }[];
   since: string[] | null; // test files with lines written once both were in; null: they were built one on the other
 }
 /** The requirements a side rewords, the most reworded first. */
@@ -28,6 +32,7 @@ interface Side {
 
 const MOST_COMMITS = 200;
 const A_TEST = /\b(?:it|test)(?:\.\w+)?\s*\(|\bdef test_|\bfunc test|@Test\b/; // a line that starts a test
+const readLines = (repo: string, p: string) => (existsSync(join(repo, p)) ? readFileSync(join(repo, p), "utf8").split("\n") : []);
 const lines = (s: string) => s.split("\n").filter(Boolean);
 
 /** What the requirements say differently between two commits, by requirement. */
@@ -125,11 +130,19 @@ function look(repo: string, db: DB, base: string): Shared[] {
     const fns = found.filter((f) => f.by.includes(a) && f.by.includes(b));
     if (!fns.length) return;
     let since: string[] | null = null;
+    let newTest = (_path: string, _line: number) => false;
     if (a.merged && b.merged) {
       const after = new Set(line.slice(Math.max(a.order, b.order)).filter((c) => !sides.some((s) => s.commits.has(c))));
-      since = [...new Set(changed.filter((c) => after.has(c.sha)).flatMap((c) => c.files))].filter((t) => gitlog.git(repo, ["blame", "-s", "-l", `^${base}`, "--", t], false).split("\n").some((l) => after.has(l.slice(0, 40)) && A_TEST.test(l))).sort();
+      const wrote = new Map([...new Set(changed.filter((c) => after.has(c.sha)).flatMap((c) => c.files))].map((t) => [t, gitlog.git(repo, ["blame", "-s", "-l", `^${base}`, "--", t], false).split("\n").map((l) => after.has(l.slice(0, 40)) && A_TEST.test(l))]));
+      since = [...wrote].filter(([, ls]) => ls.some(Boolean)).map(([t]) => t).sort();
+      newTest = (path, l) => !!wrote.get(path)?.[l - 1];
     }
-    out.push({ sides: [said(a), said(b)], fns: fns.map((f) => ({ name: f.name, at: `${f.path}:${f.start}`, flows: through(f) })), since });
+    const ways = fns.map((f) => ({ f, flows: through(f) }));
+    // "/" alone is too common a text in tests to tell a request for it from anything else
+    const address = (flow: string) => flow.replace(/^(?=\/)/, "screen ");
+    const reached = since?.length ? reachedBy(db, [...new Set(ways.flatMap((w) => w.flows.map(address)))].filter((x) => /^\S+ \//.test(x)), (p) => files.get(p) ?? files.set(p, readLines(repo, p)).get(p)!, newTest) : null;
+    const tried = (f: (typeof found)[number], flows: string[]) => (!reached || flows.every((x) => !/ \/./.test(address(x))) ? (reached?.calls.has(f.name) ? true : null) : reached.calls.has(f.name) || flows.some((x) => reached.asks.has(address(x))));
+    out.push({ sides: [said(a), said(b)], fns: ways.map(({ f, flows }) => ({ name: f.name, at: `${f.path}:${f.start}`, flows, tried: tried(f, flows) })), since });
   }));
   return out;
 }
@@ -140,9 +153,10 @@ function hunksIn(repo: string, s: Side, path: string, short: string): boolean {
   return gitlog.git(repo, ["diff", "-U0", "--no-color", "--no-renames", s.from, s.to, "--", path], false).split("\n").some((l) => (l.startsWith("@@") ? name.test(l.replace(/^@@[^@]*@@/, "")) : /^[+-](?![+-])/.test(l) && /\b(function|const|def|fun|func|class)\b/.test(l) && name.test(l)));
 }
 
-/** "R-002 Plans and R-005 Marking (A4, A5)" */
-export function sideName(s: SharedSide, titleOf: (id: string) => string): string {
-  const [first, ...rest] = s;
+/** "R-002 Plans (with R-005)"; what the other side is named for isn't said again. */
+export function sideName(s: SharedSide, titleOf: (id: string) => string, other?: SharedSide): string {
+  const [first, ...all] = s;
+  const rest = all.filter((r) => r.id !== other?.[0].id);
   return `${first.id} ${titleOf(first.id)}${rest.length ? ` (with ${rest.map((r) => r.id).join(", ")})` : ""}`;
 }
 /** What to say of it, for someone who doesn't read code. */
@@ -150,5 +164,11 @@ export function sharedSays(x: Shared): string {
   const n = x.fns.length;
   const how = `Both changed ${n === 1 ? "the same piece of code" : `the same ${n} pieces of code`}`;
   if (!x.since) return `${how}, one after the other.`;
-  return `${how}, and each was built without the other. ${x.since.length ? `Tests were written since they were put together, in ${x.since.join(", ")}.` : "No test has been written since they were put together."}`;
+  const missed = untried(x).map((f) => f.name);
+  const where = x.since.join(", ");
+  return `${how}, and each was built without the other. ${!x.since.length ? "No test has been written since they were put together." : missed.length ? `Tests were written since they were put together, in ${where}, but none was found that reaches ${missed.join(", ")}.` : `Tests were written since they were put together, in ${where}.`}`;
 }
+/** What both changed and no test written since was found to reach. */
+export const untried = (x: Shared) => x.fns.filter((f) => f.tried === false);
+/** Whether someone has tried the two together, as far as can be told. */
+export const settledByTests = (x: Shared) => !!x.since?.length && !untried(x).length;

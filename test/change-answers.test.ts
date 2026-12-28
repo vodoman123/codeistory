@@ -170,4 +170,13 @@ test("change: what was left open is asked, and an answer or leaving it settles i
   assert.match(r.notes, /Left as it is, .+ said on [\d-]+: Two people can delete at once/);
   assert.throws(() => s.using((db) => settleOpen(s.dir, db, "R-001", "Two people can delete at once", "")), /isn't open any more/);
   assert.deepEqual((await view()).leftOpen, []);
+  // what would hurt people on the day it goes out comes first, and is settled by the words in the file
+  const item = "**Before it goes out:** offers already sent run out that day. Should they?";
+  s.write(s.REQ, `${readFileSync(join(s.dir, s.REQ), "utf8").trimEnd()}\n\n## Left open\n\n- Nobody is told\n- ${item}\n`);
+  await s.index();
+  const w = await view();
+  assert.deepEqual(w.leftOpen.map((x) => [x.first, x.says]), [[true, "Offers already sent run out that day. Should they?"], [false, "Nobody is told"]]);
+  assert.match(renderChange(w), /To decide before it goes out\n  ! R-001 Offers already sent[^]*Left open by whoever built it[^]*\? R-001 Nobody is told/);
+  s.using((db) => settleOpen(s.dir, db, "R-001", w.leftOpen[0].text, "Give them 14 days"));
+  assert.deepEqual((await view()).leftOpen.map((x) => x.says), ["Nobody is told"]);
 });
