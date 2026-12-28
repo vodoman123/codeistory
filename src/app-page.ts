@@ -976,7 +976,7 @@ main{flex:1;min-height:0;display:flex}
       });
       var lost = A.unread.filter(function (u) { return u.touched; });
       if (S.unread.length || lost.length) { section("Couldn't be compared"); lost.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", "ep", u.endpoint)), el("div", "muted", "Its code changed. " + u.why))); }); S.unread.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", null, u.screen)), el("div", "muted", u.what))); }); }
-      if (S.same.length) w.appendChild(el("div", "folded", (S.items.length || S.unread.length ? "" : "All ") + S.same.length + " screen" + (S.same.length === 1 ? " looks" : "s look") + " the same" + (S.opened ? " when opened" : "") + ": " + S.same.join(", ") + "." + (S.opened ? " Anything that only shows after a click or a tap wasn't looked at." : "")));
+      if (S.same.length) w.appendChild(el("div", "folded", (S.items.length || S.unread.length ? "" : "All ") + S.same.length + " screen" + (S.same.length === 1 ? " looks" : "s look") + " the same" + (S.opened ? " when opened" : "") + ": " + S.same.join(", ") + "." + (S.leftOut ? " " + S.leftOut : "") + (S.opened ? " Anything that only shows after a click or a tap wasn't looked at." : "")));
       if (A.state === "old") w.appendChild(el("p", "live", "Reading what the API answers"));
       else if (v.apiLine) w.appendChild(el("div", "folded", v.apiLine));
       if (S.only) w.appendChild(el("p", "muted", "Only " + S.only.join(", ") + " was looked at."));

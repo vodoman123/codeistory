@@ -74,6 +74,7 @@ export function screensLine(s: Screens): string {
   const parts = [
     ...(s.state === "stale" ? [`The pictures are old. ${s.why} Run cis before-after again.`] : []),
     n && !s.items.length && !s.unread.length ? `All ${n} screens look the same${opened}.` : n ? `${n} other screen${n === 1 ? " looks" : "s look"} the same${opened}.` : "",
+    s.leftOut,
     ...(n && s.opened ? ["Anything that only shows after a click or a tap wasn't looked at."] : []),
     ...(s.only ? [`Only ${s.only.join(", ")} was looked at.`] : []),
   ];

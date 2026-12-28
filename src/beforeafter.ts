@@ -12,8 +12,9 @@
  *       anything whose own tests save pictures (XCUITest, Compose, Maestro…): run in each copy, and the pictures
  *       in "images" (a folder, or an .xcresult) are matched by name
  *
- * The new version is photographed twice ("once": true under "compare" for one take of slow UI tests): what differs between the two takes moves by itself (a carousel, a
- * random avatar) and isn't counted as a change.
+ * A web app's versions are each photographed twice: what differs between two takes moves by itself (a carousel, a
+ * random avatar). It isn't counted as a change when the screen moved before too, and the result says it was left out.
+ * With UI tests only the new version is, as they're slow ("once": true under "compare" for one take).
  */
 
 import { spawn } from "node:child_process";
@@ -274,11 +275,11 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
         });
         const from = join(side, SHOTS_DIR);
         const first = join(side, ".codeistory", "first");
-        if (i) {
+        if (shots.length) {
           cpSync(from, first, { recursive: true });
           await take();
         }
-        taken.push(shots.map((s) => ({ screen: s.label.replace(/^screen /, ""), file: s.image ? join(i ? first : from, s.image) : null, again: i && s.image ? join(from, s.image) : null, status: s.status, note: s.note ?? (s.console?.length && i ? `errors in the console: ${s.console[0]}` : undefined) })));
+        taken.push(shots.map((s) => ({ screen: s.label.replace(/^screen /, ""), file: s.image ? join(first, s.image) : null, again: s.image ? join(from, s.image) : null, status: s.status, note: s.note ?? (s.console?.length && i ? `errors in the console: ${s.console[0]}` : undefined) })));
       } finally {
         await server.stop();
       }
@@ -340,7 +341,9 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
     const [errB, errA] = [b, a].map((t) => (t?.status && t.status >= 400 ? t.status : null));
     const c: Compared = { screen, verdict: "couldn't compare", share: null, box: null, before: keep(b, "before"), after: keep(a, "after"), picture: null, moves: false, notes: [...(b?.note ? [`before: ${b.note}`] : []), ...(a?.note ? [`after: ${a.note}`] : [])] };
     const [fb, fa] = [c.before, c.after].map((f) => (f ? readFileSync(f) : null));
-    const [pb, pa] = fa && fb && fa.equals(fb) ? [null, null] : [fb, fa].map((f) => (f ? readPng(f) : null));
+    // the same file, both times it was looked at: nothing to compare
+    const still = (t: Taken | undefined, first: Buffer) => !t?.again || !existsSync(t.again) || readFileSync(t.again).equals(first);
+    let [pb, pa] = fa && fb && fa.equals(fb) && still(a, fa) ? [null, null] : [fb, fa].map((f) => (f ? readPng(f) : null));
     if (errA || errB) {
       // an error page says nothing about the screen, even when both sides show the same one
       for (const [side, status] of [["before", errB], ["after", errA]] as const) if (status) c.notes.push(`${side}: ${screen} answered ${status}`);
@@ -348,9 +351,20 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
       if (errA === 404 && b && !errB) c.verdict = "removed";
     } else if (c.before && c.after) {
       if (pa && pb) {
-        const again = a!.again && existsSync(a!.again) ? readPng(readFileSync(a!.again)) : null;
-        const d = difference(pb, pa, { moving: again, ignoreTop: how.ignoreTop });
-        c.moves = !!again && difference(pa, again).pixels >= 20;
+        const second = (t: Taken) => (t.again && existsSync(t.again) ? readPng(readFileSync(t.again)) : null);
+        const [again, againBefore] = [second(a!), second(b!)];
+        const { ignoreTop } = how;
+        const restless = !!again && difference(pa, again, { ignoreTop }).pixels >= 20;
+        // only the new version moves: that's a change, or something is unsteady. Either way, a person should see it.
+        const newly = restless && !!againBefore && difference(pb, againBefore, { ignoreTop }).pixels < 20;
+        if (newly && difference(pb, pa, { ignoreTop }).pixels < 20) {
+          // the first look matched the old version by chance: the second is the one to show
+          pa = again!;
+          cpSync(a!.again!, c.after);
+        }
+        if (newly) c.notes.push("the new version looked different the second time it was opened, and the old one didn't");
+        c.moves = restless && !newly;
+        const d = difference(pb, pa, { moving: newly ? null : again, ignoreTop });
         c.verdict = d.pixels >= 20 ? "changed" : "same"; // fewer is a stray edge, not something a person would see
         [c.share, c.box] = [d.share, d.box];
         // answered already? The same screen can come out a little different when part of it moves
@@ -394,9 +408,15 @@ body{margin:0 auto;max-width:1500px;padding:32px 20px;font:16px/1.5 system-ui,sa
 @media(max-width:700px){.pair{gap:8px}body{padding:20px 12px}}</style></head><body>
 <h1>Before and after</h1><p>${esc(r.from)} → ${esc(r.to)}</p><p>${shown.length} of ${r.screens.length} screens to look at.</p>${r.notes.map((n) => `<p>${esc(n)}</p>`).join("")}
 ${shown.map((s) => `<section><h2>${esc(s.screen)}</h2><p>${esc(what(s))}</p><div class="pair">${side(s.before, "Before", s.verdict === "new" ? "Not there before." : "No picture.")}${side(s.after, "After", s.verdict === "removed" ? "Gone." : "No picture.")}</div></section>`).join("\n")}
-${same.length ? `<h2>Looks the same${r.opened ? " when opened" : ""}</h2><p>${same.map((s) => esc(s.screen)).join(", ")}</p>${r.opened ? "<p>Anything that only shows after a click or a tap wasn't looked at.</p>" : ""}` : ""}
+${same.length ? `<h2>Looks the same${r.opened ? " when opened" : ""}</h2><p>${same.map((s) => esc(s.screen)).join(", ")}</p>${movingOf(r).length ? `<p>${esc(leftOut(movingOf(r)))}</p>` : ""}${r.opened ? "<p>Anything that only shows after a click or a tap wasn't looked at.</p>" : ""}` : ""}
 </body></html>`;
 }
+
+/** What "looks the same" doesn't cover: screens where something moves, and was left out. */
+export function leftOut(screens: string[]): string {
+  return screens.length ? `Part of ${screens.join(", ")} moves by itself, so that part wasn't compared.` : "";
+}
+const movingOf = (r: BeforeAfter) => r.screens.filter((s) => s.verdict === "same" && s.moves).map((s) => s.screen);
 
 export function what(s: Compared): string {
   const pct = s.share === null ? "" : s.share < 0.001 ? "less than 0.1%" : `${(s.share * 100).toFixed(1)}%`;
@@ -411,6 +431,7 @@ export function renderBeforeAfter(r: BeforeAfter): string {
   const opened = r.opened ? " when opened" : "";
   if (!shown.length) out.push(`All ${same} screens look the same${opened}.`);
   else if (same) out.push("", `${same} other${same === 1 ? " looks" : "s look"} the same${opened}.`);
+  if (movingOf(r).length) out.push(leftOut(movingOf(r)));
   if (same && r.opened) out.push("Anything that only shows after a click or a tap wasn't looked at.");
   out.push(...r.notes, "", `All of them side by side: ${r.page}  (${r.seconds}s)`);
   return out.join("\n");

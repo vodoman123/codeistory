@@ -36,8 +36,10 @@ For an iPhone, Apple TV or Android app, or anything whose own tests save picture
 
 Pictures are matched by name. `"ignoreTop"` leaves out a strip at the top, in pixels, for a status bar with a clock.
 
-The new version is photographed twice. What differs between the two takes moves by itself, so it isn't counted, and
-neither is anything else that's different right beside it on the same line. Web pages also have their animations off
+A web app's two versions are each photographed twice. Where two takes of the same version differ, something moves by
+itself. If the screen moved before the change too, that part isn't counted, and neither is anything else that's different
+right beside it on the same line; the result names the screens it left something out of. If only the new version moves,
+the screen counts as changed, so that a person sees it. With UI tests, only the new version is run twice. Web pages also have their animations off
 and their clock stopped. If your UI tests are slow, `"once": true` skips the second take, but then whatever moves or is
 random shows as a change.
 

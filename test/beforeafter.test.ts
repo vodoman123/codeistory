@@ -102,7 +102,7 @@ const RUN = `${JSON.stringify(process.execPath)} --disable-warning=ExperimentalW
 
 test("before-after from UI tests: changed, new, removed and same; the repo isn't touched", async () => {
   const { r, write, git } = repo({ "draw.mjs": DRAW, "screens.json": '{"Shop":10,"Home":100,"deep/Old":5}', "codeistory.shots.json": JSON.stringify({ compare: { run: RUN, images: "out" } }), ".gitignore": "out\n.codeistory\n" });
-  write({ "screens.json": '{"Shop":900,"Home":100,"New":5}', "draw.mjs": DRAW.replace("dark * 4;", "(name === 'Home' ? 100 + (Date.now() % 40) : dark) * 4;"), "out/Stale.png": "left from an earlier run" });
+  write({ "screens.json": '{"Shop":900,"Home":100,"New":5}', "draw.mjs": DRAW.replace("dark * 4;", "(name === 'Home' ? 100 + again : dark) * 4;").replace("mkdirSync(", "let again = 30;\ntry { again = readFileSync('ran').length * 90; } catch {}\nwriteFileSync('ran', 'x');\nmkdirSync("), "out/Stale.png": "left from an earlier run" });
   const was = git("status", "--porcelain");
   const others = copies(); // another run on this machine
   const res = await beforeAfter(r, resolveRange(r));
@@ -111,7 +111,7 @@ test("before-after from UI tests: changed, new, removed and same; the repo isn't
   assert.ok(!existsSync(join(r, "out/Shop.png")), "its tests ran in the copies");
   const shop = readPng(readFileSync(res.screens[0].picture!))!;
   assert.ok(shop.width > 120);
-  assert.match(renderBeforeAfter(res), /Shop {2}24\.7% of it changed\n {4}.*shop\.png[^]*1 other looks the same\./);
+  assert.match(renderBeforeAfter(res), /Shop {2}24\.7% of it changed\n {4}.*shop\.png[^]*1 other looks the same\.\nPart of Home moves by itself, so that part wasn't compared\./);
   const html = readFileSync(res.page, "utf8");
   assert.match(html, /data:image\/png;base64/);
   assert.match(html, /Looks the same<\/h2><p>Home</);
@@ -160,6 +160,26 @@ export const chromium = { launch: async () => ({ newContext: async () => ({ newP
   });
   const res = await beforeAfter(r, resolveRange(r), { wait: 30 });
   assert.deepEqual(res.screens.map((s) => [s.screen, s.verdict]), [["/pricing", "changed"], ["/faq", "new"], ["/", "same"]]);
+  // a page that moved before the change too is left out, and named; one that only moves now is shown
+  const server = readFileSync(join(r, "cis-test-server.mjs"), "utf8");
+  const moving = (from: string, to: string) => {
+    execFileSync("git", ["-C", r, "switch", "-q", "main"]);
+    write({ "cis-test-server.mjs": `let n = 0; ${server.replace('(q, s) => {', '(q, s) => { if (q.url === "/pricing") n++;')}`, "app/pricing/page.tsx": pageOf(from) });
+    write({ "cis-test-server.mjs": readFileSync(join(r, "cis-test-server.mjs"), "utf8").replace('[1] : "?"', '[1].replace("*", () => "x".repeat(n)) : "?"') });
+    execFileSync("git", ["-C", r, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "moves"]);
+    write({ "app/pricing/page.tsx": pageOf(to) });
+    return beforeAfter(r, { ...resolveRange(r), base: execFileSync("git", ["-C", r, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() }, { wait: 30, screens: ["/pricing"] });
+  };
+  const both = await moving("a*", "ab*");
+  assert.deepEqual(both.screens.map((s) => [s.screen, s.verdict, s.moves]), [["/pricing", "same", true]]);
+  assert.match(renderBeforeAfter(both), /Part of \/pricing moves by itself, so that part wasn't compared\./);
+  // "abc" is what the new version shows the first time: a match by chance
+  for (const from of ["abcdef", "abc"]) {
+    const now = await moving(from, "ab*");
+    assert.deepEqual(now.screens.map((s) => [s.screen, s.verdict]), [["/pricing", "changed"]], from);
+    assert.match(renderBeforeAfter(now), /looked different the second time it was opened, and the old one didn't/);
+    assert.notDeepEqual(readFileSync(now.screens[0].before!), readFileSync(now.screens[0].after!));
+  }
   assert.doesNotMatch(execFileSync("ps", ["-axo", "command"], { encoding: "utf8" }), /cis-test-server\.mjs \d+/);
   write({ "codeistory.shots.json": JSON.stringify({ apps: { web: "http://localhost:1" }, compare: { start: "echo broken; exit 3" } }) });
   await assert.rejects(beforeAfter(r, resolveRange(r), { wait: 5 }), /stopped before it answered:[^]*broken/);
