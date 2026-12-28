@@ -285,8 +285,8 @@ export interface FlowInfo {
   fns: { path: string; start: number; end: number; tested: boolean }[];
   hash: string;
 }
-export function flowInfo(repo: string, db: DB, e: views.EntryRow, files: Map<string, string[]>): FlowInfo | null {
-  const flow = e2eFlowSync(repo, db, e, 3, 120);
+export function flowInfo(repo: string, db: DB, e: views.EntryRow, files: Map<string, string[]>, deep = 3): FlowInfo | null {
+  const flow = e2eFlowSync(repo, db, e, deep, deep * 40);
   if (!flow) return null;
   const rd = readinessOfFlow(db, flow, e.kind, globalHandlersCached(repo, db));
   const lines = (p: string) => {
