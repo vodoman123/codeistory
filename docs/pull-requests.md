@@ -90,7 +90,7 @@ agreed to these exact words (Accept in `cis serve`), and the file that adds to `
 `status:` by hand doesn't count. Make either required in branch protection to block merging on it.
 
 A test this change edits or removes, for a criterion whose words it leaves alone, is also run as the base branch has it,
-in a copy, with pytest, vitest or the runner in `codeistory.tests.json`. The comment says so when that version fails.
+in a copy, with pytest, vitest, Node's runner or the one in `codeistory.tests.json`. The comment says so when that version fails.
 [What counts as proved, and as agreed](requirements.md#what-counts-as-proved).
 
 It also adds a check named after the lane (`codeistory · careful lane`, always neutral: a lane informs review

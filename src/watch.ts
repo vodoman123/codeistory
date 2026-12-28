@@ -4,7 +4,8 @@
  * criteria, and says what broke or came back, seconds after the edit that caused it.
  *
  * Test runners are found (pytest: the nearest pyproject.toml / pytest.ini / setup.cfg with a .venv or pytest on
- * PATH; vitest: the nearest package.json with node_modules/.bin/vitest), or named in codeistory.tests.json:
+ * PATH; vitest: the nearest package.json with node_modules/.bin/vitest; Node's own runner: a test that imports node:test,
+ * with the options the package's "test" script gives it), or named in codeistory.tests.json:
  *   { "suites": [ { "root": "backend",              test paths are relative to this folder
  *                   "match": "backend/tests/",      test files this suite runs (a path prefix; default: root)
  *                   "cwd": ".",                     where the command runs (default: root)
@@ -12,7 +13,7 @@
  *                   "before": "docker compose cp backend/app backend:/app/backend/",   optional: e.g. code baked into an image
  *                   "after": "docker compose cp backend:/tmp/junit.xml {junit}" } ] }
  * {files}, {names} and {junit} are filled in shell-quoted: the test files, the test names (joined for pytest -k
- * or vitest -t), and where the JUnit report must end up. For Xcode and Gradle: {xcresult} is where a result
+ * or as a pattern for vitest -t and node --test-name-pattern), and where the JUnit report must end up. For Xcode and Gradle: {xcresult} is where a result
  * bundle must end up (read instead of {junit}), {only-testing} is -only-testing:<target>/<Class>/<method> per test
  * (the target is the test file's folder), and {gradle-tests} is --tests '*.<Class>.<method>' per test.
  */
@@ -37,13 +38,14 @@ export function testEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv
 }
 
 export interface Suite {
-  kind: "pytest" | "vitest" | "custom";
+  kind: "pytest" | "vitest" | "node" | "custom";
   root: string;
   match: string;
   cwd: string;
   run: string;
   before?: string;
   after?: string;
+  files?: Set<string>; // just these, when another runner has tests in the same folder
 }
 export interface Recheck {
   at: string;
@@ -52,6 +54,26 @@ export interface Recheck {
   seconds: number;
   changes: { req: string; criterion: string; from: State; to: State; text: string }[];
   note: string | null; // what couldn't be done
+}
+
+/** The package's own way of running node --test: its variables, program and options, without its reporters and files. */
+export function nodeTest(script: string | undefined, bin: string): string {
+  for (const part of (script ?? "").split(/&&|;|\|\|/)) {
+    const words = part.trim().match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? [];
+    const vars = words.slice(0, words.findIndex((w) => !/^\w+=/.test(w)));
+    const [program, ...rest] = words.slice(vars.length);
+    if ((program !== "node" && program !== "tsx") || !rest.includes("--test")) continue;
+    const flags: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      if (!rest[i].startsWith("-")) continue; // a file
+      const flag = [rest[i]];
+      // these take what follows them
+      if (/^(--import|--loader|--experimental-loader|--require|-r|--env-file|--conditions|-C|--tsconfig|--test-(reporter|reporter-destination|name-pattern|skip-pattern|concurrency|timeout))$/.test(rest[i]) && i + 1 < rest.length) flag.push(rest[++i]);
+      if (!/^--(test$|test-(reporter|name-pattern|skip-pattern|only)|watch|experimental-test-coverage)/.test(flag[0])) flags.push(...flag);
+    }
+    return [...vars, program === "tsx" ? q(join(bin, "tsx")) : "node", ...flags, "--test"].join(" ");
+  }
+  return "node --test";
 }
 
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -86,6 +108,18 @@ export function suites(repo: string, testFiles: string[]): Suite[] {
       const bin = venv ? join(repo, venv) : onPath("pytest") ? "pytest" : null;
       if (!bin) continue;
       found.set(`py:${root}`, { kind: "pytest", root, match: root === "." ? "" : `${root}/`, cwd: root, run: `${q(bin)} -q -p no:cacheprovider {files} -k {names} --junitxml={junit}` });
+    } else if (/\.[cm]?[jt]sx?$/.test(f) && usesNode(join(repo, f))) {
+      const root = up(f, ["package.json"]) ?? ".";
+      const had = found.get(`node:${root}`);
+      if (had) {
+        had.files!.add(f);
+        continue;
+      }
+      let script: string | undefined;
+      try {
+        script = JSON.parse(readFileSync(join(repo, root, "package.json"), "utf8")).scripts?.test;
+      } catch {}
+      found.set(`node:${root}`, { kind: "node", root, match: root === "." ? "" : `${root}/`, cwd: root, files: new Set([f]), run: `${nodeTest(script, join(repo, root, "node_modules/.bin"))} --test-name-pattern={names} --test-reporter=junit --test-reporter-destination={junit} {files}` });
     } else if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(f)) {
       const root = up(f, ["package.json"]);
       if (root === null || found.has(`js:${root}`)) continue;
@@ -95,6 +129,14 @@ export function suites(repo: string, testFiles: string[]): Suite[] {
     }
   }
   return [...found.values()];
+}
+
+function usesNode(file: string): boolean {
+  try {
+    return /(?:from\s*|require\(\s*|import\s*\(?\s*)["']node:test["']/.test(readFileSync(file, "utf8"));
+  } catch {
+    return false;
+  }
 }
 
 function sh(cmd: string, cwd: string): Promise<{ code: number; out: string }> {
@@ -112,12 +154,12 @@ export async function runTests(repo: string, db: DB, tests: { file: string; name
   const notes: string[] = [];
   mkdirSync(join(repo, ".codeistory"), { recursive: true });
   for (const [i, s] of all.entries()) {
-    const mine = tests.filter((t) => t.file.startsWith(s.match));
+    const mine = tests.filter((t) => t.file.startsWith(s.match) && (s.files ? s.files.has(t.file) : !all.some((x) => x.files?.has(t.file))));
     if (!mine.length) continue;
     const junit = join(repo, ".codeistory", `recheck-${i}.xml`);
     const files = [...new Set(mine.map((t) => relative(join(repo, s.root), join(repo, t.file))))];
     const names = [...new Set(mine.map((t) => t.name))];
-    const joined = s.kind === "vitest" ? names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") : s.kind === "pytest" ? names.join(" or ") : names.join(" or ");
+    const joined = s.kind === "vitest" || /--test-name-pattern|\b(vitest|jest)\b/.test(s.run) ? names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") : names.join(" or ");
     // Xcode writes a result bundle, not JUnit XML; xcodebuild refuses to overwrite one
     const xcresult = join(repo, ".codeistory", `recheck-${i}.xcresult`);
     rmSync(xcresult, { recursive: true, force: true });

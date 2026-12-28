@@ -78,6 +78,16 @@ guessed; add how to log in if pages need a session:
 - `"$NAME"` reads an environment variable, so the config holds no secrets. Only local addresses are contacted
   unless `--allow-remote`. Everything stays in `.codeistory/shots` (ignored by git).
 
+A screen people use on a phone, or one that looks different depending on what's in it, can say so under `screens`:
+
+```json
+{ "screens": { "/orders/[id]": { "size": "phone", "states": { "refused": { "id": "7" }, "paid": { "id": "9" } } } } }
+```
+
+`size` is `"phone"` (390 by 844) or a width and height such as `"820x1180"`; without it a screen is 1280 by 800. Each
+state is a name and the `params` that show it. It gets its own picture, in `cis shots` and before and after, where it's
+called `/orders/[id] · refused` and takes its own answer. A requirement still names just the screen.
+
 On the full-stack FastAPI template: all 8 pages captured (4 signed in), all 6 GET routes answered, with ids
 filled from list responses.
 
