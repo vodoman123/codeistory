@@ -215,11 +215,15 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           }
           if (url.pathname === "/api/change/screen") {
             const S = await import("./screens.ts");
-            return send(res, 200, "application/json", JSON.stringify(S.decideScreen(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined })));
+            const said = S.decideScreen(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined });
+            await (await import("./change.ts")).noteSettled(repo, db);
+            return send(res, 200, "application/json", JSON.stringify(said));
           }
           if (url.pathname === "/api/change/api") {
             const A = await import("./api.ts");
-            return send(res, 200, "application/json", JSON.stringify(A.decideApi(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined })));
+            const said = A.decideApi(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined });
+            await (await import("./change.ts")).noteSettled(repo, db);
+            return send(res, 200, "application/json", JSON.stringify(said));
           }
           if (url.pathname === "/api/change/shoot") {
             const C = await import("./change.ts");
@@ -234,7 +238,9 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           const ab = /^\/api\/reqs\/(R-\d+)\/(accept|sendback)$/.exec(url.pathname);
           if (ab) {
             const A = await import("./accept.ts");
-            return send(res, 200, "application/json", JSON.stringify(ab[2] === "accept" ? A.accept(repo, db, ab[1], b.seen) : A.sendBack(repo, db, ab[1], String(b.note ?? ""))));
+            const said = ab[2] === "accept" ? A.accept(repo, db, ab[1], b.seen) : A.sendBack(repo, db, ab[1], String(b.note ?? ""));
+            await (await import("./change.ts")).noteSettled(repo, db);
+            return send(res, 200, "application/json", JSON.stringify(said));
           }
           const ce = /^\/api\/reqs\/(R-\d+)\/criterion$/.exec(url.pathname);
           if (ce) return send(res, 200, "application/json", JSON.stringify(editCriterion(repo, ce[1], b)));

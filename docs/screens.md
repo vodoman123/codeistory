@@ -12,7 +12,7 @@ picture of each screen that looks different, with a line around what changed. `.
 has them all in one file. Your folder, index and running app aren't touched.
 
 ```sh
-cis before-after                       # this branch and uncommitted work, vs the default branch
+cis before-after                       # this branch and uncommitted work, vs the default branch (on it: vs what was last agreed)
 cis before-after main..feature         # or any range
 cis before-after --screen /pricing     # only some screens
 ```

@@ -9,6 +9,7 @@
  * Everything else is one flag (--all) or --json away. The lane and "where to look" follow docs/LANES.md.
  */
 
+import { baseOf } from "./basetests.ts";
 import * as reqsMod from "./reqs.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -81,6 +82,14 @@ export interface CardRange {
   head: string | null;
   baseRef: string;
   headRef: string;
+}
+
+/** What a person is asked about: the branch, or on the main branch everything since they last answered it all. */
+export function changeRange(repo: string, spec?: string): CardRange {
+  const r = resolveRange(repo, spec);
+  if (spec || r.base !== gitlog.head(repo)) return r;
+  const b = baseOf(repo);
+  return b.sha === r.base ? r : { ...r, base: b.sha, baseRef: b.ref };
 }
 
 /** Work out what to compare. "A..B" and "A...B" (merge-base) as in git; nothing = branch vs default branch. */

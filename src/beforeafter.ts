@@ -253,6 +253,11 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
     const db = connect(side);
     try {
       const withScreens = (db.prepare("SELECT DISTINCT app FROM entries WHERE kind = 'screen'").all() as { app: string }[]).map((r) => r.app);
+      if (!i && !withScreens.length) {
+        notes.push("The app had no screens before this change.");
+        taken.push([]);
+        continue;
+      }
       const app = opts.app ?? how.app ?? (apps.filter((a) => withScreens.includes(a)).length === 1 ? apps.find((a) => withScreens.includes(a))! : withScreens.length === 1 ? withScreens[0] : null);
       if (!app) throw new UserError(`Which app does "start" run? Set "app" under "compare" to one of: ${(withScreens.length ? withScreens : apps).join(", ") || "(no app here has screens)"}`);
       if (!withScreens.includes(app)) {
@@ -387,7 +392,7 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
   });
   const order: Verdict[] = ["changed", "new", "removed", "couldn't compare", "same"];
   screens.sort((x, y) => order.indexOf(x.verdict) - order.indexOf(y.verdict) || (y.share ?? 0) - (x.share ?? 0));
-  const res: BeforeAfter = { from: range.base.startsWith(range.baseRef) ? range.baseRef : `${range.baseRef} (${range.base.slice(0, 7)})`, to: range.headRef, opened: !!how.start, screens, page: join(out, "index.html"), notes, seconds: Math.round((Date.now() - at) / 1000), app: of.app ?? null, base: range.base, files: range.head ? null : (of.files ?? appFiles(repo, range.base)), only: of.only?.length ? of.only : null, taken: new Date(at).toISOString() };
+  const res: BeforeAfter = { from: range.base.startsWith(range.baseRef) || range.baseRef.includes(range.base.slice(0, 7)) ? range.baseRef : `${range.baseRef} (${range.base.slice(0, 7)})`, to: range.headRef, opened: !!how.start, screens, page: join(out, "index.html"), notes, seconds: Math.round((Date.now() - at) / 1000), app: of.app ?? null, base: range.base, files: range.head ? null : (of.files ?? appFiles(repo, range.base)), only: of.only?.length ? of.only : null, taken: new Date(at).toISOString() };
   writeFileSync(res.page, page(res));
   writeFileSync(join(out, "result.json"), JSON.stringify(res, null, 1));
   return res;

@@ -989,7 +989,7 @@ main{flex:1;min-height:0;display:flex}
       m.innerHTML = ""; m.appendChild(sc);
       if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
       var S = v.screens, A = v.api, stale = S.state !== "ready";
-      add(w, add(el("div", "title"), el("h1", null, "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" : "nothing waiting for an answer")));
+      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" : "nothing waiting for an answer")));
       if (v.tickets) {
         var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
         v.tickets.forEach(function (t, i) {
@@ -1020,6 +1020,11 @@ main{flex:1;min-height:0;display:flex}
         w.appendChild(wordsCard(x, v.base.ref));
         S.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
         A.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); });
+      });
+      v.built.forEach(function (b) {
+        section(b.id + " " + b.title, "Agreed before, built here · " + b.proved + " of " + b.of + " proved");
+        S.items.filter(function (i) { return i.asked[0] === b.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
+        A.items.filter(function (i) { return i.asked[0] === b.id; }).forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); });
       });
       var lost = A.unread.filter(function (u) { return u.touched; });
       if (S.unread.length || lost.length) { section("Couldn't be compared"); lost.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", "ep", u.endpoint)), el("div", "muted", "Its code changed. " + u.why))); }); S.unread.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", null, u.screen)), el("div", "muted", u.what))); }); }

@@ -91,7 +91,9 @@ One rule, the same in the app, the terminal and the pull request. A criterion is
 something passed, or the running app was captured and read, and nothing it depends on has changed since. So:
 
 - **A model's word alone never counts.** It's shown, labelled, and needs a test or a capture beside it.
-- **A test with nothing to check doesn't count**, and neither does an ID in a comment beside a test.
+- **A test with nothing to check doesn't count**, and neither does an ID in a comment beside a test. Nor does one whose
+  only checks are inside a loop over something worked out as it runs (JavaScript, TypeScript and Python): with nothing
+  to go over it passes without checking anything. One check that there's something there is enough.
 - **A result goes out of date** when any file the test or the feature imports changes, however deep, or a package,
   settings or data file git tracks does. An edit to anything else changes nothing. Swift and Kotlin import modules,
   not files, so there any app file counts. A report older than the code is out of date from the start.
@@ -127,6 +129,7 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
 - **Agreed, and doesn't hold now.** Criteria that fail, and flows that are gone.
 - **Nobody asked for this.** Screens that look different and endpoints that answer differently, with no requirement
   behind them whose words changed: either none covers it, or the one that does reads as it did.
+- **Agreed before, built here.** Screens and endpoints that are new, and that a requirement agreed earlier already listed.
 - **Each changed requirement**, its words, screens and endpoints together.
 - **What looks the same**, and what couldn't be compared or wasn't looked at.
 
@@ -137,6 +140,13 @@ from the code. [What's read of the API](api.md) is on its own page.
 Each item takes an answer. **Agree** is to those words, that picture, or those differences in an endpoint. **Not this** takes a sentence, which the
 agent gets as its next instruction (`cis todo`). Agreeing to something nobody asked for is how it becomes agreed.
 Answers are files in `reqs/agreed/`: commit them with the change.
+
+A branch is compared with where it left the main branch. Work done straight on the main branch is compared with the
+last commit at which everything had been answered, so committing doesn't take anything off the page. `reqs/agreed/settled.json`
+keeps track, and goes in the commit with the answers. If that commit holds anything that wasn't on the page, the page
+goes on comparing with the one before. A project started with `cis new`
+starts from the commit its requirements were agreed in. In any other repo this begins with the first answer given on
+the main branch; until then only what isn't committed shows.
 
 An answer about a screen holds while the screen comes out the same, and only that screen is asked about again when it
 doesn't. Pictures taken before the code last changed can't be agreed to. The file holds the picture's fingerprint, never
