@@ -104,6 +104,10 @@ something passed, or the running app was captured and read, and nothing it depen
   GitHub Action, on save, or with `cis reqs verify --base`. If it fails, either the words should change or the code
   is wrong; if the new test is right, a person agrees to the requirement again. A version that can't start on the
   new code (something was renamed) is said, and isn't called a failure.
+- **A changed test setup is tried the same way.** When a branch changes a file that tests share, tests nobody edited run on
+  different ground. `cis reqs verify --base` and the GitHub Action also run those with the main branch's version of it, and
+  name the ones that pass here and fail there. That doesn't fail a criterion: the page lists them, for a person to say
+  whether the rule changed or the tests just needed another start.
 
 It can't tell a weak test from a strong one: a test that checks the wrong thing still passes.
 

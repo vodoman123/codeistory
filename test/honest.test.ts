@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { outcomeReview } from "../src/accept.ts";
 import { loadAgreed } from "../src/agreed.ts";
 import { appData } from "../src/app.ts";
-import { baseOf, runBaseTests } from "../src/basetests.ts";
+import { baseOf, runBaseTests, setupLine, setupOf } from "../src/basetests.ts";
 import { renderBeforeAfter, report } from "../src/beforeafter.ts";
 import { buildCard, renderCard, resolveRange } from "../src/card.ts";
 import { writePng } from "../src/png.ts";
@@ -311,4 +311,41 @@ test("proved: a test's own text is told apart from its neighbour's, quotes in a 
 test("proved: a test named with a value counts under the names it runs as", () => {
   const ran = [{ name: "R-001/A1 counts 3 hours", file: null, status: "pass" as const }, { name: "R-001/A1 counts days", file: null, status: "pass" as const }];
   assert.deepEqual(R.resultsOf(ran, { file: "test/a.test.js", name: "R-001/A1 counts ${n} hours" }).map((r) => r.name), ["R-001/A1 counts 3 hours"]);
+});
+
+test("proved: a shared setup changed under tests nobody edited: those that fail with the main branch's one are named", async () => {
+  const s = await shop();
+  const T = (name: string, who: string) => `import { test } from "node:test";\nimport assert from "node:assert";\nimport { item } from "./setup.js";\nimport { deleteItem } from "../src/items.js";\ntest("${name}", () => {\n  assert.equal(deleteItem("${who}", item()).status, ${who === "ann" ? 200 : 403});\n});\n`;
+  s.edit(s.REQ, "  - verify: test\n", "  - verify: test\n- **A2** Your own item is deleted\n  - verify: test\n");
+  s.write("test/setup.js", 'export const item = () => "ann-1";\n');
+  s.write("test/own.test.js", T("R-001/A2 your own item is deleted", "ann"));
+  s.using((db) => R.setStatus(s.dir, db, "R-001", "confirmed"));
+  s.git("add", "-A");
+  s.git("commit", "-qm", "own");
+  s.git("checkout", "-qb", "x");
+  // ids get longer than the limit here, and the setup is changed to a short one
+  s.edit("src/compare.js", 'id.startsWith(user + "-")', 'id.startsWith(user + "+")');
+  s.edit("test/setup.js", "ann-1", "ann+1");
+  await s.index();
+  s.run();
+  s.read();
+  assert.equal(s.req().criteria[1].state, "verified", "it passes, on the new setup");
+  const run = (setup: boolean) => s.using((db) => runBaseTests(s.dir, db, baseOf(s.dir), R.loadReqs(s.dir), loadAgreed(s.dir), { setup }));
+  assert.equal((await run(false)).setup, null, "only when asked: it can be most of the tests");
+  const b = await run(true);
+  assert.deepEqual([b.ran, b.setup!.files, b.setup!.tests.map((t) => t.key)], [0, ["test/setup.js"], ["R-001/A2"]]);
+  assert.match(setupLine(b.setup!, "main"), /^test\/setup\.js changed, which tests nobody edited use\. With main's version of it, one test that passes here fails: R-001\/A2\./);
+  const found = () => s.using((db) => setupOf(s.dir, db, baseOf(s.dir)))?.tests.length ?? null;
+  assert.equal(found(), 1);
+  s.edit("src/compare.js", '"+")', '"+" )');
+  await s.index();
+  assert.equal(found(), null, "the code changed since: nothing is claimed about it");
+  s.edit("src/compare.js", 'user + "+" ', 'user[0]');
+  s.edit("test/setup.js", "ann+1", "ann-11");
+  await s.index();
+  s.run();
+  s.read();
+  const c = await run(true);
+  assert.deepEqual([c.setup!.ran, c.setup!.tests], [1, []]);
+  assert.match(setupLine(c.setup!, "main"), /with main's version, the 1 that ran still pass/);
 });

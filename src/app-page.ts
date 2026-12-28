@@ -1127,6 +1127,10 @@ main{flex:1;min-height:0;display:flex}
       }
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
       if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
+      if (v.setup) {
+        section("Tests that pass only with a changed setup", v.setup.line);
+        v.setup.tests.forEach(function (t) { w.appendChild(add(el("div", "chg"), el("div", null, t.name), t.said ? el("div", "cwhy", "It stopped at: " + t.said) : null)); });
+      }
       if (v.meet.length) {
         section("Nobody has tried these together", "Two features that are new here: one reads what the other saves, and no test was found that uses the second after the first. Say what should happen, if it matters.");
         // "POST /api/items/[id]/on-us" → "on us": the last part of the address that's a word

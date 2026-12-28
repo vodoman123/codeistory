@@ -241,11 +241,12 @@ export async function runAction(repo: string, opts: { comment?: boolean; fetch?:
       const db = connect(repo);
       say(`read ${readJunit(repo, paths, db, { justRan: true }).length} test results`);
       // tests this pull request edited: the base's version has to pass as well
-      const { runBaseTests } = await import("./basetests.ts");
+      const { runBaseTests, setupLine } = await import("./basetests.ts");
       const { loadAgreed } = await import("./agreed.ts");
       const { initParsers } = await import("./parse.ts");
       await initParsers();
-      const b = await runBaseTests(repo, db, { ref: "the base branch", sha: mb, branch: null }, loadReqs(repo), loadAgreed(repo));
+      const b = await runBaseTests(repo, db, { ref: "the base branch", sha: mb, branch: null }, loadReqs(repo), loadAgreed(repo), { setup: true });
+      if (b.setup?.tests.length) say(setupLine(b.setup, "the base branch"));
       if (b.ran || b.note) say(`the base branch's version of the tests this changes: ${b.ran} run${b.failed.length ? `, ${b.failed.join(", ")} failed` : ""}${b.note ? ` (${b.note})` : ""}`);
       db.close();
     }

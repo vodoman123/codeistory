@@ -57,10 +57,11 @@ export interface Screens {
   touched: number; // app files this branch changes
 }
 
-export type Covers = { id: string; title: string; flows: { name: string; app?: string | null }[]; changed: boolean; planned: string[] | null };
+export type Covers = { id: string; title: string; flows: { name: string; app?: string | null }[]; changed: boolean; here?: boolean; planned: string[] | null };
 /** Who asked for something: a requirement this change rewords, or, for something new, one agreed before that hadn't been built. */
 export function askers(covering: Covers[], isNew: boolean, names: string[]): Covers[] {
-  return covering.filter((r) => r.changed || (isNew && !!r.planned && (!r.planned.length || r.planned.some((n) => names.includes(n)))));
+  // one reworded here comes before one whose words were already waiting for someone
+  return covering.filter((r) => r.changed || (isNew && !!r.planned && (!r.planned.length || r.planned.some((n) => names.includes(n))))).sort((a, b) => Number(!!b.here) - Number(!!a.here));
 }
 /** That, in words. */
 export const partOf = (asked: Covers[]) => `${asked.some((r) => r.changed) ? "Part of" : "Built for"} ${asked.map((r) => `${r.id} ${r.title}`).join(", ")}`;
@@ -72,7 +73,7 @@ export function coversOf(repo: string, reqs: { id: string; title: string; status
   const edited = new Set(reqs.filter((r) => files?.has(r.file) && wordsChanged(repo, r.file)).map((r) => r.id));
   const covers = reqs
     .filter((r) => r.status !== "rejected" && r.status !== "inferred") // a draft nobody confirmed asks for nothing
-    .map((r) => ({ id: r.id, title: r.title, flows: [...r.flows, ...(r.flowsMissing ?? []).map((name) => ({ name }))], changed: r.unagreed.length > 0 || r.status === "changed" || r.status === "proposed" || edited.has(r.id), planned: files?.has(r.file) ? (reqAt(repo, base.sha, r.file)?.flows ?? null) : [...r.flows.map((f) => f.name), ...(r.flowsMissing ?? [])] }));
+    .map((r) => ({ id: r.id, title: r.title, flows: [...r.flows, ...(r.flowsMissing ?? []).map((name) => ({ name }))], changed: r.unagreed.length > 0 || r.status === "changed" || r.status === "proposed" || edited.has(r.id), here: edited.has(r.id), planned: files?.has(r.file) ? (reqAt(repo, base.sha, r.file)?.flows ?? null) : [...r.flows.map((f) => f.name), ...(r.flowsMissing ?? [])] }));
   return { covers, edited };
 }
 function wordsChanged(repo: string, file: string): boolean {

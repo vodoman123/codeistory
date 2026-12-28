@@ -13,6 +13,7 @@ import { changeRange } from "./card.ts";
 import { todos, type Todo } from "./questions.ts";
 import { meetings, type Meeting } from "./meet.ts";
 import { who } from "./agreed.ts";
+import { setupLine, setupOf, type Setup } from "./basetests.ts";
 import { settle } from "./reviewed.ts";
 import { coversOf, screensOf, type ScreenItem, type Screens, namesOfScreens } from "./screens.ts";
 import type { DB } from "./store.ts";
@@ -36,6 +37,7 @@ export interface ChangeView {
   values: (ChangedValue & { used: string })[]; // numbers and switches that changed in the code: whose words didn't change first
   stored: StoredChange[]; // tables made, altered or dropped
   meet: (Omit<Meeting, "reqs"> & { reqs: { id: string; title: string }[] })[]; // new endpoints of two requirements that nobody has tried one after the other
+  setup: (Setup & { line: string }) | null; // tests nobody changed that pass only with a setup this branch changed
   apiLine: string;
   todos: Todo[]; // what was sent back and isn't done, and its tickets
 }
@@ -84,6 +86,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     api: { ...api, items: inWords(api.items, namesOfScreens(repo)) },
     values: changedValues(repo, db, sha, loadReqs(repo).filter((r) => r.status !== "rejected").map((r) => ({ ...r, changed: covers.some((c) => c.id === r.id && c.changed) }))).sort((a, b) => Number(a.reqs.some((r) => r.changed)) - Number(b.reqs.some((r) => r.changed))).map((x) => ({ ...x, used: x.reqs.length ? usedBy(x) : "" })),
     stored: storedChanges(repo, sha),
+    setup: ((s) => s && { ...s, line: setupLine(s, ref) })(setupOf(repo, db, baseOf(repo))),
     meet: meetings(repo, db, api.items.filter((i) => i.verdict === "new").map((i) => ({ endpoint: i.endpoint, reqs: d.reqs.filter((r) => i.names.some((n) => r.flows.some((f) => f.name === n))).map((r) => r.id) }))).map((m) => ({ ...m, reqs: m.reqs.map((id) => ({ id, title: d.reqs.find((r) => r.id === id)?.title ?? "" })) })),
     apiLine: apiLine(api),
     todos: todos(repo, db).filter((t) => !t.done || (t.about && ![...screens.items, ...api.items].some((i) => i.subject === t.about!.subject))),
@@ -191,6 +194,7 @@ export function renderChange(v: ChangeView): string {
   const looseApi = v.api.items.filter((i) => !i.asked.length);
   if (loose.length || looseApi.length) out.push("", "Nobody asked for this", ...loose.flatMap((i) => [screen(i), `      ${i.why}`]), ...looseApi.flatMap((i) => [...api(i), `      ${i.why}`]));
   if (v.stored.length) out.push("", "What's stored changes", ...v.stored.map((x) => `  ${x.existing ? "!" : "·"} ${x.what}.  ${x.path}:${x.at}`));
+  if (v.setup) out.push("", "Tests that pass only with a changed setup", `  ! ${v.setup.line}`, ...v.setup.tests.map((t) => `      ${t.name}${t.said ? `. It stopped at: ${t.said}` : ""}`));
   if (v.meet.length) out.push("", "New here, and no test was found that tries the second after the first", ...v.meet.flatMap((m) => [`  ! ${m.reqs.map((r) => `${r.id} ${r.title}`).join(", then ")}`, `      ${m.first}, then ${m.then}, which reads what the first saves (${m.table}, ${m.at})`]));
   if (v.values.length) out.push("", "Values that changed in the code (they may not show on a screen)", ...v.values.flatMap((x) => [`  · ${valueLine(x)}  ${x.path}:${x.at}`, ...(x.used ? [`      used by ${x.used}`] : [])]));
   for (const w of v.words) {

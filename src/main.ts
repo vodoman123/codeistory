@@ -500,8 +500,9 @@ export async function main(argv: string[]): Promise<number> {
           // tests this branch edited while their criteria stayed the same: the main branch's version has to pass too
           const B = await import("./basetests.ts");
           const base = B.baseOf(repo);
-          const b = await B.runBaseTests(repo, db, base, R.loadReqs(repo), (await import("./agreed.ts")).loadAgreed(repo));
-          if (!values.json) print(b.ran || b.note ? `Ran ${base.ref}'s version of ${b.ran} test${b.ran === 1 ? "" : "s"} this branch changes: ${[`${b.passed} passed`, ...(b.failed.length ? [`failed for ${b.failed.join(", ")}`] : []), ...(b.unstarted.length ? [`couldn't start for ${b.unstarted.join(", ")}`] : [])].join("; ")}${b.note ? ` (${b.note})` : ""}.` : `This branch changes no test behind a criterion it leaves as it was.`);
+          const b = await B.runBaseTests(repo, db, base, R.loadReqs(repo), (await import("./agreed.ts")).loadAgreed(repo), { setup: true });
+          if (!values.json) print(b.ran || b.note ? `Ran ${base.ref}'s version of ${b.ran} test${b.ran === 1 ? "" : "s"} this branch changes: ${[`${b.passed} passed`, ...(b.failed.length ? [`failed for ${b.failed.join(", ")}`] : []), ...(b.unstarted.length ? [`couldn't start for ${b.unstarted.join(", ")}`] : [])].join("; ")}${b.note ? ` (${b.note})` : ""}.` : `None of the tests behind criteria this branch leaves as they were was edited.`);
+          if (!values.json && b.setup) print(B.setupLine(b.setup, base.ref));
         }
         const work = R.verdictWork(repo, db, { app: values.app, limit: limit ?? 20 });
         if (values.json) printJson(work);
@@ -529,7 +530,16 @@ export async function main(argv: string[]): Promise<number> {
         print(`Wrote ${r.path} (${r.id}, proposed). Add its acceptance criteria, then build it: /codeistory:build ${r.id}`);
         return 0;
       }
-      const cov = R.coverage(repo, db, { app: sub ?? values.app });
+      const id = sub && /^r-?\d+$/i.test(sub) ? `R-${sub.replace(/\D/g, "")}` : null;
+      const cov = R.coverage(repo, db, { app: id ? undefined : (sub ?? values.app) });
+      if (id) {
+        const r = cov.reqs.find((x) => x.id === id);
+        if (!r) throw new UserError(`no requirement ${id}`);
+        if (values.json) printJson(r);
+        else print(R.renderOne(r));
+        return 0;
+      }
+      if (sub && !cov.reqs.length && !cov.flows.length) throw new UserError(`no app called ${sub} here. \`cis reqs\` lists them all, \`cis reqs R-001\` shows one`);
       if (values.json) printJson(cov);
       else print(R.renderCoverage(cov));
       return 0;

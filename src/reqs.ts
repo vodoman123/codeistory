@@ -475,7 +475,7 @@ export function resultsOf<T extends TestResult>(all: T[], t: Pick<TestRef, "file
 function blobsOf(db: DB): Record<string, string> {
   return Object.fromEntries((db.prepare("SELECT path, blob FROM file_cache").all() as { path: string; blob: string }[]).map((r) => [r.path, r.blob]));
 }
-function lastResults(repo: string): Results | null {
+export function lastResults(repo: string): Results | null {
   try {
     const j = JSON.parse(readFileSync(join(repo, RESULTS), "utf8"));
     if (j.runs) return j;
@@ -1004,6 +1004,21 @@ export function recordVerdicts(repo: string, db: DB, json: { verdicts: Verdict[]
 }
 
 // ---------------------------------------------------------------- terminal
+
+/** One requirement, whole: its words, and what shows each criterion holds. */
+export function renderOne(r: Coverage["reqs"][number]): string {
+  const mark = (s: CriterionState) => (s === "verified" ? "✓" : s === "failing" ? "✗" : "·");
+  return [
+    `${r.id} ${r.title}  [${r.status}]  ${r.verified} of ${r.criteria.length} proved  ${r.path}`,
+    ...(r.agreedBy ? [`last agreed by ${r.agreedBy.by} on ${r.agreedBy.at.slice(0, 10)}`] : []),
+    ...(r.unagreed.length ? [`nobody has agreed to its words as they are now: ${r.unagreed.join(", ")}`] : []),
+    "",
+    ...(r.outcome.trim() ? [r.outcome.trim(), ""] : []),
+    ...r.criteria.flatMap((c) => [`${mark(c.state)} ${c.id} ${c.text}`, ...c.evidence.map((e) => `      ${e.kind}: ${e.text}${e.at ? `  ${e.at}` : ""}`)]),
+    "",
+    `Flows: ${[...r.flowsFound.map((f) => `${f.name}  ${f.path}:${f.line}`), ...r.flowsMissing.map((f) => `${f}  (${r.gone.includes(f) ? "gone" : "not built yet, or renamed"})`)].join("\n       ") || "none"}`,
+  ].join("\n");
+}
 
 export function renderCoverage(c: Coverage): string {
   const t = c.totals;
