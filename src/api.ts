@@ -170,6 +170,11 @@ const nameOf = (k: string) => (k.startsWith("[].") ? k.slice(3) : k) || "the who
 const kindOf = (t: string) => (t === "?" ? "type not read" : t);
 const quoted = (s: string) => `"${s.length > 80 ? `${s.slice(0, 79)}…` : s}"`;
 const parentOf = (k: string) => (/^(.*?)(\[\])?\.[^.]*$/.exec(k) ? k.replace(/(\[\])?\.[^.]*$/, "") : k.startsWith("[]") ? "" : k ? "" : null);
+/** What an object or list has in it, by name: "client is new (object)" could be anything. */
+function inside(k: string, all: Fields): string {
+  const own = Object.keys(all).filter((x) => x !== k && parentOf(x) === k).map((x) => x.split(".").at(-1)!);
+  return own.length ? ` with ${own.slice(0, 10).join(", ")}${own.length > 10 ? ` and ${own.length - 10} more` : ""}` : "";
+}
 type Draft = Omit<ApiChange, "users"> & { field?: { name: string; decl: string | undefined } };
 
 function fieldsDiff(a: Fields, b: Fields, on: string): Draft[] {
@@ -193,7 +198,7 @@ function fieldsDiff(a: Fields, b: Fields, on: string): Draft[] {
     if (x.type !== y.type && x.type !== "?" && y.type !== "?") for (const t of retyped(nameOf(k), x.type, y.type)) out.push({ op: "changed", part: "field", text: say(t), field: field(k, x) });
     if (x.optional !== y.optional) out.push({ op: "changed", part: "field", text: say(y.optional ? `${nameOf(k)} may be missing now` : `${nameOf(k)} is always there now`), field: field(k, x) });
   }
-  for (const k of top(b, a)) out.push({ op: "new", part: "field", text: say(`${nameOf(k)} is new (${kindOf(b[k].type)})`) });
+  for (const k of top(b, a)) out.push({ op: "new", part: "field", text: say(`${nameOf(k)} is new (${kindOf(b[k].type)}${inside(k, b)})`) });
   return out;
 }
 
@@ -411,7 +416,7 @@ function diff(a: Seen, b: Seen, changed: Set<string>): Omit<ApiReading, "seconds
 // ---------------------------------------------------------------- kept between looks, and answered
 
 const FILE = join(".codeistory", "api.json");
-const VERSION = 2; // a new way of reading makes the kept one old
+const VERSION = 3; // a new way of reading makes the kept one old
 
 export interface ApiItem extends ApiDiff {
   subject: string; // "hall GET /api/rooms": what an answer is about
