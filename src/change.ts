@@ -10,15 +10,37 @@ import { beforeAfter } from "./beforeafter.ts";
 import { resolveRange } from "./card.ts";
 import { coversOf, screensOf, type ScreenItem, type Screens } from "./screens.ts";
 import type { DB } from "./store.ts";
+import { branchTickets } from "./tickets.ts";
 
 export interface ChangeView {
   base: { ref: string; branch: string | null };
   open: number; // what still needs an answer
+  /** The tickets this branch names, or its changed requirements came from. null: this repo doesn't use any. */
+  tickets: { key: string; title: string | null; url: string | null; reqs: string[] }[] | null;
   words: (AcceptView & { agreed: boolean })[];
   broken: { req: string; title: string; why: string }[]; // what was agreed and doesn't hold now
   screens: Screens;
   api: Apis;
   apiLine: string;
+}
+
+/** Which tickets asked for this branch: named in its branch name or commits (a closing word for `#7`), or behind a requirement it changes. Never guessed. */
+async function askedIn(repo: string, db: DB, d: AppData): Promise<ChangeView["tickets"]> {
+  const changed = new Set(d.reqs.filter(inChange).map((r) => r.id));
+  const linked = d.reqs.filter((r) => r.ticket).map((r) => ({ id: r.id, key: r.ticket!.source.replace(/^\S+ /, ""), url: r.ticket!.url, title: r.title }));
+  const out: NonNullable<ChangeView["tickets"]> = [];
+  for (const t of await branchTickets(repo, db, baseOf(repo).sha, true)) {
+    const own = linked.filter((l) => l.key === t.key);
+    out.push({ key: t.key, title: t.title ?? own[0]?.title ?? null, url: t.url ?? own[0]?.url ?? null, reqs: own.map((l) => l.id) });
+  }
+  for (const l of linked) if (changed.has(l.id) && !out.some((t) => t.key === l.key)) out.push({ key: l.key, title: l.title, url: l.url, reqs: [l.id] });
+  if (out.length || linked.length || db.prepare("SELECT 1 FROM change_tickets WHERE how != 'pr' LIMIT 1").get()) return out;
+  return null;
+}
+/** That, in a line. */
+export function ticketsLine(v: Pick<ChangeView, "tickets">): string {
+  if (!v.tickets) return "";
+  return v.tickets.length ? `Asked for in ${v.tickets.map((t) => `${t.key}${t.title ? ` ${t.title}` : ""}`).join(", ")}` : "No ticket is named in this branch or its commits";
 }
 
 export async function changeView(repo: string, db: DB, data?: AppData): Promise<ChangeView> {
@@ -31,6 +53,7 @@ export async function changeView(repo: string, db: DB, data?: AppData): Promise<
   return {
     base: { ref, branch },
     open: d.change?.open ?? 0,
+    tickets: await askedIn(repo, db, d),
     words,
     broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].join(" ") || r.why })),
     screens: screensOf(repo, covers),
@@ -97,7 +120,7 @@ export function apiLine(a: Apis): string {
 const where = (u: { path: string; line: number; screen: string | null }) => `${u.screen ? `the ${u.screen} screen, ` : ""}${u.path}:${u.line}`;
 
 export function renderChange(v: ChangeView): string {
-  const out = [`What this branch changes, compared with ${v.base.ref}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}`];
+  const out = [`What this branch changes, compared with ${v.base.ref}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   const screen = (i: ScreenItem) => {
     return `  ${mark(i.state)} ${i.screen}  ${i.what}; ${said(i)}`;
   };

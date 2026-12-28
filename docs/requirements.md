@@ -121,6 +121,9 @@ on the pull request is what says who agreed.
 
 **This change** in `cis serve` (`cis change` in the terminal, the `change` tool for an agent) lists what a branch does:
 
+In a repo that uses tickets, the page also says which one asked: a ticket named in the branch or its commits (`PAY-12`,
+`fixes #7`), or the one a changed requirement came from. When none is named it says that, rather than guessing.
+
 - **Agreed, and doesn't hold now.** Criteria that fail, and flows that are gone.
 - **Nobody asked for this.** Screens that look different and endpoints that answer differently, with no requirement
   behind them whose words changed: either none covers it, or the one that does reads as it did.

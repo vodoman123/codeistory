@@ -951,6 +951,14 @@ main{flex:1;min-height:0;display:flex}
       if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
       var S = v.screens, A = v.api, stale = S.state !== "ready";
       add(w, add(el("div", "title"), el("h1", null, "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? v.open + " to answer" : "nothing waiting for an answer")));
+      if (v.tickets) {
+        var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
+        v.tickets.forEach(function (t, i) {
+          if (i) asked.appendChild(document.createTextNode(", "));
+          var a = el(t.url && /^https?:/.test(t.url) ? "a" : "span", null, t.key + (t.title ? " " + t.title : "")); if (a.tagName === "A") { a.href = t.url; a.target = "_blank"; a.rel = "noopener"; } asked.appendChild(a);
+        });
+        w.appendChild(asked);
+      }
       // where the pictures stand, and a way to take them
       var sh = v.shooting, bar = el("div", "banner" + (sh.error ? " red" : "")), acts = el("span", "acts");
       if (sh.running) { bar.id = "shooting"; add(bar, el("span", "live", "Taking the pictures"), el("span", "muted", sh.say)); w.appendChild(bar); }
