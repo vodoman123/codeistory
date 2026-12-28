@@ -97,7 +97,7 @@ export interface ScreenAnswer {
   for: string[]; // the requirements that asked for it; empty: nobody had
   before: string | null;
   after: string | null; // null: the screen was removed
-  decision: "agreed" | "sent back" | "put right"; // put right: what was sent back was dealt with some other way
+  decision: "agreed" | "sent back";
   note?: string;
   by: string;
   at: string;
@@ -113,7 +113,7 @@ export function loadScreenAnswers(repo: string): Map<string, ScreenAnswer & { sa
   const out = new Map<string, ScreenAnswer & { said: string | null }>();
   for (const a of records<ScreenAnswer>(repo, "screen")) {
     if (a.decision === "agreed" || a.decision === "sent back") out.set(a.subject, { ...a, said: a.decision === "sent back" ? (a.note ?? null) : null });
-    else if (a.decision === "put right" && out.get(a.subject)?.decision === "sent back") out.delete(a.subject);
+    else if ((a.decision as string) === "put right" && out.get(a.subject)?.decision === "sent back") out.delete(a.subject);
   }
   return out;
 }
@@ -131,7 +131,7 @@ export interface ApiAnswer {
   for: string[];
   changes: string[]; // what was on the page
   after: string; // its fingerprint
-  decision: "agreed" | "sent back" | "put right"; // put right: what was sent back was dealt with some other way
+  decision: "agreed" | "sent back";
   note?: string;
   by: string;
   at: string;
@@ -141,7 +141,7 @@ export function loadApiAnswers(repo: string): Map<string, ApiAnswer & { said: st
   const out = new Map<string, ApiAnswer & { said: string | null }>();
   for (const a of records<ApiAnswer>(repo, "api")) {
     if (a.decision === "agreed" || a.decision === "sent back") out.set(a.subject, { ...a, said: a.decision === "sent back" ? (a.note ?? null) : null });
-    else if (a.decision === "put right" && out.get(a.subject)?.decision === "sent back") out.delete(a.subject);
+    else if ((a.decision as string) === "put right" && out.get(a.subject)?.decision === "sent back") out.delete(a.subject);
   }
   return out;
 }
