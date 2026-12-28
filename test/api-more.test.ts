@@ -2,6 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { inWords } from "../src/api.ts";
 import { between, said } from "./helpers/api.ts";
 
 test("api: Fastify, answering with reply.code().send()", async () => {
@@ -103,4 +104,15 @@ test("api: an error whose status can't be told keeps the answer unread, not the 
   const more = { ...WRAPPED, "lib/refusal.ts": WRAPPED["lib/refusal.ts"] + "export class Full extends Refusal {\n  constructor(at: number) {\n    super(at, \"Full.\");\n  }\n}\n", "lib/rooms.ts": WRAPPED["lib/rooms.ts"].replace("{ Refusal }", "{ Full, Refusal }").replace("  return {", "  if (left < 0) throw new Full(left);\n  return {") };
   const r = await between(more, { "readme.md": "x" });
   assert.deepEqual(r.partly, ["POST /api/rooms"]);
+});
+
+test("api in words: each number says what it means, once, and screens go by the names they were given", () => {
+  const use = (screen: string | null) => ({ path: "app/x.tsx", line: 3, screen });
+  const c = (text: string) => ({ op: "new" as const, part: "words" as const, text, users: [use("/rooms")] });
+  const item = { endpoint: "POST /api/rooms", changes: [c('can now answer 409 "Full"'), c('409 can now say "Closed"'), c("answers 201, was 200"), c("409px is new (number)"), c("can now answer 499")], callers: [use("/rooms"), use("/other"), use(null)], shape: ["answers 404", 'answers 401 "Sign in"', "takes id in the body"] } as any;
+  const [got] = inWords([item], (s) => (s === "/rooms" ? "The rooms" : null));
+  assert.deepEqual(got.changes.map((x) => x.text), ['can now answer 409 (not possible as things are now) "Full"', '409 can now say "Closed"', "answers 201 (it worked, something was made), was 200 (it worked)", "409px is new (number)", "can now answer 499"]);
+  assert.deepEqual(got.shape, ["answers 404 (no such thing)", 'answers 401 (not signed in) "Sign in"', "takes id in the body"]);
+  assert.deepEqual(got.callers.map((u) => u.screen), ["“The rooms”", "/other", null]);
+  assert.equal(got.changes[0].users[0].screen, "“The rooms”");
 });

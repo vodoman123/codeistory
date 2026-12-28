@@ -96,18 +96,25 @@ function load(repo: string): BeforeAfter | null {
 }
 
 type Called = (screen: string) => string | null;
-export function screensOf(repo: string, reqs: Covers[]): Screens {
-  const none: Screens = { state: "none", why: "", items: [], unread: [], same: [], refused: [], leftOut: "", only: null, opened: true, notes: [], at: null, touched: 0 };
-  let how;
-  let called: Called = () => null;
+/** The names people gave screens in codeistory.shots.json. */
+export function namesOfScreens(repo: string): Called {
   try {
     const cfg = loadConfig(repo);
-    how = cfg?.compare;
-    called = (screen) => {
+    return (screen) => {
       const [route, state] = screen.split(STATE);
       const name = cfg?.screens?.[route]?.name?.trim();
       return name ? name + (state ? `, ${state}` : "") : null;
     };
+  } catch {
+    return () => null; // a config that can't be read says nothing
+  }
+}
+export function screensOf(repo: string, reqs: Covers[]): Screens {
+  const none: Screens = { state: "none", why: "", items: [], unread: [], same: [], refused: [], leftOut: "", only: null, opened: true, notes: [], at: null, touched: 0 };
+  let how;
+  const called = namesOfScreens(repo);
+  try {
+    how = loadConfig(repo)?.compare;
   } catch {} // a config that can't be read says nothing
   const res = load(repo);
   let base: string;
