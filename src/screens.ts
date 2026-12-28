@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { loadScreenAnswers, recordScreen, type ScreenAnswer } from "./agreed.ts";
-import { appFiles, OUT_DIR, what, type BeforeAfter, type Compared, type Verdict } from "./beforeafter.ts";
+import { appFiles, leftOut, OUT_DIR, what, type BeforeAfter, type Compared, type Verdict } from "./beforeafter.ts";
 import { resolveRange } from "./card.ts";
 import * as gitlog from "./gitlog.ts";
 import { coverage, reqsEdited } from "./reqs.ts";
@@ -43,6 +43,7 @@ export interface Screens {
   items: ScreenItem[]; // what changed: nobody asked first, then what still needs an answer
   unread: { screen: string; what: string }[]; // couldn't be compared
   same: string[];
+  leftOut: string; // which of those have a part that moves by itself, and wasn't compared
   only: string[] | null; // when just some screens were asked for
   opened: boolean;
   notes: string[];
@@ -82,7 +83,7 @@ function load(repo: string): BeforeAfter | null {
 }
 
 export function screensOf(repo: string, reqs: Covers[]): Screens {
-  const none: Screens = { state: "none", why: "", items: [], unread: [], same: [], only: null, opened: true, notes: [], at: null, touched: 0 };
+  const none: Screens = { state: "none", why: "", items: [], unread: [], same: [], leftOut: "", only: null, opened: true, notes: [], at: null, touched: 0 };
   let how;
   try {
     how = loadConfig(repo)?.compare;
@@ -113,6 +114,7 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
     items: items.sort((a, b) => rank(a) - rank(b)),
     unread: res.screens.filter((s) => s.verdict === "couldn't compare").map((s) => ({ screen: s.screen, what: what(s) })),
     same: res.screens.filter((s) => s.verdict === "same").map((s) => s.screen),
+    leftOut: leftOut(res.screens.filter((s) => s.verdict === "same" && s.moves).map((s) => s.screen)),
     only: res.only ?? null,
     opened: res.opened,
     notes: res.notes,
