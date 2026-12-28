@@ -757,10 +757,42 @@ class Walk {
     const args: any[] = [...(n.arguments ?? [])];
     const none: Scope = { roles: new Map(), args: new Map() };
     const status = typeof c.status === "string" ? c.status : args[c.status] ? this.statusOf(args[c.status], none) : "?";
-    const w = c.words === null ? null : bare(args[c.words]);
+    return { status, fields: c.fields, says: (c.words === null ? null : this.sentences(args[c.words])) ?? [] };
+  }
+  /**
+   * Every sentence a value can be, as they're written: one of two, one from a list kept in a constant. Null when any of
+   * them can't be told: some of the words would read as all of them.
+   */
+  private sentences(n: any, depth = 0): string[] | null {
+    n = bare(n);
+    if (!n || depth > 5) return null;
+    if (isString(n)) return [n.text];
     // `More than the ${left} left` says "More than the … left"
-    const says = isString(w) ? [w.text] : w?.kind === SyntaxKind.TemplateExpression ? [text(w).slice(1, -1).replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, "…")] : [];
-    return { status, fields: c.fields, says };
+    if (n.kind === SyntaxKind.TemplateExpression) return [text(n).slice(1, -1).replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, "…")];
+    const all = (xs: any[]) => {
+      const got = xs.map((x) => this.sentences(x, depth + 1));
+      return got.length && got.length <= 12 && got.every((g) => g) ? got.flatMap((g) => g!) : null;
+    };
+    if (n.kind === SyntaxKind.ConditionalExpression) return all([n.whenTrue, n.whenFalse]);
+    if (n.kind === SyntaxKind.BinaryExpression && /^(\?\?|\|\|)$/.test(text(n.operatorToken))) return all([n.left, n.right]);
+    if (n.kind === SyntaxKind.Identifier) {
+      const made = this.constant(n);
+      return made && this.sentences(made, depth + 1);
+    }
+    if (n.kind === SyntaxKind.ElementAccessExpression || n.kind === SyntaxKind.PropertyAccessExpression) {
+      const list = bare(this.constant(bare(n.expression)));
+      if (list?.kind !== SyntaxKind.ObjectLiteralExpression) return null;
+      const own = [...list.properties];
+      if (!own.every((p: any) => p.kind === SyntaxKind.PropertyAssignment && p.name.kind !== SyntaxKind.ComputedPropertyName)) return null;
+      const key = n.kind === SyntaxKind.PropertyAccessExpression ? n.name.text : isString(bare(n.argumentExpression)) ? bare(n.argumentExpression).text : null;
+      return all(own.filter((p: any) => key === null || p.name.text === key).map((p: any) => p.initializer));
+    }
+    return null;
+  }
+  /** What a `const` was given. */
+  private constant(n: any): any {
+    const d: any = n?.kind === SyntaxKind.Identifier ? this.declared(n) : null;
+    return d?.kind === SyntaxKind.VariableDeclaration && d.name.kind === SyntaxKind.Identifier && /^const\b/.test(text(d.parent)) ? d.initializer : null;
   }
 
   /** A status set on its own, before the answer: `res.status(404);` or `res.statusCode = 404;` in this block or one around it. */

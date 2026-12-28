@@ -18,7 +18,8 @@ Nothing to set up, and none of the app's code runs. TypeScript works out the typ
 
 - **Endpoints** added and removed, in every language codeistory finds endpoints in.
 - **Fields** of each answer: gone, new, of another type, sometimes missing, or with other allowed values.
-- **Refusals**: statuses, and the words of an error when they're written in the code.
+- **Refusals**: statuses, and the words of an error when they're written in the code, also when they come from a list kept in
+  a constant or are one of two. When some of the sentences can't be told, none are listed: it would read as all of them.
 - **Input**: fields of the body, the address's query, and headers.
 
 From code: Express, Fastify and Hono routes, Next.js route files and API pages, and Remix loaders and actions, following
