@@ -484,11 +484,14 @@ export function apisOf(repo: string, reqs: Covers[]): Apis {
 
 function itemOf(d: ApiDiff, reqs: Covers[], answers: Map<string, ApiAnswer & { said: string | null }>): ApiItem {
   const subject = d.app ? `${d.app} ${d.endpoint}` : d.endpoint;
-  const print = createHash("sha256").update(JSON.stringify([d.verdict, ...d.changes.map((c) => c.text).sort(), ...(d.made ? [d.made] : [])])).digest("hex").slice(0, 16);
+  const of = (made: string[]) => createHash("sha256").update(JSON.stringify([d.verdict, ...d.changes.map((c) => c.text).sort(), ...made])).digest("hex").slice(0, 16);
+  const print = of(d.made ? [d.made] : []);
   const covering = reqs.filter((r) => r.flows.some((f) => d.names.includes(f.name)));
   const asked = askers(covering, d.verdict === "new", d.names);
   const a = answers.get(subject);
-  const holds = a?.after === print;
+  // an answer from before a new endpoint's contract was part of it: agreeing is asked for again, but what was sent back
+  // isn't put right by that
+  const holds = a?.after === print || (a?.decision === "sent back" && !!d.made && a.after === of([]));
   const ids = covering.map((r) => r.id).join(", ");
   return {
     ...d,

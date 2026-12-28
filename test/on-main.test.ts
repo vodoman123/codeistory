@@ -2,7 +2,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accept } from "../src/accept.ts";
 import { decideApi, refreshApi } from "../src/api.ts";
@@ -105,6 +106,11 @@ test("on main: what's sent back stays until it's put right, committed or not", a
   const v = await view(s);
   assert.deepEqual([v.open, v.sentBack, v.todos.map((t) => t.text)], [0, 1, ["GET /items: Say its size"]]);
   assert.match(renderChange(v), /nothing waiting for an answer; 1 sent back/);
+  // an answer kept by an older version, which didn't look at what a new endpoint answers
+  const kept = join(s.dir, "reqs/agreed", readdirSync(join(s.dir, "reqs/agreed")).find((f) => f.includes("GET-items"))!);
+  const old = createHash("sha256").update(JSON.stringify(["new", "a new endpoint"])).digest("hex").slice(0, 16);
+  writeFileSync(kept, readFileSync(kept, "utf8").replace(item.print!, old));
+  assert.equal((await view(s)).sentBack, 1);
   // put right: another answer to a new endpoint is another thing to look at
   s.edit("src/server.js", '{ id: "a" }', '{ id: "a", size: 1 }');
   commit(s, "size");
