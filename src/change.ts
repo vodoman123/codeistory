@@ -13,6 +13,8 @@ import { settle } from "./reviewed.ts";
 import { coversOf, screensOf, type ScreenItem, type Screens } from "./screens.ts";
 import type { DB } from "./store.ts";
 import { branchTickets } from "./tickets.ts";
+import { changedValues, valueLine, type ChangedValue } from "./values.ts";
+import { loadReqs } from "./reqs.ts";
 
 export interface ChangeView {
   base: { ref: string; branch: string | null };
@@ -25,6 +27,7 @@ export interface ChangeView {
   broken: { req: string; title: string; why: string }[]; // what was agreed and doesn't hold now
   screens: Screens;
   api: Apis;
+  values: (ChangedValue & { used: string })[]; // numbers and switches that changed in the code: whose words didn't change first
   apiLine: string;
   todos: Todo[]; // what was sent back and isn't done, and its tickets
 }
@@ -50,7 +53,7 @@ export function ticketsLine(v: Pick<ChangeView, "tickets">): string {
 
 export async function changeView(repo: string, db: DB, data?: AppData): Promise<ChangeView> {
   const d = data ?? (await appData(repo, db));
-  const { ref, branch } = baseOf(repo);
+  const { ref, branch, sha } = baseOf(repo);
   const words: ChangeView["words"] = [];
   for (const r of d.reqs.filter(inChange)) words.push({ ...(await acceptView(repo, db, r.id, d)), agreed: agreedNow(r) });
   const { covers } = coversOf(repo, d.reqs);
@@ -67,6 +70,7 @@ export async function changeView(repo: string, db: DB, data?: AppData): Promise<
     built: d.reqs.filter((r) => theirs.has(r.id)).map((r) => ({ id: r.id, title: r.title, proved: r.proved, of: r.of })),
     screens,
     api,
+    values: changedValues(repo, db, sha, loadReqs(repo).filter((r) => r.status !== "rejected").map((r) => ({ ...r, changed: covers.some((c) => c.id === r.id && c.changed) }))).sort((a, b) => Number(a.reqs.some((r) => r.changed)) - Number(b.reqs.some((r) => r.changed))).map((x) => ({ ...x, used: x.reqs.length ? usedBy(x) : "" })),
     apiLine: apiLine(api),
     todos: todos(repo, db).filter((t) => !t.done),
   };
@@ -146,6 +150,9 @@ const where = (u: { path: string; line: number; screen: string | null }) => `${u
 
 const named = (s: { screen: string; called: string | null }) => (s.called ? `${s.called} (${s.screen})` : s.screen);
 
+/** Whose code uses a value, and whether this change was about them. */
+export const usedBy = (x: ChangedValue) => (x.reqs.length > 4 ? `${x.reqs.length} requirements` : x.reqs.map((r) => `${r.id} ${r.title}`).join(", ")) + (x.reqs.some((r) => r.changed) ? "" : x.reqs.length === 1 ? ", whose words didn't change" : ", and none of their words changed");
+
 export function renderChange(v: ChangeView): string {
   const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   const screen = (i: ScreenItem) => {
@@ -163,6 +170,7 @@ export function renderChange(v: ChangeView): string {
   const loose = v.screens.items.filter((i) => !i.asked.length);
   const looseApi = v.api.items.filter((i) => !i.asked.length);
   if (loose.length || looseApi.length) out.push("", "Nobody asked for this", ...loose.flatMap((i) => [screen(i), `      ${i.why}`]), ...looseApi.flatMap((i) => [...api(i), `      ${i.why}`]));
+  if (v.values.length) out.push("", "Values that changed in the code (they may not show on a screen)", ...v.values.flatMap((x) => [`  · ${valueLine(x)}  ${x.path}:${x.at}`, ...(x.used ? [`      used by ${x.used}`] : [])]));
   for (const w of v.words) {
     out.push("", `${w.req.id} ${w.req.title}  (${w.agreed ? `words agreed` : w.sentBack ? `sent back: ${w.sentBack.note}` : "words waiting for an answer"}; ${w.req.proved} of ${w.req.of} proved)`);
     for (const c of [...w.about.map((a) => ({ ...a, kind: "changed" })), ...w.changed]) out.push(`  ${c.id}${c.kind === "added" ? " (new)" : ""}: ${c.words.map((x) => (x.op === "=" ? x.t : x.op === "+" ? `{+${x.t}+}` : `[-${x.t}-]`)).join("")}`);

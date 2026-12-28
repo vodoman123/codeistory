@@ -129,6 +129,9 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
 - **Agreed, and doesn't hold now.** Criteria that fail, and flows that are gone.
 - **Nobody asked for this.** Screens that look different and endpoints that answer differently, with no requirement
   behind them whose words changed: either none covers it, or the one that does reads as it did.
+- **Values that changed in the code.** A limit, a price, how long something lasts, a switch: `DAYS is 365, was 14`, and
+  whose code uses it. These needn't show on any screen, and tests rarely say them. There's nothing to agree to; **Not
+  this** sends back the requirement it belongs to. Sample data, scripts and sizes in the layout aren't listed.
 - **Agreed before, built here.** Screens and endpoints that are new, and that a requirement agreed earlier already listed.
 - **Each changed requirement**, its words, screens and endpoints together.
 - **What looks the same**, and what couldn't be compared or wasn't looked at.

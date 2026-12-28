@@ -1062,6 +1062,18 @@ main{flex:1;min-height:0;display:flex}
       }
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
       if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
+      if (v.values.length) {
+        section("Values that changed in the code", "Limits, prices, times and switches. They may not show on any screen.");
+        v.values.forEach(function (x) {
+          var c = el("div", "chg"), h = el("div", "chg-h");
+          add(h, el("b", null, x.name || x.line), el("span", null, x.was + " → " + x.now)); add(c, h, x.used ? el("div", "muted", "Used by " + x.used + ".") : null, el("code", "muted", x.path + ":" + x.at)); w.appendChild(c);
+          if (!x.reqs.length) return;
+          var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Not this");
+          what.placeholder = "What should it be? The agent gets it as its next instruction"; what.setAttribute("aria-label", "What's wrong");
+          no.onclick = function () { if (!what.value.trim()) { what.focus(); return; } no.disabled = true; answered(api("/api/reqs/" + x.reqs[0].id + "/sendback", { note: (x.name || x.line) + " is " + x.now + ", was " + x.was + ": " + what.value.trim() }), "Sent back to the agent"); };
+          c.appendChild(add(row, no, what));
+        });
+      }
       v.words.forEach(function (x) {
         section(x.req.id + " " + x.req.title, (x.req.of ? x.req.proved + " of " + x.req.of + " proved" : "New") + (x.agreed ? "" : " · its words are waiting for you"));
         w.appendChild(wordsCard(x, v.base.ref));
