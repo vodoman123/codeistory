@@ -43,6 +43,7 @@ export interface Screens {
   items: ScreenItem[]; // what changed: nobody asked first, then what still needs an answer
   unread: { screen: string; what: string }[]; // couldn't be compared
   same: string[];
+  refused: string[]; // subjects that look here just as they did when a person sent them back, whether or not this change touches them
   leftOut: string; // which of those have a part that moves by itself, and wasn't compared
   only: string[] | null; // when just some screens were asked for
   opened: boolean;
@@ -90,7 +91,7 @@ function load(repo: string): BeforeAfter | null {
 }
 
 export function screensOf(repo: string, reqs: Covers[]): Screens {
-  const none: Screens = { state: "none", why: "", items: [], unread: [], same: [], leftOut: "", only: null, opened: true, notes: [], at: null, touched: 0 };
+  const none: Screens = { state: "none", why: "", items: [], unread: [], same: [], refused: [], leftOut: "", only: null, opened: true, notes: [], at: null, touched: 0 };
   let how;
   try {
     how = loadConfig(repo)?.compare;
@@ -121,6 +122,7 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
     items: items.sort((a, b) => rank(a) - rank(b)),
     unread: res.screens.filter((s) => s.verdict === "couldn't compare").map((s) => ({ screen: s.screen, what: what(s) })),
     same: res.screens.filter((s) => s.verdict === "same").map((s) => s.screen),
+    refused: [...answers.values()].filter((a) => a.decision === "sent back" && !putRight(res, a)).map((a) => a.subject),
     leftOut: leftOut(res.screens.filter((s) => s.verdict === "same" && s.moves).map((s) => s.screen)),
     only: res.only ?? null,
     opened: res.opened,
@@ -128,6 +130,13 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
     at: res.taken,
     touched: none.touched,
   };
+}
+
+/** Whether a refused screen was looked at here, and comes out as something else. */
+function putRight(res: BeforeAfter, a: ScreenAnswer): boolean {
+  const s = res.screens.find((x) => (res.app ? `${res.app} ${x.screen}` : x.screen) === a.subject);
+  if (!s) return !res.only; // gone from the app; when only some were asked for, it wasn't looked at
+  return s.verdict === "removed" ? a.after !== null : !!s.print && s.verdict !== "couldn't compare" && a.after !== s.print && a.after !== s.like;
 }
 
 function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<string, ScreenAnswer & { said: string | null }>): ScreenItem {

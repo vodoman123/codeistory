@@ -891,6 +891,11 @@ main{flex:1;min-height:0;display:flex}
       add(sm, document.createTextNode(" · "), a);
     }
     add(right, tag);
+    if (x.about && !x.done) {
+      var ok = el("button", "btn ghost sm", "It's put right"); ok.title = "For when it was dealt with somewhere else";
+      ok.onclick = function () { ok.disabled = true; api("/api/todo/put-right", { id: x.id }).then(function () { toast("Taken off the list"); load(route); }, function (e) { ok.disabled = false; toast("Not saved: " + e.message); }); };
+      right.insertBefore(ok, tag);
+    }
     if (!x.ticket && !x.done) {
       var mk = el("button", "btn ghost sm", "Create a ticket"); mk.title = "In the tracker this repo uses";
       mk.onclick = function () { mk.disabled = true; api("/api/todo/ticket", { id: x.id }).then(function (w) { toast("Created " + w.source + " " + w.key); load(route); }, function (e) { mk.disabled = false; toast("No ticket: " + e.message); }); };

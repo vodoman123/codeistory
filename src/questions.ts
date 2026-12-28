@@ -16,7 +16,7 @@
  * an answer don't come back, unless the code they were about changes.
  */
 
-import { loadApiAnswers, loadScreenAnswers } from "./agreed.ts";
+import { loadApiAnswers, loadScreenAnswers, recordPutRight } from "./agreed.ts";
 import { apisOf } from "./api.ts";
 import { loadSent, sentBackOf } from "./accept.ts";
 import { loadWorkTickets, todoId, type WorkTicket } from "./todo-tickets.ts";
@@ -402,7 +402,15 @@ export interface Todo {
   req: string | null;
   done: boolean;
   why: string;
+  about?: { kind: "screen" | "api"; subject: string }; // the screen or endpoint that was sent back
   ticket: WorkTicket | null; // its own ticket, when someone made one
+}
+/** A person says a sent-back screen or endpoint has been dealt with. */
+export function putRight(repo: string, db: DB, id: string): { id: string } {
+  const t = todos(repo, db).find((x) => x.id === id);
+  if (!t?.about) throw new UserError(`nothing sent back with the id ${id}`);
+  recordPutRight(repo, t.about);
+  return { id };
 }
 type Work = Omit<Todo, "ticket">;
 /** Work the answers created: fixes to build, tests to add, flows to remove; done once the evidence shows it. */
@@ -450,15 +458,13 @@ function screenWork(repo: string, db: DB): Work[] {
 function apiBack(repo: string, back: { subject: string; note?: string; by: string }[], covers: Covers[]): Work[] {
   if (!back.length) return [];
   const a = apisOf(repo, covers);
-  // done when what was refused isn't there any more; not known until the API is read again
-  return back.map((x) => ({ id: todoId("fix", "api", x.subject, x.note ?? ""), kind: "fix" as const, text: `${x.subject.split(" ").slice(-2).join(" ")}: ${x.note}`, req: null, done: a.state === "ready" && !a.error && !a.items.some((i) => i.subject === x.subject && i.state === "sent back"), why: `${x.by} sent this endpoint's change back` }));
+  // done when it's read here as something else than what was refused; one this change doesn't touch is as it was
+  return back.map((x) => ({ id: todoId("fix", "api", x.subject, x.note ?? ""), kind: "fix" as const, text: `${x.subject.split(" ").slice(-2).join(" ")}: ${x.note}`, req: null, done: a.items.some((i) => i.subject === x.subject && i.state !== "sent back"), why: `${x.by} sent this endpoint's change back`, about: { kind: "api" as const, subject: x.subject } }));
 }
 function screensBack(repo: string, back: { subject: string; note?: string; by: string }[], covers: Covers[]): Work[] {
   if (!back.length) return [];
   const s = screensOf(repo, covers);
-  // on another branch, or before its pictures are taken, there's nothing to say about it
-  if (s.state === "none" || s.state === "unset") return [];
-  return back.map((a) => ({ id: todoId("fix", "screen", a.subject, a.note ?? ""), kind: "fix" as const, text: `${a.subject.split(" ").at(-1)}: ${a.note}`, req: null, done: s.state === "ready" && !s.items.some((i) => i.subject === a.subject && i.state === "sent back"), why: `${a.by} sent this screen back` }));
+  return back.map((a) => ({ id: todoId("fix", "screen", a.subject, a.note ?? ""), kind: "fix" as const, text: `${a.subject.split(" ").at(-1)}: ${a.note}`, req: null, done: s.state === "ready" && !s.refused.includes(a.subject), why: `${a.by} sent this screen back`, about: { kind: "screen" as const, subject: a.subject } }));
 }
 
 /**

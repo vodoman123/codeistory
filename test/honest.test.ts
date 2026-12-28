@@ -245,3 +245,69 @@ test("a check: found in the test or a helper it calls, never in a comment, a str
 test("the project's tests don't get the pull request check's own token", () => {
   assert.deepEqual(testEnv({ GITHUB_ACTIONS: "true", GITHUB_TOKEN: "x", INPUT_JUNIT: "j.xml", PATH: "/bin" }), { GITHUB_ACTIONS: "true", PATH: "/bin" });
 });
+
+test("proved: a test from before a criterion's words changed says nothing about the new ones", async () => {
+  const s = await shop();
+  const proved = async () => {
+    await s.index();
+    s.run();
+    s.read();
+    return s.a1();
+  };
+  s.edit(s.REQ, "answers 403 and the item stays", "answers 404 and the item stays");
+  const a1 = await proved();
+  assert.equal(a1.state, "unverified");
+  assert.match(a1.says, /its words changed, and no test for it did/);
+  // agreed and committed on main, it's no more proved than it was
+  s.using((db) => R.setStatus(s.dir, db, "R-001", "confirmed"));
+  s.git("add", "-A");
+  s.git("commit", "-qm", "404");
+  s.git("commit", "-q", "--allow-empty", "-m", "later");
+  assert.equal((await proved()).state, "unverified");
+  // its name is part of it
+  const was = readFileSync(join(s.dir, "test/items.test.js"), "utf8");
+  s.edit("test/items.test.js", "answers 403", "answers no");
+  assert.equal((await proved()).state, "verified", "renamed: someone read it again");
+  s.write("test/items.test.js", was);
+  assert.equal((await proved()).state, "unverified");
+  // the same words set out differently aren't new words
+  const again = await shop();
+  again.edit(again.REQ, "answers 403 and the item stays", "answers 403  and the item stays");
+  await again.index();
+  assert.equal(again.a1().state, "verified", again.a1().says);
+});
+
+test("proved: a setup several tests share is part of each", async () => {
+  const s = await shop();
+  const set = (id: string) => `${TEST.split("test(")[0]}function theirs() {\n  return "${id}";\n}\ntest("R-001/A1 another person's item answers 403", () => {\n  assert.equal(deleteItem("bob", theirs()).status, 403);\n});\n`;
+  s.write("test/items.test.js", set("ann-1"));
+  s.git("add", "-A");
+  s.git("commit", "-qm", "setup");
+  s.edit(s.REQ, "and the item stays", "and says why");
+  s.write("test/items.test.js", set("ann-2"));
+  await s.index();
+  s.run();
+  s.read();
+  assert.equal(s.a1().state, "verified", s.a1().says);
+});
+
+test("proved: a test's own text is told apart from its neighbour's, quotes in a regular expression or not", async () => {
+  const s = await shop();
+  const near = (price: string) => `test("R-001/A1 another person's item answers 403", () => {\n  assert.match("so it can't", /can't/);\n  assert.equal(deleteItem("bob", "ann-1").status, 403);\n});\ntest("prices", () => {\n  assert.equal(${price}, ${price});\n});\n`;
+  const head = TEST.split("test(")[0];
+  s.write("test/items.test.js", head + near("1"));
+  s.git("add", "-A");
+  s.git("commit", "-qm", "near");
+  s.git("checkout", "-qb", "x");
+  s.write("test/items.test.js", head + near("2"));
+  await s.index();
+  s.run();
+  s.read();
+  assert.doesNotMatch(s.a1().says, /was changed here/);
+  assert.equal(s.a1().state, "verified", s.a1().says);
+});
+
+test("proved: a test named with a value counts under the names it runs as", () => {
+  const ran = [{ name: "R-001/A1 counts 3 hours", file: null, status: "pass" as const }, { name: "R-001/A1 counts days", file: null, status: "pass" as const }];
+  assert.deepEqual(R.resultsOf(ran, { file: "test/a.test.js", name: "R-001/A1 counts ${n} hours" }).map((r) => r.name), ["R-001/A1 counts 3 hours"]);
+});

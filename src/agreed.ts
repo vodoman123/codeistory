@@ -97,7 +97,7 @@ export interface ScreenAnswer {
   for: string[]; // the requirements that asked for it; empty: nobody had
   before: string | null;
   after: string | null; // null: the screen was removed
-  decision: "agreed" | "sent back";
+  decision: "agreed" | "sent back" | "put right"; // put right: what was sent back was dealt with some other way
   note?: string;
   by: string;
   at: string;
@@ -111,7 +111,10 @@ export function keptPicture(repo: string, fingerprint: string, ext: string): str
 /** The newest answer about each screen, and what was said the last time it was sent back. */
 export function loadScreenAnswers(repo: string): Map<string, ScreenAnswer & { said: string | null }> {
   const out = new Map<string, ScreenAnswer & { said: string | null }>();
-  for (const a of records<ScreenAnswer>(repo, "screen")) if (a.decision === "agreed" || a.decision === "sent back") out.set(a.subject, { ...a, said: a.decision === "sent back" ? (a.note ?? null) : null });
+  for (const a of records<ScreenAnswer>(repo, "screen")) {
+    if (a.decision === "agreed" || a.decision === "sent back") out.set(a.subject, { ...a, said: a.decision === "sent back" ? (a.note ?? null) : null });
+    else if (a.decision === "put right" && out.get(a.subject)?.decision === "sent back") out.delete(a.subject);
+  }
   return out;
 }
 export function recordScreen(repo: string, a: Omit<ScreenAnswer, "kind" | "by" | "at">, picture: string | null): string {
@@ -128,7 +131,7 @@ export interface ApiAnswer {
   for: string[];
   changes: string[]; // what was on the page
   after: string; // its fingerprint
-  decision: "agreed" | "sent back";
+  decision: "agreed" | "sent back" | "put right"; // put right: what was sent back was dealt with some other way
   note?: string;
   by: string;
   at: string;
@@ -136,11 +139,20 @@ export interface ApiAnswer {
 /** The newest answer about each endpoint, and what was said the last time it was sent back. */
 export function loadApiAnswers(repo: string): Map<string, ApiAnswer & { said: string | null }> {
   const out = new Map<string, ApiAnswer & { said: string | null }>();
-  for (const a of records<ApiAnswer>(repo, "api")) if (a.decision === "agreed" || a.decision === "sent back") out.set(a.subject, { ...a, said: a.decision === "sent back" ? (a.note ?? null) : null });
+  for (const a of records<ApiAnswer>(repo, "api")) {
+    if (a.decision === "agreed" || a.decision === "sent back") out.set(a.subject, { ...a, said: a.decision === "sent back" ? (a.note ?? null) : null });
+    else if (a.decision === "put right" && out.get(a.subject)?.decision === "sent back") out.delete(a.subject);
+  }
   return out;
 }
 export const recordApi = (repo: string, a: Omit<ApiAnswer, "kind" | "by" | "at">): string =>
   write(repo, { kind: "api", ...a, by: who(repo), at: after(loadApiAnswers(repo).get(a.subject)?.at) } as ApiAnswer);
+
+/** A person says what they sent back has been dealt with, though the screen or endpoint itself didn't change. */
+export function recordPutRight(repo: string, about: { kind: "screen" | "api"; subject: string }): string {
+  const was = (about.kind === "screen" ? loadScreenAnswers(repo) : loadApiAnswers(repo)).get(about.subject);
+  return write(repo, { kind: about.kind, subject: about.subject, for: was?.for ?? [], decision: "put right", ...(was?.note ? { note: was.note } : {}), by: who(repo), at: after(was?.at) } as unknown as ApiAnswer);
+}
 
 /** What's agreed now, by requirement. */
 export function loadAgreed(repo: string): Map<string, Agreed> {

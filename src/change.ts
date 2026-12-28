@@ -132,9 +132,11 @@ export function apiLine(a: Apis): string {
   if (a.state === "old") return "The API hasn't been read since the code changed.";
   const s = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const quiet = a.unread.filter((u) => !u.touched);
+  // one that's only partly read isn't "the same": what differs may be in the part that wasn't
+  const whole = a.same.length - a.partly.length;
   return [
-    a.same.length ? `${s(a.same.length, a.items.length ? "other endpoint" : "endpoint")} read${a.same.length === 1 ? "s" : ""} the same: fields, refusals and input. Which values come back isn't compared.` : "",
-    a.partly.length ? `Part of what ${a.partly.length === 1 ? `${a.partly[0]} answers` : `${a.partly.length} of them answer`} isn't read.` : "",
+    whole ? `${s(whole, a.items.length ? "other endpoint" : "endpoint")} read${whole === 1 ? "s" : ""} the same: fields, refusals and input. Which values come back isn't compared.` : "",
+    a.partly.length ? `${a.partly.length === 1 ? `${a.partly[0]} was` : `${a.partly.length > 4 ? s(a.partly.length, "endpoint") : a.partly.join(", ")} were`} only partly read: no difference in that part.` : "",
     quiet.length ? `Not read: ${quiet.length > 4 ? s(quiet.length, "endpoint") : quiet.map((u) => u.endpoint).join(", ")}.` : "",
     a.items.length || a.same.length ? "Callers outside this repo can't be seen, nor can checks made before the endpoint's own code." : "",
     ...a.specs.map((x) => `Couldn't read ${x}.`),
@@ -143,7 +145,7 @@ export function apiLine(a: Apis): string {
 const where = (u: { path: string; line: number; screen: string | null }) => `${u.screen ? `the ${u.screen} screen, ` : ""}${u.path}:${u.line}`;
 
 export function renderChange(v: ChangeView): string {
-  const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
+  const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   const screen = (i: ScreenItem) => {
     return `  ${mark(i.state)} ${i.screen}  ${i.what}; ${said(i)}`;
   };

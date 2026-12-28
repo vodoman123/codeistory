@@ -55,6 +55,7 @@ test("accept: a changed requirement, built and proved, waits for a person; the r
   const req = R.loadReqs(r)[0];
   R.editReq(r, "R-001", { criteria: [{ ...req.criteria[0], text: "The list shows your items, newest first, with the date each was created.", verify: "api" }, { id: "A2", text: "Each item shows when it was created.", verify: "test", at: [], tests: [] }] });
   writeFileSync(join(r, "app/main.py"), ROUTES.replace("return items()", "return with_dates(items())"));
+  writeFileSync(join(r, "tests/test_items.py"), "def test_r001_a1_lists_items():\n    assert dates\n\ndef test_r001_a2_shows_created_date():\n    assert True\n");
   git("commit", "-qam", "dates");
   await build(r);
   db.close();

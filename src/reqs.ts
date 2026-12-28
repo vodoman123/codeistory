@@ -40,7 +40,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, dirname, extname, join, relative } from "node:path";
 import { agree, differing, loadAgreed, wordsOf } from "./agreed.ts";
 import { emittedNames, findRules, matchAlerts } from "./alerts.ts";
-import { baseOf, changedTests, loadBaseResults, type BaseRef } from "./basetests.ts";
+import { baseOf, changedTests, loadBaseResults, testsOfOldWords, type BaseRef } from "./basetests.ts";
 import { chartKey } from "./chart.ts";
 import { changedAfter, dataFiles, reachOf } from "./depends.ts";
 import { e2eFlowSync, renderE2E, type E2E } from "./e2e.ts";
@@ -447,7 +447,9 @@ export function changedSince(ran: Inputs, now: Inputs, uses: Iterable<string>): 
 export function resultsOf<T extends TestResult>(all: T[], t: Pick<TestRef, "file" | "name">): T[] {
   // "ShopTests.testAskToBuy" (how Swift and Kotlin name a test method) is "ShopTests testAskToBuy" in results
   const dotted = (n: string) => n.replace(/[\s:]+/g, ".");
-  const named = all.filter((x) => x.name.split(/[\s.:]+/).includes(t.name) || x.name.endsWith(t.name) || dotted(x.name).endsWith(dotted(t.name)));
+  // `counts ${n} hours` is run under the names it comes out as
+  const made = t.name.includes("${") ? new RegExp(`${t.name.split(/\$\{[^}]*\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".+")}$`) : null;
+  const named = all.filter((x) => made?.test(x.name) || x.name.split(/[\s.:]+/).includes(t.name) || x.name.endsWith(t.name) || dotted(x.name).endsWith(dotted(t.name)));
   const file = (x: T) => (x.file ? x.file.split("\\").join("/") : null);
   const stem = basename(t.file, extname(t.file));
   const here = named.filter((x) => (file(x) ? file(x)!.endsWith(t.file) || t.file.endsWith(file(x)!) : x.name.includes(stem)));
@@ -566,6 +568,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
   const editedReqs = reqsEdited(repo, base);
   const edited = changedTests(repo, db, base, reqs, agreements);
   const baseRun = loadBaseResults(repo, base);
+  const oldWords = testsOfOldWords(repo, db, base, reqs);
   const checks = new Map<string, boolean>();
   const checked = (t: TestRef) => {
     const k = `${t.file}:${t.line}`;
@@ -633,6 +636,10 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
           ok: res && !res.why && !empty ? (res.status === "pass" ? true : res.status === "fail" ? false : null) : null,
           ...(empty ? { blocks: true } : {}),
         });
+      }
+      if (oldWords.has(key) && ev.some((e) => e.ok)) {
+        for (const e of ev) if (e.ok) e.ok = null;
+        ev.push({ kind: "test", text: "its words changed, and no test for it did: that pass is about the old words. Change the test to check the new ones, or rename it if it already does", ok: null });
       }
       // a test edited on this branch while the criterion's words weren't: the main branch's version has to pass too
       for (const t of edited.filter((x) => x.key === key)) {

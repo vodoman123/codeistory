@@ -32,7 +32,9 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
    empty test, or an ID in a comment, proves nothing, and neither do checks that are all inside a loop over a list that
    may be empty: check there's something in it first.
    Don't edit or remove a test for a criterion whose words aren't changing: the main branch's version is run as well,
-   and has to pass. If it can't, the words are what should change, and that's the person's decision.
+   and has to pass: `cis reqs verify --base` runs it. If it can't, the words are what should change, and that's the
+   person's decision. For a criterion whose words did change, the test has to change too: until it does, a pass is about
+   the old words and doesn't count.
 3. List every screen and endpoint you add for the requirement under `flows:` in its file (`screen /cancel`,
    `POST /api/cancel`), as `entries` names them. Without that, the page says nobody asked for them.
 4. For `screen` criteria, keep the page's text and controls matching the criterion's words.
