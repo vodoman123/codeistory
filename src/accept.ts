@@ -21,7 +21,7 @@ import { UserError, type DB } from "./store.ts";
 const SENT_FILE = join(".codeistory", "sent-back.json");
 
 export type Word = { t: string; op: "=" | "+" | "-" };
-/** A word-level diff, by longest common subsequence. */
+/** A word-level diff, by longest common subsequence. A sentence written anew is given whole, old then new: picked apart, neither can be read. */
 export function wordDiff(a: string, b: string): Word[] {
   const x = a.split(/(\s+)/).filter(Boolean);
   const y = b.split(/(\s+)/).filter(Boolean);
@@ -44,7 +44,28 @@ export function wordDiff(a: string, b: string): Word[] {
   }
   while (i < n) push(x[i++], "-");
   while (j < m) push(y[j++], "+");
-  return out;
+  const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
+  const kept = out.filter((w) => w.op === "=").reduce((k, w) => k + words(w.t), 0);
+  if (a && b && out.length > 4 && kept < Math.max(words(a), words(b)) / 2) return [{ t: a, op: "-" }, { t: b, op: "+" }];
+  // a lone word kept between two changes reads better as part of one
+  const read: Word[] = [];
+  for (let k = 0; k < out.length; ) {
+    if (out[k].op === "=") {
+      read.push(out[k++]);
+      continue;
+    }
+    let gone = "";
+    let come = "";
+    for (; k < out.length; k++) {
+      if (out[k].op === "-") gone += out[k].t;
+      else if (out[k].op === "+") come += out[k].t;
+      else if (words(out[k].t) <= 1 && k + 1 < out.length) (gone += out[k].t), (come += out[k].t);
+      else break;
+    }
+    if (gone) read.push({ t: gone, op: "-" });
+    if (come) read.push({ t: come, op: "+" });
+  }
+  return read;
 }
 
 function git(repo: string, args: string[]): string | null {
@@ -92,6 +113,7 @@ export async function acceptView(repo: string, db: DB, id: string, data?: { reqs
   }
   const removed = (old?.criteria ?? []).filter((x) => !req.criteria.some((c) => c.id === x.id)).map((x) => ({ id: x.id, text: x.text }));
   const about: AcceptView["about"] = [];
+  if (!old && req.outcome.trim()) about.push({ id: "Outcome", words: [{ t: req.outcome.trim(), op: "+" }] });
   if (old && old.title !== req.title) about.push({ id: "Title", words: wordDiff(old.title, req.title) });
   if (old && old.outcome.trim() !== req.outcome.trim()) about.push({ id: "Outcome", words: wordDiff(old.outcome.trim(), req.outcome.trim()) });
   return { req, base, about, changed, removed, unchanged, sentBack: sentBackOf(repo, db, id, req.hash) };

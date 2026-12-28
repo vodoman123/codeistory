@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "../src/indexer.ts";
@@ -87,4 +87,18 @@ test("what to build next: what the branch changes comes before what only hasn't 
   assert.deepEqual(nextToBuild(track, states, ["R-002"]), { id: "R-002", journey: "Buy" });
   assert.deepEqual(nextToBuild(track, states, ["R-003"]), { id: "R-003", journey: "changed here" });
   assert.deepEqual(nextToBuild(track, new Map([["R-001", "progress"], ["R-002", "done"]]), ["R-002"]), { id: "R-001", journey: "Buy" });
+});
+
+test("journeys: a requirement can be moved into one, to another, and out", async () => {
+  const { putInJourney } = await import("../src/newproject.ts");
+  const { newReq } = await import("../src/reqs.ts");
+  const r = mkdtempSync(join(tmpdir(), "cis-journey-"));
+  newReq(r, { title: "Pay" });
+  writeFileSync(join(r, "reqs/journeys.json"), JSON.stringify({ name: "Shop", journeys: [{ name: "Buy", reqs: [] }, { name: "Return", reqs: ["R-009"] }] }));
+  const reqs = (j: { journeys: { reqs: string[] }[] }) => j.journeys.map((x) => x.reqs);
+  assert.deepEqual(reqs(putInJourney(r, "R-001", "Buy")), [["R-001"], ["R-009"]]);
+  assert.deepEqual(reqs(putInJourney(r, "R-001", "Return")), [[], ["R-009", "R-001"]]);
+  assert.deepEqual(reqs(putInJourney(r, "R-001", "")), [[], ["R-009"]]);
+  assert.throws(() => putInJourney(r, "R-001", "Gift"), /no journey named Gift/);
+  assert.throws(() => putInJourney(r, "R-404", "Buy"), /no requirement/);
 });

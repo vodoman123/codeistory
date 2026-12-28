@@ -253,6 +253,11 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           }
           const ce = /^\/api\/reqs\/(R-\d+)\/criterion$/.exec(url.pathname);
           if (ce) return send(res, 200, "application/json", JSON.stringify(editCriterion(repo, ce[1], b)));
+          const jo = /^\/api\/reqs\/(R-\d+)\/journey$/.exec(url.pathname);
+          if (jo) {
+            const N = await import("./newproject.ts");
+            return send(res, 200, "application/json", JSON.stringify(N.putInJourney(repo, jo[1], String(b.journey ?? ""))));
+          }
           const m = /^\/api\/reqs\/(R-\d+)(\/status)?$/.exec(url.pathname);
           if (m && m[2]) {
             if (!STATUSES.includes(b.status)) throw new UserError(`status is one of ${STATUSES.join(", ")}`);
@@ -284,7 +289,9 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           }
           if (url.pathname === "/api/reqs") {
             if (!String(b.title ?? "").trim()) throw new UserError("a title");
-            return send(res, 200, "application/json", JSON.stringify(newReq(repo, b)));
+            // in a repo whose requirements are all one app's, that's whose this one is
+            const apps = [...new Set(loadReqs(repo).map((r) => r.app))];
+            return send(res, 200, "application/json", JSON.stringify(newReq(repo, { ...b, app: b.app ?? (apps.length === 1 ? apps[0] : null) })));
           }
         } finally {
           db.close();

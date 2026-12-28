@@ -15,6 +15,9 @@ test("wordDiff: only the words that changed", () => {
   const d = wordDiff("The list shows only your items, newest first.", "The list shows only your items, newest first, with the date each was created.");
   assert.deepEqual(d.filter((w) => w.op !== "=").map((w) => [w.op, w.t]), [["-", "first."], ["+", "first, with the date each was created."]]);
   assert.deepEqual(wordDiff("", "A new one"), [{ t: "A new one", op: "+" }]);
+  // written anew: each whole, not a scatter of the words they share
+  const [was, now] = ["Hours not used in a month are gone at the end of it, whatever was left before.", "A new month starts with the plan's hours and those left from the month before; older ones are gone."];
+  assert.deepEqual(wordDiff(was, now), [{ t: was, op: "-" }, { t: now, op: "+" }]);
 });
 
 const ROUTES = ['from fastapi import FastAPI', "app = FastAPI()", "", '@app.get("/items")', "def list_items():", "    return items()", ""].join("\n");
