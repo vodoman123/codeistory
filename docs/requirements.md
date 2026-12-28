@@ -1,0 +1,248 @@
+# Requirements
+
+Agree on what the app should do, build to it, and keep proof that it still does.
+
+[Back to the front page](../README.md)
+
+Outcome-driven development for coding agents: product owners and developers agree on
+**requirements**, agents build to them, and codeistory checks that every outcome holds, with evidence: tests,
+screenshots, live responses, the code itself, and production signals.
+
+```
+ Requirements ──confirm/change──► Flows ──build──► Code ──verify──► Evidence ──► Outcomes in production
+ (reqs/*.md)       (cis serve)     charts,  (agent)       tests, screenshots,
+      ▲                            screens                responses, verdicts
+      └──────── drift on every PR: behaviour changed and the requirement didn't ────────┘
+```
+
+## How it works
+
+A requirement is an outcome people agree on, kept in the repo as Markdown (`reqs/<app>/R-012-….md`), so it's
+reviewed like code and agents read it:
+
+```markdown
+---
+id: R-003
+title: Manage your own items
+status: confirmed          # inferred · proposed · confirmed · changed · rejected
+flows:
+  - DELETE /api/v1/items/{id}
+confirmed: 2026-12-06 f7c8d13811cd3e5e     # when, and the code it was agreed against
+---
+A signed-in user creates, lists, changes and deletes their own items, and can't touch anyone else's.
+
+## Acceptance
+- **A3** Reading, changing or deleting someone else's item answers 403 and leaves it as it was.
+  - verify: code           # test · code · screen · api · metric
+  - at: backend/app/api/routes/items.py:106-110
+  - tests: backend/tests/api/routes/test_items.py::test_delete_item_not_enough_permissions
+```
+
+The loop:
+
+1. **Draft from the code that exists** (`/codeistory:reqs`, or `cis reqs draft <app>`): a model groups the
+   flows by outcome and writes criteria a PM can agree or disagree with. Every criterion cites the lines that
+   carry it out, and codeistory refuses citations outside the flows. Drafts are `inferred` until a person
+   decides.
+2. **Decide in the inbox** (`cis serve`): the app opens on an inbox of only what needs a person, broken things
+   first: a criterion that fails, an alarm firing, a draft to confirm, a question only you can answer, a
+   tracker conflict. Each requirement has one page with its proof beside every criterion (the test that passed,
+   the screen or response captured from the running app; a model's reading is shown, labelled, and never counts
+   alone), where it lives in the code, its alarms and its ticket. Every requirement and criterion is in one of
+   four states: **Needs you**, **In progress**, **Done**, **Broken**. **Confirm** ("that's what it should do")
+   records the code it was agreed against; clicking a criterion changes it, and the requirement becomes
+   `changed`: the code must follow. **Not intended** marks behaviour as a bug. Every edit is written to the file.
+   The code map (charts, files) is at `/map`. Beside the criteria: the flow from page to the endpoints it calls
+   (the one under a failing criterion in red), the signal it names and the alarms watching it, the ticket, and its
+   history (agreed, changed, answered, sent back, built: from the commits to its file and what codeistory keeps).
+   **Build this** waits while a question about the requirement is open, and the page lets you answer it there;
+   answered questions stay listed under **Decided**. On a phone the inbox is one list: an item opens in place with
+   one piece of proof and thumb-sized buttons.
+
+   **Accept a build.** When a requirement someone changed is built and every criterion is proved, it waits in the
+   inbox. Its review shows only what changed: each criterion's words as a diff against the default branch, the
+   outcome before and after (captures are kept by the commit they were taken on), and a warning when a reworded
+   criterion is proved only by tests that didn't change. Unchanged criteria fold to one line. **Accept**
+   confirms it against the code as it is; **Send back** takes one sentence, which the agent reads as its next
+   instruction (`/codeistory:build`), and the requirement reads "sent back" until the code changes.
+
+   **Build this.** On a requirement that isn't done, **Build this** runs your own Claude Code in the repo,
+   headless (`claude -p "/codeistory:build R-004"`, with your login; codeistory never sees a key). You choose
+   **Edits only** (it changes files; codeistory runs the tests on every save) or Claude Code's **Auto** mode
+   (it can also run commands). The page shows its steps as they happen and can stop it; each criterion turns
+   green only when codeistory re-runs its tests itself. `CIS_CLAUDE` points at another Claude Code.
+
+   Code changing under a requirement doesn't break it: its evidence goes stale, so it reads "re-checking" until
+   the tests run again, and only a criterion that then fails is **Broken**. A refactor that keeps every criterion
+   green is silent, on the page and on the PR card.
+3. **Build** (`/codeistory:build R-003`): the agent reads the requirement and the flows it touches, changes the
+   code, writes a test per criterion named by its ID (`test_r003_a5_blank_title_refused`, `it("R-003/A5 …")`),
+   runs them, captures screens, and loops until every criterion is verified. People confirm it as built.
+4. **Verify**: tests that name a criterion, or that it names, pass or fail from a JUnit report (`cis reqs
+   verify --junit report.xml`), and results go stale when the code changes. A model's verdict on the code, a
+   screenshot or an API response cites its lines (quotes checked) and holds until the code, the criterion or
+   the capture changes. Metrics: the flow emits it, and an alert watches it.
+5. **Coverage, both ways** (`cis reqs`, the Overview and the Requirements view): flows no confirmed requirement
+   covers, requirements whose flows don't exist yet, criteria with no evidence.
+6. **Drift on every change**: the PR card lists requirements whose flows the change touches. "Its code
+   changed, the requirement didn't; check it still holds" catches behaviour that moved without anyone agreeing.
+   The launch review leads with requirements: failing criteria are high risks.
+
+**Bring your existing features, and keep them in step.** `cis reqs import` (also run by `cis import`, and
+**Sync now** in `cis serve`) finds the trackers your team uses with no setup: the git remote (GitHub, GitLab,
+Azure Repos), the ticket keys your commits and branches already mention (`PAY-12` is Jira or Linear, `AB#12`
+Azure Boards, `sc-12` Shortcut), and the credentials you already have (your `gh` login, the variables below).
+`cis reqs trackers` shows what it found, and what to set for any it can't read yet:
+
+```
+$ cis reqs trackers
+✓ github    the repo is on GitHub (acme/shop)
+· jira      commits mention PAY-… (Jira or Linear); to read and write it, set JIRA_URL, JIRA_EMAIL and
+            JIRA_API_TOKEN for Jira, or LINEAR_API_KEY for Linear
+```
+
+Sync goes both ways:
+
+- **Tickets → requirements.** Each story, feature or epic becomes a requirement linked to its ticket; a ticket
+  whose text changed updates it, and one people had confirmed becomes `changed`.
+- **Requirements → tickets.** Criteria changed here (an answered question, an edit in the page) are written to
+  the ticket. Only its acceptance criteria change: its acceptance field when it has one (Azure Boards, a Jira
+  custom field), else the "Acceptance criteria" section or checklist of the description, added when there's
+  none. The rest of the description, and Jira's formatting, are kept.
+- **Status.** Each linked ticket gets one comment saying what's proved, edited in place when that changes. The
+  first sync only notes where things stand, so connecting doesn't comment on every ticket.
+- **Conflicts.** Changed on both sides since the last sync: neither is overwritten, and the sync says which.
+- **New tickets** only when you ask: `cis reqs push R-014 [--to jira]`.
+
+`cis reqs import --dry-run` shows what would be written and changes nothing. `"write": false` on a source keeps
+it read-only, `"comment": false` turns off the status comment. To choose sources yourself instead of detection,
+`cis reqs import --init` writes `codeistory.reqs.json`:
+
+| Tracker | Config | Credentials (from the environment) |
+|---|---|---|
+| GitHub Issues | `{"type": "github", "labels": ["enhancement"], "state": "open"}` | `GITHUB_TOKEN`, or your `gh` login |
+| Jira | `{"type": "jira", "jql": "project = PAY AND issuetype = Story", "acceptanceField": "customfield_10050"}` | `JIRA_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` |
+| Linear | `{"type": "linear", "team": "PAY"}` | `LINEAR_API_KEY` |
+| GitLab | `{"type": "gitlab", "project": "group/app", "labels": ["feature"]}` | `GITLAB_TOKEN` [`GITLAB_URL`] |
+| Azure Boards | `{"type": "azure", "query": "[System.WorkItemType] = 'User Story'"}` | `AZURE_DEVOPS_ORG`, `AZURE_DEVOPS_PROJECT`, `AZURE_DEVOPS_TOKEN` |
+| Shortcut | `{"type": "shortcut", "query": "type:feature"}` | `SHORTCUT_API_TOKEN` |
+
+Acceptance criteria come from the ticket: its acceptance field (Azure Boards, a Jira custom field), the list under
+an "Acceptance criteria" heading, its checklist, or its Given/When/Then scenarios. Flows are linked from history: the lines that commits naming the ticket (`PAY-7`,
+`#61`) still own, inside each flow's own code. What history can't link, `/codeistory:reqs` links, with checked
+citations, proposing criteria only for tickets without any. The Requirements view is a board: no flow linked,
+to confirm, in progress, needs attention (a criterion fails, the code drifted, an alarm is firing), done.
+
+**Alarms on outcomes.** Alert rules kept as code and the ones `cis alerts sync` reads from Sentry, Datadog,
+Grafana, Prometheus, New Relic, PagerDuty and CloudWatch, with their state (ok, firing) where the tool reports it,
+are mapped to the requirements whose flows emit what they watch. Each requirement shows what watches it in
+production; the Overview shows requirements no alarm watches, alarms firing, and alarms that guard no agreed
+outcome.
+
+On codeistory's own 55 GitHub issues: every one imported; history linked "cis launch" (#61) to the `cis launch`
+command, the edge-case issues to `cis edges`, the plugin issue to the MCP tools.
+
+On the full-stack FastAPI template: 12 requirements drafted from its 32 flows (7 for the API, 5 for the web
+app), 19 of 29 criteria verified by its existing tests, 8 more by checking code, screenshots and responses,
+and 2 with no evidence: nothing tested that a deactivated account can't log in or reset its password. Tests
+for those, and a changed requirement (titles can't be blank) built test-first, took it to 30 of 30. A later
+edit that changed the delete message was flagged on the card as drift, and its criterion failed.
+
+## Starting a new project
+
+`cis new` in an empty folder (or any repo without requirements) starts from what the product must do, not from code:
+
+1. **Describe.** The app opens on one box: what people should be able to do, in a few sentences, or a pasted PRD
+   or issue list. Nothing is written to the repo yet.
+2. **Draft.** `/codeistory:new` in Claude Code turns it into journeys (the paths a person takes, in order), each
+   made of requirements with acceptance criteria, plus a few questions where the description is silent ("Someone
+   opens a share link while signed out. What happens?"), each with two or three choices. The draft is checked
+   before it's kept: every requirement has criteria, every question is about one of them.
+3. **Clarify and confirm.** Answer in the app with a click; each answer adds or changes a criterion. **Confirm and
+   write reqs/** writes the requirements (agreed) and `reqs/journeys.json` (the order to build in), and commits
+   them: the first commit is the agreement, before any code.
+4. **Build next.** The **Build** tab shows the journeys as a track, each requirement not built, in progress or
+   done, with its screen once it's captured. `cis next` (and `/codeistory:build` with no id) names the first
+   requirement, in journey order, that isn't proved; the agent builds it until every criterion is.
+5. **Ready to ship.** At the end of the track, launch readiness for someone with no ops team: ready when every
+   requirement is proved, every unexpected failure on their flows is logged or reported, and an alarm watches
+   each of them. Each check says what's missing (`cis readiness`, `cis alerts` for the detail).
+
+## Bringing in an existing project
+
+`cis import` maps a project you already have, then asks only what the code can't settle, instead of asking you to confirm every drafted requirement:
+
+```
+$ cis import
+Found 4 apps, 37 flows, 370 functions (27 test files).
+Requirements: 12, covering 29 of 37 flows.
+4 questions only you can answer: unspecified, race.
+codeistory at http://127.0.0.1:4280/#import
+```
+
+The page (`#import`, and what `cis serve` opens on in a repo with code but no requirements) has three steps:
+
+1. **Map.** What codeistory found: apps and flows, the test suites (and whether their runner is installed), pages
+   and responses captured, dev servers running, the trackers you use, Claude Code, alert rules. Anything missing
+   says how to connect it; none of it blocks. With no requirements yet, it hands drafting to `/codeistory:reqs`
+   and fills in as drafts arrive. Then the headline: how many criteria your existing tests already prove, and
+   each draft with its proof count. **Run the tests behind the criteria** and **Capture pages** refresh them.
+2. **Clarify.** The questions in a rail, one open at a time with its evidence and choices. Drafts nobody asked
+   about whose every criterion is proved are confirmed together (**Confirm N proved drafts**); the rest stay in
+   your inbox.
+3. **Result.** The app as outcomes, each with its proof and state, and the work your answers made: fixes and
+   tests to add. **Build all with Claude Code** hands them over one requirement at a time, each started when the
+   one before is done (a failure or a stop ends the run).
+
+The questions, one at a time, each with the code it's about and a few choices:
+
+- **Missing check:** an endpoint without the sign-in or permission check its neighbours have, or open to anyone with nothing describing it. Open on purpose, needs a check, or remove it?
+- **Two at once:** a check-then-act race (two sign-ups with the same email both pass the "taken?" check). Fine, or fix?
+- **Silent failure:** a failure nothing logs or reports. Log it, or fine silently?
+- **Left set:** state left set on one path (a loading flag, a lock). Fix?
+- **Nothing proves it:** a criterion no test checks. Keep the behaviour and add a test, or should it behave differently?
+- **Nothing describes it:** a page or endpoint no requirement covers. Keep it, or remove it?
+
+Each answer is written to `reqs/`: keeping a behaviour adds it as a criterion on the requirement that covers the flow; a fix adds the criterion the code must meet and marks the requirement changed, so it's work for your agent. Answers are kept in `reqs/decisions.json` and aren't asked again. `cis todo` lists the work they created (fixes, tests to add, flows to remove), ticked off as codeistory sees each one proved; `/codeistory:build` in Claude Code works through it. In the terminal: `cis questions`, then `cis questions answer <id> <choice> [--note "…"]`.
+
+## Re-check on save
+
+`cis serve` (and `cis watch` in a terminal) re-checks as you work: after each save it updates the index, finds the
+requirements whose flows the change touches, runs only the tests that prove their criteria, and says what broke
+or came back, a few seconds after the edit that caused it:
+
+```
+1:32:06 PM  backend/app/api/routes/items.py → 10 tests in 4.1s
+  ✗ broke       R-003 A4  Deleting your own item removes it and answers "Item deleted successfully".
+1:32:13 PM  backend/app/api/routes/items.py → 10 tests in 4.4s
+  ✓ proved      R-003 A4  Deleting your own item removes it and answers "Item deleted successfully".
+```
+
+The app updates itself, and the broken criterion leads the inbox with the edit that caught it. An edit no
+criterion depends on runs nothing. pytest and vitest are found on their own (the nearest `pyproject.toml` with a
+`.venv` or `pytest` on your PATH; the nearest `package.json` with vitest installed); anything else, such as tests
+that run in a container, goes in `codeistory.tests.json`:
+
+```json
+{ "suites": [ { "root": "backend", "cwd": ".",
+    "before": "docker compose cp backend/app backend:/app/backend/",
+    "run": "docker compose exec -T -w /app/backend backend pytest -q {files} -k {names} --junitxml=/tmp/junit.xml",
+    "after": "docker compose cp backend:/tmp/junit.xml {junit}" } ] }
+```
+
+`{files}` and `{names}` are the test files (relative to `root`) and test names to run, and `{junit}` is where the
+JUnit report must end up. `--no-watch` turns it off.
+
+An iOS or Android app names its runners the same way. `{only-testing}` becomes Xcode's
+`-only-testing:<target>/<Class>/<method>` for each test (the target is the test file's folder), `{xcresult}` is where
+the result bundle must end up (read like a JUnit report), and `{gradle-tests}` becomes Gradle's
+`--tests '*.<Class>.<method>'`; Gradle's JUnit XML files can be concatenated into `{junit}`:
+
+```json
+{ "suites": [
+  { "root": ".", "match": "AppUITests/",
+    "run": "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' {only-testing} -resultBundlePath {xcresult} -quiet" },
+  { "root": "engine", "match": "engine/src/jvmTest/",
+    "run": "./gradlew :engine:jvmTest {gradle-tests} --quiet", "cwd": ".",
+    "after": "cat engine/build/test-results/jvmTest/*.xml > {junit}" } ] }
+```
