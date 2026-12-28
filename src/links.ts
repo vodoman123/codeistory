@@ -369,7 +369,7 @@ export class LinkIndex {
       // function that happens to share the name
       if (key) return [];
     }
-    cands = cands.filter((c) => !c.fn.nested);
+    cands = cands.filter((c) => !c.fn.nested && !c.fn.own); // d.prepare() isn't another module's private prepare()
     const imports = this.reach(callerPath);
     const imported = cands.filter((c) => imports.has(moduleKey(c.path)));
     if (imported.length) {

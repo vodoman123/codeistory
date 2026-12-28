@@ -22,6 +22,7 @@ import { DEFAULT_LANES, laneOf, laneOfV1, laneReasons, lookRisk, type LaneResult
 import * as owners from "./owners.ts";
 import { initParsers, isSourcePath, isTestPath, type FileFacts } from "./parse.ts";
 import { collectEntries } from "./entries.ts";
+import { httpTestsByFn, linkHttpTests } from "./httptests.ts";
 import { linkUiTests } from "./uitests.ts";
 import { loadShots } from "./shots.ts";
 import { FactsCache, wantedChange } from "./replay.ts";
@@ -222,7 +223,9 @@ function uiTestsOf(links: LinkIndex, apps: ReturnType<typeof loadWorkspace>["app
     if (f) facts.set(p, f);
   }
   const out = new Map<string, string[]>();
-  for (const t of linkUiTests(facts, collectEntries(apps, facts, links), loadShots(repo))) {
+  const entries = collectEntries(apps, facts, links);
+  for (const [id, tests] of httpTestsByFn(linkHttpTests(repo, facts, entries), entries)) out.set(id, tests);
+  for (const t of linkUiTests(facts, entries, loadShots(repo))) {
     for (const id of t.entry.targetId ? [t.entry.targetId] : links.idsOf(t.entry.path)) out.set(id, [...new Set([...(out.get(id) ?? []), t.test])]);
   }
   return out;
@@ -263,7 +266,7 @@ export function cardStep(state: CardState, range: CardRange, opts: { lanes?: num
     changes.push({ path: c.path, from, facts });
   }
 
-  // UI tests run screens from outside, so no call links them: the same linker cis show uses, on the code before
+  // UI tests, and tests that ask over HTTP, run the code from outside, so no call links them: the same linker cis show uses, on the code before
   // and after the change, so a screen with UI tests is never "no tests" and a removed UI test is a lost test
   const ws = loadWorkspace(repo, gitlog.listFiles(repo), isSourcePath);
   const uiBefore = uiTestsOf(links, ws.apps, repo);
