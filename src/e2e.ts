@@ -24,7 +24,7 @@ import { LinkIndex, moduleKey } from "./links.ts";
 import { branchLabels, current } from "./infer.ts";
 import { Overlay } from "./overlay.ts";
 import { initParsers, isSourcePath, type Binding, type FileFacts } from "./parse.ts";
-import type { DB } from "./store.ts";
+import { indexRun, type DB } from "./store.ts";
 
 export type Boundary = "database" | "http" | "queue" | "sdk";
 
@@ -93,7 +93,7 @@ const linksMemo = new Map<string, { at: string; value: { links: LinkIndex; facts
 
 /** The current code's facts and links, from the index; built once per index version per process. */
 export function loadLinks(repo: string, db: DB): { links: LinkIndex; facts: Map<string, FileFacts>; apps: App[] } {
-  const at = (db.prepare("SELECT value FROM meta WHERE key = 'indexed_at'").get() as { value: string } | undefined)?.value ?? "";
+  const at = indexRun(db);
   const hit = linksMemo.get(repo);
   if (hit && hit.at === at) return hit.value;
   const value = buildLinks(repo, db);

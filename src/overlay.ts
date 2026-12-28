@@ -14,7 +14,7 @@
 import * as gitlog from "./gitlog.ts";
 import type { Step } from "./flow.ts";
 import { unnoticedLines } from "./noticed.ts";
-import type { DB } from "./store.ts";
+import { indexRun, type DB } from "./store.ts";
 
 interface BranchRow {
   arms: number[] | null;
@@ -65,7 +65,7 @@ export class Overlay {
   constructor(repo: string, db: DB) {
     this.repo = repo;
     this.db = db;
-    const at = (db.prepare("SELECT value FROM meta WHERE key = 'indexed_at'").get() as { value: string } | undefined)?.value ?? "";
+    const at = indexRun(db);
     let entry = sharedByRepo.get(repo);
     if (!entry || entry.at !== at) {
       entry = { at, shared: { lines: new Map(), branches: new Map(), unnoticed: new Map(), changedLines: new Map(), fixLines: new Map(), base: undefined, diffed: false, untracked: new Set() } };

@@ -197,3 +197,8 @@ export function getMeta(db: DB): Record<string, string> {
   const rows = db.prepare("SELECT key, value FROM meta").all() as { key: string; value: string }[];
   return Object.fromEntries(rows.map((r) => [r.key, r.value]));
 }
+
+/** Which run of the index this is, for what's kept in memory between reads. Not the time: two runs can share a second. */
+export function indexRun(db: DB): string {
+  return (db.prepare("SELECT value FROM meta WHERE key IN ('indexed_run', 'indexed_at') ORDER BY key DESC LIMIT 1").get() as { value: string } | undefined)?.value ?? "";
+}

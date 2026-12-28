@@ -1125,6 +1125,18 @@ main{flex:1;min-height:0;display:flex}
       }
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length; });
       if (loose.length || looseApi.length) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); loose.forEach(function (i) { w.appendChild(screenCard(i, stale)); }); looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
+      if (v.meet.length) {
+        section("Nobody has tried these together", "Two features that are new here: one reads what the other saves, and no test was found that uses the second after the first. Say what should happen, if it matters.");
+        // "POST /api/items/[id]/on-us" → "on us": the last part of the address that's a word
+        var step = function (e) { return (e.split(" ")[1].split("/").filter(function (x) { return x && !/^[:\[{<]/.test(x); }).pop() || e).replace(/[-_]/g, " "); };
+        v.meet.forEach(function (m) {
+          var c = add(el("div", "chg"), add(el("div", null, "First "), el("b", null, step(m.first)), el("span", null, " (" + m.reqs[0].title + "), then "), el("b", null, step(m.then)), el("span", null, " (" + m.reqs[1].title + ")")), el("code", "muted", m.first + ", then " + m.then));
+          var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Send");
+          what.placeholder = "What should happen? The agent gets it as its next instruction"; what.setAttribute("aria-label", "What should happen");
+          no.onclick = function () { if (!what.value.trim()) { what.focus(); return; } no.disabled = true; answered(api("/api/reqs/" + m.reqs[1].id + "/sendback", { note: "After " + m.first + ", " + m.then + ": " + what.value.trim() }), "Sent to the agent"); };
+          w.appendChild(add(c, add(row, no, what)));
+        });
+      }
       if (v.values.length) {
         section("Values that changed in the code", "Limits, prices, times and switches. They may not show on any screen.");
         v.values.forEach(function (x) {
