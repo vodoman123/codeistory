@@ -34,6 +34,7 @@ test("outcome review: the PR comment leads with what changes for agreed requirem
   git("checkout", "-qb", "dates");
   R.editReq(r, "R-001", { criteria: [{ ...R.loadReqs(r)[0].criteria[0], text: "The list shows your items, newest first, with the date each was created." }] });
   writeFileSync(join(r, "app/main.py"), MAIN.replace("return items()", "return with_dates(items())"));
+  writeFileSync(join(r, "tests/test_items.py"), "def test_r001_a1_lists():\n    assert dates\n");
   await build(r);
   db = connect(r);
   const j = join(r, ".codeistory", "j.xml");

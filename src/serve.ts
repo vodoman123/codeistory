@@ -278,6 +278,12 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
             if (what === "criterion") return send(res, 200, "application/json", JSON.stringify(N.editDraft(repo, String(b.key ?? ""), Number(b.n), String(b.text ?? ""))));
             if (what === "confirm") return send(res, 200, "application/json", JSON.stringify(N.confirmNew(repo)));
           }
+          if (url.pathname === "/api/todo/put-right") {
+            const { putRight } = await import("./questions.ts");
+            const r = putRight(repo, db, String(b.id ?? ""));
+            noteSoon();
+            return send(res, 200, "application/json", JSON.stringify(r));
+          }
           if (url.pathname === "/api/todo/ticket") {
             const { pushTodo } = await import("./trackers.ts");
             return send(res, 200, "application/json", JSON.stringify(await pushTodo(repo, db, String(b.id ?? ""))));

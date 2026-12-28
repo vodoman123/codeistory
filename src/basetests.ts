@@ -79,7 +79,6 @@ export function changedTests(repo: string, db: DB, base: BaseRef, reqs: Req[], a
       return "";
     }
   };
-  const bodyAt = (text: string, t: TestRef) => essence(bodyOf(text, t.line, t.file) ?? text.split("\n").slice(t.line - 1, t.line + 40).join("\n"));
   const thenNamed = files.flatMap((f) => namedIn(then.get(f)!, f));
   const nowNamed = testsNaming(repo, db);
   const edited = reqsEdited(repo, base);
@@ -103,6 +102,95 @@ export function changedTests(repo: string, db: DB, base: BaseRef, reqs: Req[], a
         const how = here.some((h) => h.body === body) ? "same" : here.some((h) => h.t.name === t.name) || here.length ? "changed" : "gone";
         out.push({ key, file: t.file, line: t.line, name: t.name, body: hash(body), how, now });
       }
+    }
+  }
+  return out;
+}
+
+const bodyAt = (text: string, t: TestRef) => essence(bodyOf(text, t.line, t.file) ?? text.split("\n").slice(t.line - 1, t.line + 40).join("\n"));
+
+/** A test, with what it calls in its own file: a setup shared by several tests is part of each. */
+function withItsHelpers(text: string, t: TestRef): string {
+  const lines = text.split("\n");
+  const out = [bodyOf(text, t.line, t.file) ?? bodyAt(text, t)];
+  const seen = new Set<string>();
+  for (let i = 0; i < out.length; i++) {
+    for (const [, name] of out[i].matchAll(/\b([A-Za-z_]\w*)\b/g)) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const at = lines.findIndex((l) => new RegExp(`^(?:export\\s+)?(?:(?:async\\s+)?(?:function\\*?|def)|const|let|var)\\s+${name}\\b`).test(l));
+      if (at < 0) continue;
+      const end = lines.findIndex((l, j) => j > at && /^[^\s})\]]/.test(l));
+      out.push(lines.slice(at, end < 0 ? undefined : end).join("\n").trimEnd());
+    }
+  }
+  return out.map(essence).join("\n");
+}
+
+const reworded = new Map<string, Map<string, string>>(); // a commit's history never changes
+/** Each criterion ("R-002/A1") whose words the main line changed, and the commit just before it last did. A merged branch counts as one step. */
+function rewordedIn(repo: string, sha: string): Map<string, string> {
+  const k = `${repo}\t${sha}`;
+  const had = reworded.get(k);
+  if (had) return had;
+  const out = new Map<string, string>();
+  const log = git(repo, ["-c", "core.quotePath=false", "log", "--first-parent", "-m", "-p", "-U0", "--no-renames", "--no-color", "--no-ext-diff", "--format=%x00%H", sha, "--", "reqs"]) ?? "";
+  for (const step of log.split("\0").slice(1)) {
+    const at = step.slice(0, step.indexOf("\n") >>> 0);
+    const was = new Map<string, string>();
+    const now = new Map<string, string>();
+    let id: string | null = null;
+    for (const line of step.split("\n")) {
+      if (line.startsWith("diff --git ")) id = /\/(R-\d+)[^/]*\.md$/.exec(line)?.[1] ?? null;
+      const c = id && /^([-+])-\s+\*\*(A\d+)\*\*\s+(.*)$/.exec(line);
+      if (c) (c[1] === "-" ? was : now).set(`${id}/${c[2]}`, squash(c[3]));
+    }
+    for (const [key, text] of now) if (was.has(key) && was.get(key) !== text && !out.has(key)) out.set(key, `${at}^`);
+  }
+  reworded.set(k, out);
+  return out;
+}
+
+/**
+ * Criteria whose words changed while every test that proves them stayed as it was: those tests were written for the
+ * old words, so a pass says nothing about the new ones. A test that was edited, renamed or added since is taken to
+ * be about the words as they are.
+ */
+export function testsOfOldWords(repo: string, db: DB, base: BaseRef, reqs: Req[]): Set<string> {
+  const out = new Set<string>();
+  if (!git(repo, ["rev-parse", "--verify", "-q", `${base.sha}^{commit}`])) return out;
+  const edited = reqsEdited(repo, base);
+  const before = rewordedIn(repo, base.sha);
+  const named = testsNaming(repo, db);
+  const then = new Map<string, { text: string; tests: TestRef[] }>();
+  const at = (sha: string, f: string) => {
+    const k = `${sha}\t${f}`;
+    if (!then.has(k)) {
+      const text = showFile(repo, sha, f) ?? "";
+      then.set(k, { text, tests: namedIn(text, f) });
+    }
+    return then.get(k)!;
+  };
+  const texts = new Map<string, string>();
+  const read = (f: string) => {
+    if (!texts.has(f)) texts.set(f, existsSync(join(repo, f)) ? readFileSync(join(repo, f), "utf8") : "");
+    return texts.get(f)!;
+  };
+  for (const r of reqs) {
+    const old = edited?.has(r.path) ? reqAt(repo, base.sha, r.path) : r;
+    for (const c of r.criteria) {
+      const key = `${r.id}/${c.id}`;
+      const was = old?.criteria.find((x) => x.id === c.id);
+      const sha = !was ? null : squash(was.text) !== squash(c.text) ? base.sha : before.get(key);
+      if (!sha) continue;
+      const linked = c.tests.map((x) => x.split("::")).map(([f, n]) => (f && n ? testIn(read(f), f, n) : null)).filter((x): x is TestRef => !!x);
+      const mine = [...named.filter((t) => t.keys.includes(key) || t.keys.includes(r.id)), ...linked];
+      const untouched = (t: TestRef) => {
+        const v = at(sha, t.file);
+        const o = v.tests.find((x) => x.name === t.name) ?? testIn(v.text, t.file, t.name);
+        return !!o && withItsHelpers(v.text, o) === withItsHelpers(read(t.file), t);
+      };
+      if (mine.length && mine.every(untouched)) out.add(key);
     }
   }
   return out;

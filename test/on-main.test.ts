@@ -113,6 +113,16 @@ test("on main: what's sent back stays until it's put right, committed or not", a
   writeFileSync(kept, answer.replace(item.print!, old));
   assert.equal((await view(s)).sentBack, 1);
   writeFileSync(kept, answer);
+  // on a branch that hasn't touched it, it's still to put right
+  s.git("checkout", "-qb", "other");
+  assert.deepEqual((await view(s)).todos.map((t) => t.text), ["GET /items: Say its size"]);
+  // dealt with some other way, a person says so; it's asked about again only if this change touches it
+  const { putRight } = await import("../src/questions.ts");
+  const [todo] = (await view(s)).todos;
+  s.using((db) => putRight(s.dir, db, todo.id));
+  assert.deepEqual((await view(s)).todos, []);
+  s.git("clean", "-fdq", "reqs");
+  s.git("checkout", "-q", "main");
   // put right: another answer to a new endpoint is another thing to look at
   s.edit("src/server.js", '{ id: "a" }', '{ id: "a", size: 1 }');
   commit(s, "size");

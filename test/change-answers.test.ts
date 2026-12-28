@@ -70,6 +70,9 @@ test("change: 'not this' needs a reason, reaches the agent, and is settled when 
   assert.match(renderChange(v), /Keep the old heading/);
   const work = () => s.using((db) => todos(s.dir, db)).map((t) => [t.kind, t.text, t.done]);
   assert.deepEqual(work(), [["fix", "/items: Keep the old heading", false]]);
+  // the same as the branch it's compared with, and that's what was refused: not put right
+  s.shoot({ "/items": [90, 90] });
+  assert.deepEqual(work(), [["fix", "/items: Keep the old heading", false]]);
   // something else came out: a person looks again, and sees what they said
   s.shoot({ "/items": [10, 120] });
   v = await s.view();

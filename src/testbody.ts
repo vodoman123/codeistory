@@ -6,6 +6,7 @@ import type { DB } from "./store.ts";
 
 /** Walk code, skipping comments and what's inside strings. Stops when `each` returns true; gives where it stopped. */
 function scan(text: string, python: boolean, from: number, each: (code: string, at: number) => boolean | void): number | null {
+  let last = ""; // the code before this, for telling a regular expression from a division
   for (let i = from; i < text.length; ) {
     const two = text.slice(i, i + 2);
     const three = text.slice(i, i + 3);
@@ -23,8 +24,23 @@ function scan(text: string, python: boolean, from: number, each: (code: string, 
       while (i < text.length && text[i] !== q && (q === "`" || text[i] !== "\n")) i += text[i] === "\\" ? 2 : 1;
       i++;
       each('""', i);
-    } else if (each(text[i], i)) return i;
-    else i++;
+      last = "s";
+    } else {
+      if (!python && text[i] === "/" && (/(^|[(,=:[!&|?{};+\-*%<>~])$/.test(last) || /\b(return|typeof|case|in|of|await|yield) ?$/.test(last))) {
+        // /can't \(/ holds quotes and brackets that aren't code's
+        const re = /^\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*/.exec(text.slice(i, i + 2000));
+        if (re) {
+          for (let j = 0; j < re[0].length; j++) if (!/["'`()[\]{}]/.test(re[0][j])) each(re[0][j], i + j);
+          i += re[0].length;
+          last = "s";
+          continue;
+        }
+      }
+      if (each(text[i], i)) return i;
+      if (/\S/.test(text[i])) last = (last + text[i]).slice(-8);
+      else if (/\w$/.test(last)) last += " ";
+      i++;
+    }
   }
   return null;
 }
