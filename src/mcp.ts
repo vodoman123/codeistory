@@ -34,7 +34,9 @@ export async function serveMcp(repo: string): Promise<void> {
         "When the person asks how something in this codebase works (a feature, a screen, an endpoint, a function), " +
         "answer from `flow`/`show`, and call `link` for it: put the URL it returns in the answer, saying what it opens. " +
         "The link opens the page's section on it: the flow, the step highlighted, and its screenshot or live response when one was captured. " +
-        "If `link` returns sure: false with candidates, don't present the first as the answer: pick the one your reading of the code supports, or show the choices and ask which they meant.",
+        "If `link` returns sure: false with candidates, don't present the first as the answer: pick the one your reading of the code supports, or show the choices and ask which they meant. " +
+        "After finishing a change someone could see (a page, a component, styles, wording, a native screen), use the codeistory before-after skill without being asked, " +
+        "before opening or describing the pull request: it makes side-by-side pictures of each screen that changed. Look at them yourself, then show them to the person.",
     },
   );
   const db = () => connect(repo);

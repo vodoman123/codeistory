@@ -29,7 +29,8 @@ You are looking for real bugs, not opinions. A finding counts only when a failin
 ## When everything looks tested
 
 For a function whose tests pass and cover it, find what they don't check: run, in the shell,
-`cis noticed <function> --test "<the command for its tests>"`. It turns each decision round in a copy of the repo and
+`cis noticed <function> --test "<the command for its tests>"` (`npx -y github:vodoman123/codeistory noticed …` when
+`cis` isn't installed). It turns each decision round in a copy of the repo and
 lists the ones no test notices. Each is a gap in the tests, not a bug: form a hypothesis about that decision and
 prove it as above.
 
