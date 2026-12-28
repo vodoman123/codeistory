@@ -100,6 +100,17 @@ test("api: an answer made by a function handed to a shared wrapper, and errors t
   });
 });
 
+test("api: the sentences of a refusal kept in a list, or one of two; a list that isn't all sentences is left out", async () => {
+  const { "lib/rooms.ts": rooms } = WRAPPED;
+  const why = (list: string, use: string) => ({ "lib/rooms.ts": rooms.replace("export ", `const CLOSED: Record<string, string> = ${list};\nexport `).replace("  if (!input.hours)", `  const why = ${use};\n  if (why) throw new Refusal(423, why);\n  if (!input.hours)`) });
+  const says = async (list: string, use: string) => said(await between(WRAPPED, why(list, use)))["POST /api/rooms"].filter((x) => /423/.test(x));
+  const LIST = '{ night: "Closed at night.", "bank holiday": "Closed today." }';
+  assert.deepEqual(await says(LIST, "CLOSED[member]"), ['can now answer 423 "Closed at night." or "Closed today."']);
+  assert.deepEqual(await says(LIST, "CLOSED.night"), ['can now answer 423 "Closed at night."']);
+  assert.deepEqual(await says(LIST, 'left ? CLOSED.night : "Full."'), ['can now answer 423 "Closed at night." or "Full."']);
+  assert.deepEqual(await says('{ night: "Closed at night.", other: member() }', "CLOSED[member]"), ["can now answer 423"]);
+});
+
 test("api: an error whose status can't be told keeps the answer unread, not the same", async () => {
   const more = { ...WRAPPED, "lib/refusal.ts": WRAPPED["lib/refusal.ts"] + "export class Full extends Refusal {\n  constructor(at: number) {\n    super(at, \"Full.\");\n  }\n}\n", "lib/rooms.ts": WRAPPED["lib/rooms.ts"].replace("{ Refusal }", "{ Full, Refusal }").replace("  return {", "  if (left < 0) throw new Full(left);\n  return {") };
   const r = await between(more, { "readme.md": "x" });

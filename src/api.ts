@@ -433,7 +433,7 @@ function diff(a: Seen, b: Seen, changed: Set<string>): Omit<ApiReading, "seconds
 // ---------------------------------------------------------------- kept between looks, and answered
 
 const FILE = join(".codeistory", "api.json");
-const VERSION = 3; // a new way of reading makes the kept one old
+const VERSION = 4; // a new way of reading makes the kept one old
 
 export interface ApiItem extends ApiDiff {
   subject: string; // "hall GET /api/rooms": what an answer is about
