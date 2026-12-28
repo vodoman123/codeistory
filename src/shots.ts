@@ -553,13 +553,16 @@ export function renderShots(shots: Shot[], spec: string | null): string {
   const out: string[] = [];
   const screens = shots.filter((s) => s.kind === "screen");
   const apis = shots.filter((s) => s.kind === "api");
+  // refused for want of a session is how a protected route should answer, when nothing here logs in to the API
+  const refused = (s: Shot) => s.kind === "api" && s.status === 401;
   if (screens.length) {
     out.push(`Screens: ${screens.filter((s) => s.image).length} of ${screens.length} captured`);
     for (const s of screens) out.push(`  ${s.image ? (s.ok ? "✓" : "✗") : "·"} ${s.label.replace(/^screen /, "").padEnd(32)} ${s.status ?? ""}${s.title ? `  "${s.title.slice(0, 40)}"` : ""}${s.console?.length ? `  ${s.console.length} console error${s.console.length === 1 ? "" : "s"}` : ""}${s.note ? `  ${s.note}` : ""}`);
   }
   if (apis.length) {
     out.push(`API: ${apis.filter((s) => s.status !== null).length} of ${apis.length} called`);
-    for (const s of apis) out.push(`  ${s.status === null ? "·" : s.ok ? "✓" : "✗"} ${s.url.padEnd(44)} ${s.status ?? ""}${s.ms !== null ? ` ${s.ms}ms` : ""}${s.note ? `  ${s.note}` : ""}`);
+    for (const s of apis) out.push(`  ${s.status === null || refused(s) ? "·" : s.ok ? "✓" : "✗"} ${s.url.padEnd(44)} ${s.status ?? ""}${s.ms !== null ? ` ${s.ms}ms` : ""}${s.note ? `  ${s.note}` : refused(s) ? "  asks for a session" : ""}`);
+    if (apis.some(refused)) out.push(`  To see what they answer, say how to log in under "api": { "auth": … } in ${CONFIG_FILE}.`);
   }
   out.push("", "Kept in .codeistory/shots; `cis view` shows them on each flow." + (spec ? ` As a Playwright test: ${spec}` : ""));
   return out.join("\n");

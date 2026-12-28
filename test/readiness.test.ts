@@ -171,3 +171,22 @@ test("tests that drive the app from outside reach entry points: tRPC paths, URLs
   ]);
   assert.deepEqual(links.map((l) => l.label).sort(), ["mutation distributeEnvelope", "mutation signEnvelopeField", "screen /sign/:token"]);
 });
+
+test("a catch that passes its error on as it came isn't one more failure; one that throws something of its own is", async () => {
+  const r = mkdtempSync(join(tmpdir(), "cis-again-"));
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  mkdirSync(join(r, "src"));
+  writeFileSync(join(r, "package.json"), JSON.stringify({ name: "shop", dependencies: { express: "4" } }));
+  writeFileSync(join(r, "src/server.ts"), "import { save, send } from './work';\napp.post('/save', (req, res) => {\n  res.json(save(req.body));\n});\napp.post('/send', (req, res) => {\n  res.json(send(req.body));\n});\n");
+  writeFileSync(join(r, "src/work.ts"), "export function save(b) {\n  try {\n    return db.save(b);\n  } catch (e) {\n    db.undo();\n    if (b) throw e;\n    throw e;\n  }\n}\nexport function send(b) {\n  try {\n    return db.save(b);\n  } catch (e) {\n    throw new Error('not sent');\n  }\n}\n");
+  await build(r);
+  const db = connect(r);
+  const handlers = globalHandlers(r, db);
+  const failures = (label: string) => {
+    const row = (views.entryRows(db) as any[]).find((e) => e.label === label);
+    return readinessOf(r, db, row, handlers)!.failures.map((f) => f.what);
+  };
+  assert.deepEqual(failures("POST /save"), []);
+  assert.deepEqual(failures("POST /send").length, 1);
+  db.close();
+});

@@ -526,6 +526,12 @@ export interface Coverage {
   totals: { flows: number; covered: number; reqs: number; confirmed: number; inferred: number; criteria: number; verified: number; failing: number; drift: number; testsRun: string | null };
 }
 
+/** "2026-03-04 17:38", by this computer's clock. */
+export function localTime(iso: string): string {
+  const d = new Date(iso);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
 const NO_CODE = createHash("sha1").update("").digest("hex").slice(0, 16);
 
 /** `base`: what the branch is compared with, when it isn't where it left the default branch (a pull request's base). */
@@ -973,7 +979,7 @@ export function renderCoverage(c: Coverage): string {
   const out = [
     `Requirements: ${t.reqs} (${t.confirmed} agreed${c.reqs.some((r) => r.status === "changed") ? `, of which ${c.reqs.filter((r) => r.status === "changed").length} changed and waiting for the code` : ""}; ${t.inferred} drafted from code and waiting to be confirmed)`,
     `Flows covered by a confirmed requirement: ${t.covered} of ${t.flows}`,
-    `Criteria verified: ${t.verified} of ${t.criteria}${t.failing ? `, ${t.failing} failing` : ""}${t.testsRun ? ` (test results from ${t.testsRun.slice(0, 16).replace("T", " ")})` : " (no test results yet: cis reqs verify --junit <report.xml>)"}`,
+    `Criteria verified: ${t.verified} of ${t.criteria}${t.failing ? `, ${t.failing} failing` : ""}${t.testsRun ? ` (test results from ${localTime(t.testsRun)})` : " (no test results yet: cis reqs verify --junit <report.xml>)"}`,
   ];
   if (t.drift) out.push(`Changed since confirmed: ${t.drift} requirement${t.drift === 1 ? "" : "s"} whose flows' code changed after people agreed to them`);
   out.push("");
