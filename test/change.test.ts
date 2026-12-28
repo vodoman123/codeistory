@@ -136,3 +136,20 @@ test("change: a screen two requirements cover is filed under the one reworded he
   assert.doesNotMatch(says, /secret-value|ONLY_API/);
   assert.equal(missingEnv(s.dir, cfg, { ITEM: "1", SHOP_PW: "x" }), null);
 });
+
+test("change: a screen that serves two requirements is shown under one, and the other says where", async () => {
+  const s = await change();
+  s.edit(s.REQ, "answers 403 and the item stays", "answers 404");
+  s.edit("reqs/shop/R-002-list.md", "  - screen /items", "  - screen /items\n  - screen /remove");
+  s.edit("reqs/shop/R-002-list.md", "Every item is on the list", "Every item is on the list, and removed ones aren't");
+  s.edit("pages/remove.tsx", "<p>", "<p>New. ");
+  await s.index();
+  s.shoot({ "/": [10, 10], "/items": [10, 10], "/remove": [10, 90] });
+  const v = await s.view();
+  assert.deepEqual(v.screens.items.map((x) => [x.screen, x.asked.length]), [["/remove", 2]]);
+  const [first, second] = v.screens.items[0].asked;
+  const under = (id: string) => renderChange(v).split(/\n\n/).find((x) => x.startsWith(id))!;
+  assert.match(under(first), /· \/remove/);
+  assert.ok(under(second).includes(`also changes /remove, under ${first}`), under(second));
+  assert.ok(!under(first).includes("also changes"));
+});

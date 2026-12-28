@@ -190,6 +190,7 @@ export function renderChange(v: ChangeView): string {
   };
   const said = (i: { state: string; by: string | null; note: string | null; asks: string[] }) =>
     (i.state === "agreed" ? `agreed by ${i.by}` : i.state === "sent back" ? `sent back by ${i.by}: ${i.note}` : "waiting for an answer") + (i.asks.length ? ` (${i.state === "agreed" ? "still to do" : "asked before"}: ${i.asks.join(" / ")})` : "");
+  const also = (id: string) => v.screens.items.filter((i) => i.asked.indexOf(id) > 0).map((i) => `  also changes ${named(i)}, under ${i.asked[0]}`);
   const mark = (s: string) => (s === "agreed" ? "✓" : s === "sent back" ? "✗" : "·");
   const api = (i: ApiItem) => [
     `  ${mark(i.state)} ${i.endpoint}  ${i.verdict === "changed" ? "answers or takes something else" : i.verdict === "new" ? "new endpoint" : "the endpoint is gone"}; ${said(i)}`,
@@ -214,9 +215,9 @@ export function renderChange(v: ChangeView): string {
     for (const c of [...w.about.map((a) => ({ ...a, kind: "changed" })), ...w.changed]) out.push(`  ${c.id}${c.kind === "added" ? " (new)" : ""}: ${diffed(c.words)}`);
     for (const c of w.removed) out.push(`  ${c.id} (removed): [-${c.text}-]`);
     if (w.waiting.length) out.push(`  Not changed here. Already on ${v.base.ref}, and nobody has agreed to it as it is now:`, ...w.waiting.map((c) => `  ${c.id}: ${diffed(c.words)}`));
-    out.push(...v.screens.items.filter((i) => i.asked[0] === w.req.id).map(screen), ...v.api.items.filter((i) => i.asked[0] === w.req.id).flatMap(api));
+    out.push(...v.screens.items.filter((i) => i.asked[0] === w.req.id).map(screen), ...also(w.req.id), ...v.api.items.filter((i) => i.asked[0] === w.req.id).flatMap(api));
   }
-  for (const b of v.built) out.push("", `${b.id} ${b.title}  (agreed before, built here; ${provedText(b)})`, ...v.screens.items.filter((i) => i.asked[0] === b.id).map(screen), ...v.api.items.filter((i) => i.asked[0] === b.id).flatMap(api));
+  for (const b of v.built) out.push("", `${b.id} ${b.title}  (agreed before, built here; ${provedText(b)})`, ...v.screens.items.filter((i) => i.asked[0] === b.id).map(screen), ...also(b.id), ...v.api.items.filter((i) => i.asked[0] === b.id).flatMap(api));
   const lost = v.api.unread.filter((u) => u.touched);
   if (v.screens.unread.length || lost.length) out.push("", "Couldn't be compared", ...v.screens.unread.map((u) => `  ${named(u)}  ${u.what}`), ...lost.map((u) => `  ${u.endpoint}  its code changed. ${u.why}`));
   const line = [screensLine(v.screens), apiLine(v.api)].filter(Boolean).join("\n");

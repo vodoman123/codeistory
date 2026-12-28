@@ -498,6 +498,6 @@ export function renderQuestions(qs: Question[], limit = 20, unchecked: string | 
 
 export function renderTodos(ts: Todo[]): string {
   if (!ts.length) return "Nothing to do from your answers.";
-  return ts.map((t) => `${t.done ? (t.about ? "?" : "✓") : "·"} ${t.kind.padEnd(6)} ${t.text}${t.req ? `  (${t.req})` : ""}  ${t.ticket ? `${t.ticket.key} ${t.ticket.status}` : t.done ? "" : `[${t.id}]`}`.trimEnd()).join("\n") + (ts.some((t) => !t.done && !t.ticket) ? "\n\nA ticket for one, in your tracker: cis todo push <id>" : "") + (ts.some((t) => t.done && t.about) ? "\n\n?  it's different since that was asked; a person says whether it's done (cis serve, This change)" : "");
+  return ts.map((t) => `${t.done ? (t.about ? "?" : "✓") : "·"} ${t.kind.padEnd(6)} ${t.text}${t.req ? `  (${t.req})` : ""}  ${t.ticket ? `${t.ticket.key} ${t.ticket.status}` : t.done ? "" : `[${t.id}]`}`.trimEnd()).join("\n") + (ts.some((t) => !t.done) ? "\n\nNobody ticks these off: a fix or a test is done when its criterion is proved, a removal when the flow is gone, and what was sent back when the code, screen or answer comes out differently." : "") + (ts.some((t) => !t.done && !t.ticket) ? "\n\nA ticket for one, in your tracker: cis todo push <id>" : "") + (ts.some((t) => t.done && t.about) ? "\n\n?  it's different since that was asked; a person says whether it's done (cis serve, This change)" : "");
 }
 

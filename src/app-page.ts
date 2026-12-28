@@ -962,9 +962,22 @@ main{flex:1;min-height:0;display:flex}
     if (x.note) b.appendChild(el("div", "saidwas", "“" + x.note + "”"));
     if (x.state !== "open") x.asks.forEach(function (n) { b.appendChild(el("div", "saidwas", (x.state === "agreed" ? "Still to do: " : "You asked before for: ") + "“" + n + "”")); });
   }
+  /** Screens that serve this requirement too, and are shown under another. */
+  function alsoShown(items, id) {
+    var there = items.filter(function (i) { return i.asked.indexOf(id) > 0; });
+    if (!there.length) return null;
+    var p = el("div", "cwhy also", "Also changes, shown under another requirement:");
+    there.forEach(function (i) {
+      var go = el("button", "btn ghost sm", i.called || i.screen);
+      go.onclick = function () { [].forEach.call(document.querySelectorAll(".chg[data-screen]"), function (c) { if (c.dataset.screen === i.subject) { c.style.scrollMarginTop = "70px"; c.scrollIntoView(); } }); };
+      add(p, add(el("div"), go, document.createTextNode(" under " + i.asked[0])));
+    });
+    return p;
+  }
   function screenCard(s, stale) {
     var b = el("div", "chg"), h = el("div", "chg-h");
     add(h, el("b", null, s.called || s.screen), s.called ? el("code", "muted", s.screen) : null, el("span", "tag2", s.verdict === "new" ? "New screen" : s.verdict === "removed" ? "Removed" : s.dataOnly ? "Demo data" : "Changed"), el("span", "cwhy", s.verdict === "changed" ? (s.gone.length + s.came.length ? s.what.replace(/^[\d.]+% of it changed(; )?/, "") : s.what) : s.what.replace(/^(new|removed)(; )?/, ""))); b.appendChild(h);
+    b.dataset.screen = s.subject;
     if (!s.asked.length) b.appendChild(el("div", "cwhy", s.why + "."));
     if (s.asked.length > 1) { var too = el("div", "cwhy", "Also in " + s.asked.slice(1).join(", ")); too.title = s.why; b.appendChild(too); }
     var ver = "?v=" + encodeURIComponent(s.print || s.screen);
@@ -985,7 +998,7 @@ main{flex:1;min-height:0;display:flex}
     [["No longer says", s.gone, "del"], ["Now says", s.came, "ins"], ["Now says, with the new demo data", s.dataCame, "span"]].forEach(function (x) {
       if (!x[1].length) return;
       var p = el("div", "says"); p.appendChild(el("span", "muted", x[0] + " "));
-      var put = function (l) { p.appendChild(el(x[2], null, l)); p.appendChild(document.createTextNode(" ")); };
+      var put = function (l) { p.appendChild(el(x[2], null, x[2] === "span" ? "“" + l + "”" : l)); p.appendChild(document.createTextNode(" ")); };
       x[1].slice(0, 12).forEach(put);
       if (x[1].length > 12) { var more = el("button", "btn ghost sm", "and " + (x[1].length - 12) + " more"); more.onclick = function () { more.remove(); x[1].slice(12).forEach(put); }; p.appendChild(more); }
       b.appendChild(p);
@@ -1191,11 +1204,13 @@ main{flex:1;min-height:0;display:flex}
         });
         w.appendChild(wordsCard(x, v.base.ref, v.broken.filter(function (b) { return b.req === x.req.id; }).reduce(function (a, b) { return a.concat(b.ids); }, [])));
         S.items.filter(function (i) { return i.asked[0] === x.req.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
+        add(w, alsoShown(S.items, x.req.id));
       });
       v.built.forEach(function (b) {
         if (!S.items.some(function (i) { return i.asked[0] === b.id; })) return; // only endpoints: below, with the rest
         section(b.id + " " + b.title, "Agreed before, built here · " + provedText(b));
         S.items.filter(function (i) { return i.asked[0] === b.id; }).forEach(function (i) { w.appendChild(screenCard(i, stale)); });
+        add(w, alsoShown(S.items, b.id));
       });
       if (v.stored.length || part.length || v.setup) {
         var tech = el("details", "tech"), sum = el("summary"); tech.open = techOpen; tech.ontoggle = function () { techOpen = tech.open; };
