@@ -49,7 +49,7 @@ export interface ShotsConfig {
   /** UI-test screenshots to screens, for names that don't say which screen: { "android-*-room*": "Room" } (glob → screen) */
   map?: Record<string, string>;
   /** How `cis before-after` gets its pictures (src/beforeafter.ts) */
-  compare?: { start?: string; app?: string; cwd?: string; install?: string; run?: string; images?: string; once?: boolean; ignoreTop?: number };
+  compare?: { start?: string; app?: string; cwd?: string; install?: string; run?: string; images?: string; once?: boolean; ignoreTop?: number; data?: string[] };
 }
 
 export interface Shot {

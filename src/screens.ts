@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { loadScreenAnswers, recordScreen, type Answered, type Ask, type ScreenAnswer } from "./agreed.ts";
-import { appFiles, leftOut, OUT_DIR, what, type BeforeAfter, type Compared, type Verdict } from "./beforeafter.ts";
+import { appFiles, byData, leftOut, OUT_DIR, what, type BeforeAfter, type Compared, type Verdict } from "./beforeafter.ts";
 import { changeRange } from "./card.ts";
 import * as gitlog from "./gitlog.ts";
 import { coverage, reqAt, reqsEdited } from "./reqs.ts";
@@ -27,6 +27,8 @@ export interface ScreenItem {
   what: string; // "4.1% of it changed"
   gone: string[]; // what it said before and doesn't now
   came: string[];
+  dataOnly: boolean; // looks as it did before with the demo data as it was
+  dataCame: string[]; // what it says only with the new demo data
   before: string | null; // file names in .codeistory/before-after
   after: string | null;
   box: { x: number; y: number; width: number; height: number } | null; // where it changed
@@ -80,7 +82,7 @@ function wordsChanged(repo: string, file: string): boolean {
   const old = gitlog.showFile(repo, baseOf(repo).sha, file);
   if (old === null) return true;
   // the front matter's status and dates aren't words anyone agrees to
-  const words = (t: string) => `${/^title:.*$/m.exec(t)?.[0] ?? ""}\n${t.replace(/^---\n[\s\S]*?\n---\n/, "").split("\n").filter((l) => !/^\s+- (verify|at|tests):/.test(l)).join("\n")}`.replace(/\s+/g, " ").trim();
+  const words = (t: string) => `${/^title:.*$/m.exec(t)?.[0] ?? ""}\n${t.replace(/^---\n[\s\S]*?\n---\n/, "").replace(/^## Left open *\n[\s\S]*?(?=^## |$(?![\s\S]))/m, "").split("\n").filter((l) => !/^\s+- (verify|at|tests):/.test(l)).join("\n")}`.replace(/\s+/g, " ").trim();
   try {
     return words(old) !== words(readFileSync(join(repo, file), "utf8"));
   } catch {
@@ -136,7 +138,7 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
   const items = res.screens
     .filter((s) => s.verdict === "changed" || s.verdict === "new" || s.verdict === "removed")
     .map((s) => itemOf(res, s, reqs, answers, called));
-  const rank = (i: ScreenItem) => (i.state === "open" ? 0 : 2) + (i.asked.length ? 1 : 0);
+  const rank = (i: ScreenItem) => (i.state === "open" ? 0 : 4) + (i.dataOnly ? 2 : 0) + (i.asked.length ? 1 : 0);
   return {
     state: moved ? "stale" : "ready",
     why: moved ? `Taken before ${moved} changed.` : "",
@@ -161,6 +163,7 @@ function putRight(res: BeforeAfter, subject: string, a: Ask): boolean {
 }
 
 function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<string, Answered<ScreenAnswer>>, called: Called): ScreenItem {
+  const d = byData(s);
   const subject = res.app ? `${res.app} ${s.screen}` : s.screen;
   const flow = `screen ${s.screen.split(STATE)[0]}`; // a requirement names the screen, not each state of it
   const covering = reqs.filter((r) => r.flows.some((f) => f.name === flow));
@@ -175,8 +178,10 @@ function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<stri
     subject,
     verdict: s.verdict,
     what: what(s),
-    gone: s.gone ?? [],
-    came: s.came ?? [],
+    gone: d.only ? [] : d.gone,
+    came: d.only ? [] : d.came,
+    dataOnly: d.only,
+    dataCame: d.only ? [] : d.data,
     before: s.before && basename(s.before),
     after: s.verdict === "removed" ? null : s.after && basename(s.after),
     box: s.verdict === "changed" ? s.box : null,

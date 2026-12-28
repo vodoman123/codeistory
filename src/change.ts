@@ -8,7 +8,7 @@ import { acceptView, baseOf, type AcceptView } from "./accept.ts";
 import { loadReqs, twiceNumbered } from "./reqs.ts";
 import { agreedNow, appData, inChange, type AppData } from "./app.ts";
 import { apisOf, type ApiItem, type Apis, inWords } from "./api.ts";
-import { beforeAfter, saysNow } from "./beforeafter.ts";
+import { beforeAfter, ONLY_DATA, saysNow } from "./beforeafter.ts";
 import { changeRange } from "./card.ts";
 import { todos, type Todo } from "./questions.ts";
 import { meetings, type Meeting } from "./meet.ts";
@@ -40,6 +40,7 @@ export interface ChangeView {
   shared: (Omit<Shared, "sides"> & { sides: { id: string; name: string }[]; line: string })[]; // two features that changed how the same function works
   meet: (Omit<Meeting, "reqs"> & { reqs: { id: string; title: string }[] })[]; // new endpoints of two requirements that nobody has tried one after the other
   setup: (Setup & { line: string }) | null; // tests nobody changed that pass only with a setup this branch changed
+  leftOpen: { req: string; title: string; text: string }[]; // what the builder noticed and didn't decide
   apiLine: string;
   todos: Todo[]; // what was sent back and isn't done, and its tickets
 }
@@ -91,6 +92,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     api: { ...api, items: inWords(api.items, namesOfScreens(repo)) },
     values: changedValues(repo, db, sha, loadReqs(repo).filter((r) => r.status !== "rejected").map((r) => ({ ...r, changed: covers.some((c) => c.id === r.id && c.changed) }))).sort((a, b) => Number(a.reqs.some((r) => r.changed)) - Number(b.reqs.some((r) => r.changed))).map((x) => ({ ...x, used: x.reqs.length ? usedBy(x) : "" })),
     stored: storedChanges(repo, sha),
+    leftOpen: d.reqs.filter(inChange).flatMap((r) => r.leftOpen.map((text) => ({ req: r.id, title: r.title, text }))),
     setup: ((s) => s && { ...s, line: setupLine(s, ref) })(setupOf(repo, db, baseOf(repo))),
     shared: sharedCode(repo, db, sha).map((x) => ({ ...x, sides: x.sides.map((s) => ({ id: s[0].id, name: sideName(s, (id) => d.reqs.find((r) => r.id === id)?.title ?? "") })), line: sharedSays(x) })),
     meet: meetings(repo, db, api.items.filter((i) => i.verdict === "new").map((i) => ({ endpoint: i.endpoint, reqs: d.reqs.filter((r) => i.names.some((n) => r.flows.some((f) => f.name === n))).map((r) => r.id) }))).map((m) => ({ ...m, reqs: m.reqs.map((id) => ({ id, title: d.reqs.find((r) => r.id === id)?.title ?? "" })) })),
@@ -184,7 +186,7 @@ const diffed = (words: { t: string; op: string }[]) => words.map((x) => (x.op ==
 export function renderChange(v: ChangeView): string {
   const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer` : "nothing waiting for an answer"}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   const screen = (i: ScreenItem) => {
-    return [`  ${mark(i.state)} ${named(i)}  ${i.what}; ${said(i)}`, ...saysNow(i).map((l) => `      ${l}`)].join("\n");
+    return [`  ${mark(i.state)} ${named(i)}  ${i.what}; ${said(i)}`, ...(i.dataOnly ? [ONLY_DATA] : [...saysNow(i), ...(i.dataCame.length ? [`Now says, with the new demo data: ${i.dataCame.slice(0, 6).map((x) => `“${x}”`).join(", ")}${i.dataCame.length > 6 ? ` and ${i.dataCame.length - 6} more` : ""}`] : [])]).map((l) => `      ${l}`)].join("\n");
   };
   const said = (i: { state: string; by: string | null; note: string | null; asks: string[] }) =>
     (i.state === "agreed" ? `agreed by ${i.by}` : i.state === "sent back" ? `sent back by ${i.by}: ${i.note}` : "waiting for an answer") + (i.asks.length ? ` (${i.state === "agreed" ? "still to do" : "asked before"}: ${i.asks.join(" / ")})` : "");
@@ -200,6 +202,7 @@ export function renderChange(v: ChangeView): string {
   const looseApi = v.api.items.filter((i) => !i.asked.length);
   if (loose.length || looseApi.length) out.push("", "Nobody asked for this", ...loose.flatMap((i) => [screen(i), `      ${i.why}`]), ...looseApi.flatMap((i) => [...api(i), `      ${i.why}`]));
   if (v.stored.length) out.push("", "What's stored changes", ...v.stored.map((x) => `  ${x.existing ? "!" : "·"} ${x.what}.  ${x.path}:${x.at}`));
+  if (v.leftOpen.length) out.push("", "Left open by whoever built it, for a person to decide", ...v.leftOpen.map((x) => `  ? ${x.req} ${x.text}`));
   if (v.setup) out.push("", "Tests that pass only with a changed setup", `  ! ${v.setup.line}`, ...v.setup.tests.map((t) => `      ${t.name}${t.said ? `. It stopped at: ${t.said}` : ""}`));
   if (v.shared.length) out.push("", "Two features changed the same code: what happens when both apply?", ...v.shared.flatMap((x) => [`  ${x.since?.length ? "·" : "!"} ${x.sides.map((s) => s.name).join(" and ")}`, `      ${x.line}`, ...x.fns.map((f) => `      ${f.name}  ${f.at}${f.flows.length ? `  on the way of ${f.flows.slice(0, 4).join(", ")}${f.flows.length > 4 ? ` and ${f.flows.length - 4} more` : ""}` : ""}`)]));
   if (v.meet.length) out.push("", "New here, and no test was found that tries the second after the first", ...v.meet.flatMap((m) => [`  ! ${m.reqs.map((r) => `${r.id} ${r.title}`).join(", then ")}`, `      ${m.first}, then ${m.then}, which reads what the first saves (${m.table}, ${m.at})`]));

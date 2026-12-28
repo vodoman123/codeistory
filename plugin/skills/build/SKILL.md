@@ -53,6 +53,12 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
 5. If the change shows on a screen, run `cis before-after`. Then call `change`: it also reads what the API answers now. Where it says no test tries two new features one after the other, work out what
    should happen, and write that test; if the requirements don't say, ask the person. Undo what it lists under "Nobody asked for
    this", or tell the user why it's needed.
-6. When every criterion is verified: tell the user, list the evidence per criterion, and ask them to agree
+6. Write down what you noticed and the criteria don't settle, under `## Left open` in the requirement's file: one line
+   each, in the person's words, saying what happens now and what the choice is ("The client isn't told when the plan
+   changes. Should they get an email?"). Think of people who already use it on the day this goes out, anyone who should
+   hear about it and doesn't, two people doing it at once, and undoing it. At most five, the ones that would change
+   someone's mind first; none if there are none. Never settle one yourself by writing it as a criterion. The page asks
+   the person, and their answer comes back as your next instruction.
+7. When every criterion is verified: tell the user, list the evidence per criterion, and ask them to agree
    to the words, screens and API changes on the page (`cis serve`, then This change), or by running `cis reqs confirm <id>` in their own terminal. Never confirm it
    yourself, or edit `status:` or `reqs/agreed/`: only a person can agree. Commit the file they add to `reqs/agreed/`.

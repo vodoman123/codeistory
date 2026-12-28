@@ -145,3 +145,29 @@ test("change: what a screen no longer says is listed, even when its picture is a
   const t = (words: string[], wordsAgain: string[]) => ({ screen: "/", file: null, words, wordsAgain });
   assert.deepEqual(linesOnly(t(["Hi", "Tip: rest"], ["Hi", "Tip: walk"]), t(["Hi", "Tip: eat"], ["Hi", "Tip: rest"])), []);
 });
+
+test("change: what was left open is asked, and an answer or leaving it settles it", async () => {
+  const { shop } = await import("./helpers/shop.ts");
+  const { changeView, renderChange } = await import("../src/change.ts");
+  const { settleOpen } = await import("../src/accept.ts");
+  const { loadReqs, parseReq, renderReq } = await import("../src/reqs.ts");
+  const s = await shop();
+  s.git("checkout", "-qb", "x");
+  const file = readFileSync(join(s.dir, s.REQ), "utf8");
+  s.write(s.REQ, `${file.replace("and the item stays", "and says why").trimEnd()}\n\n## Left open\n\n- The owner isn't told. Should they get\n  an email?\n- Two people can delete at once\n`);
+  await s.index();
+  const view = () => s.using((db) => changeView(s.dir, db));
+  const v = await view();
+  assert.deepEqual(v.leftOpen.map((x) => x.text), ["The owner isn't told. Should they get an email?", "Two people can delete at once"]);
+  assert.match(renderChange(v), /Left open by whoever built it[^]*\? R-001 Two people can delete at once/);
+  const text = renderReq(loadReqs(s.dir)[0]);
+  assert.equal(renderReq(parseReq(text, "x")), text, "kept when the file is written again");
+  s.using((db) => settleOpen(s.dir, db, "R-001", "The owner isn't told. Should they get an email?", "Yes, one a day"));
+  s.using((db) => settleOpen(s.dir, db, "R-001", "Two people can delete at once", ""));
+  const r = loadReqs(s.dir)[0];
+  assert.equal(r.leftOpen, undefined);
+  assert.match(r.notes, /Sent back on [\d-]+: About “The owner isn't told\. Should they get an email\?”: Yes, one a day/);
+  assert.match(r.notes, /Left as it is, .+ said on [\d-]+: Two people can delete at once/);
+  assert.throws(() => s.using((db) => settleOpen(s.dir, db, "R-001", "Two people can delete at once", "")), /isn't open any more/);
+  assert.deepEqual((await view()).leftOpen, []);
+});

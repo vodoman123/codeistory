@@ -13,7 +13,7 @@ import { join } from "node:path";
 import * as gitlog from "./gitlog.ts";
 import { baseOf } from "./basetests.ts";
 import { appData, type AppCriterion, type AppReq, type Proof } from "./app.ts";
-import { differing, loadAgreed, wordsOf } from "./agreed.ts";
+import { differing, loadAgreed, who, wordsOf } from "./agreed.ts";
 import { coverage, loadReqs, parseReq, saveReq, setStatus, type Req } from "./reqs.ts";
 import { shotsBefore } from "./shots.ts";
 import { UserError, type DB } from "./store.ts";
@@ -147,6 +147,17 @@ export function sendBack(repo: string, db: DB, id: string, note: string) {
   mkdirSync(join(repo, ".codeistory"), { recursive: true });
   writeFileSync(join(repo, SENT_FILE), JSON.stringify(all, null, 1));
   return r;
+}
+
+/** What was left open for a person, settled: an answer is the agent's next instruction; none means it stays as it is. */
+export function settleOpen(repo: string, db: DB, id: string, item: string, answer: string) {
+  const r = loadReqs(repo).find((x) => x.id === id);
+  if (!r) throw new UserError(`no requirement ${id}`);
+  if (!r.leftOpen?.includes(item)) throw new UserError("that isn't open any more: reload the page.");
+  r.leftOpen = r.leftOpen.filter((x) => x !== item);
+  if (!answer.trim()) r.notes = `${r.notes ? r.notes.trim() + "\n\n" : ""}Left as it is, ${who(repo)} said on ${new Date().toISOString().slice(0, 10)}: ${item}`;
+  saveReq(repo, r);
+  return answer.trim() ? sendBack(repo, db, id, `About “${item}”: ${answer.trim()}`) : r;
 }
 
 /** `seen`: the words the person was looking at, so that agreeing is never to others. */
