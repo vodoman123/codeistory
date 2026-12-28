@@ -31,7 +31,7 @@ export interface ChangeView {
   tickets: { key: string; title: string | null; url: string | null; reqs: string[] }[] | null;
   words: (AcceptView & { agreed: boolean; twice: string[]; elsewhere: (Elsewhere & { line: string })[] })[]; // elsewhere: other branches that change it too
   built: { id: string; title: string; proved: number; of: number; checked: boolean }[]; // agreed before, and built here: something below is theirs
-  broken: { req: string; title: string; why: string; because: string[] }[]; // what was agreed and doesn't hold now
+  broken: { req: string; title: string; why: string; because: string[]; ids: string[]; unagreed: string | null }[]; // unagreed: those whose words now nobody agreed to; what was agreed and doesn't hold now
   screens: Screens;
   api: Apis;
   values: (ChangedValue & { used: string })[]; // numbers and switches that changed in the code: whose words didn't change first
@@ -61,6 +61,9 @@ export function ticketsLine(v: Pick<ChangeView, "tickets">): string {
   return v.tickets.length ? `Asked for in ${v.tickets.map((t) => `${t.key}${t.title ? ` ${t.title}` : ""}`).join(", ")}` : "No ticket is named in this branch or its commits";
 }
 
+/** A rule can stop holding while its latest words still wait for someone: both are so, and saying one alone contradicts the other. */
+const unagreedSays = (ids: string[]) => (ids.length ? `Nobody has agreed to ${ids.join(", ")} as ${ids.length === 1 ? "it's" : "they're"} worded now: earlier words were agreed.` : null);
+
 export const changeView = (repo: string, db: DB, data?: AppData): Promise<ChangeView> => gitlog.oneLook(() => viewOf(repo, db, data));
 async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView> {
   const d = data ?? (await appData(repo, db));
@@ -80,7 +83,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     sentBack: d.change?.sentBack ?? 0,
     tickets: await askedIn(repo, db, d),
     words,
-    broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].join(" ") || r.why, because: r.criteria.filter((c) => c.state === "broken").flatMap((c) => c.because ?? []) })),
+    broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].map((x) => x.replace(/\.$/, "")).join(". ") || r.why, because: r.criteria.filter((c) => c.state === "broken").flatMap((c) => c.because ?? []), ids: r.criteria.filter((c) => c.state === "broken").map((c) => c.id), unagreed: unagreedSays(r.criteria.filter((c) => c.state === "broken" && r.unagreed.includes(c.id)).map((c) => c.id)) })),
     built: d.reqs.filter((r) => theirs.has(r.id)).map((r) => ({ id: r.id, title: r.title, proved: r.proved, of: r.of, checked: r.checked })),
     screens,
     api: { ...api, items: inWords(api.items, namesOfScreens(repo)) },
@@ -189,7 +192,7 @@ export function renderChange(v: ChangeView): string {
     ...(i.shape ?? []).map((t) => `      ${t}`),
     ...(i.callers.length ? [`      called from ${i.callers.map(where).join(", ")}`] : i.verdict === "new" ? [] : ["      no call to it was found here (one that puts its address together from parts can't be seen)"]),
   ];
-  if (v.broken.length) out.push("", "Agreed, and doesn't hold now", ...v.broken.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`)]));
+  if (v.broken.length) out.push("", "Agreed, and doesn't hold now", ...v.broken.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`), ...(b.unagreed ? [`      ${b.unagreed}`] : [])]));
   const loose = v.screens.items.filter((i) => !i.asked.length);
   const looseApi = v.api.items.filter((i) => !i.asked.length);
   if (loose.length || looseApi.length) out.push("", "Nobody asked for this", ...loose.flatMap((i) => [screen(i), `      ${i.why}`]), ...looseApi.flatMap((i) => [...api(i), `      ${i.why}`]));

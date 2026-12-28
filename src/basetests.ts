@@ -258,9 +258,28 @@ export function loadBaseResults(repo: string, base: BaseRef): BaseResults | null
 // the old test can't start on the new code: something it imports or calls was renamed. That isn't the app breaking.
 const NOT_STARTED = /Cannot find (module|package|name)|ERR_MODULE_NOT_FOUND|SyntaxError|ImportError|ModuleNotFoundError|NameError|ReferenceError|has no exported member|does not provide an export|is not a function|is not a constructor|has no attribute|fixture '\w+' not found|unexpected keyword argument|positional argument/;
 
+/**
+ * What a failed test said, for someone who doesn't read code: what it looked for, or what it got. A comparison of two
+ * structures or a pattern can't be put that way, so nothing is.
+ */
+export function inWords(said: string | undefined): string | null {
+  const looked = /^The input did not match the regular expression \/((?:[^/\\]|\\.)*)(\/|$)/.exec(said ?? "");
+  if (looked) {
+    const cut = !looked[2];
+    if (/(^|[^\\])[\^$*+?()[\]{}|]|\\[a-z\d]|(^|[^\\])\.(?!$|\s)/i.test(looked[1])) return null;
+    return `It looked for “${(cut ? looked[1].replace(/\s+\S*$/, "") : looked[1]).replace(/\\(.)/g, "$1")}${cut ? "…" : ""}” and didn't find it.`;
+  }
+  const two = /(?:^|\s)(-?[\d.]+|true|false|'[^']*'|"[^"]*") (?:!==|!=|==) (-?[\d.]+|true|false|'[^']*'|"[^"]*")\s*$/.exec(said ?? "");
+  return two ? `It got ${two[1]}, where ${two[2]} was expected.` : null;
+}
 /** What a failed test said, in a line. */
 const plain = (s: string) => s.replace(/&#10;|&#xa;/gi, "\n").replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-const firstLine = (m?: string) => plain(/<failure\b[^>]*?\smessage="([^"]+)"/.exec(m ?? "")?.[1] ?? m ?? "").split("\n").map((l) => l.trim()).find((l) => l && !/^at /.test(l))?.replace(/^\[?\w*Error[^:]*:\s*/, "").slice(0, 160) || undefined;
+const firstLine = (m?: string): string | undefined => {
+  const lines = plain(/<failure\b[^>]*?\smessage="([^"]+)"/.exec(m ?? "")?.[1] ?? m ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !/^at /.test(l));
+  // "Expected values to be strictly equal:" says it on the next line
+  const said = lines[0]?.endsWith(":") && lines[1] ? `${lines[0]} ${lines[1]}` : lines[0];
+  return said?.replace(/^\[?\w*Error[^:]*:\s*/, "").slice(0, 160) || undefined;
+};
 
 /** Run the base branch's version of the tests this branch changed, on the code as it is here, in a copy. */
 export async function runBaseTests(repo: string, db: DB, base: BaseRef, reqs: Req[], agreed: Map<string, Agreed>, opts: { setup?: boolean } = {}): Promise<{ ran: number; passed: number; failed: string[]; unstarted: string[]; note: string | null; setup: (Setup & { ran: number }) | null }> {

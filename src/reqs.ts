@@ -1016,7 +1016,7 @@ export function renderOne(r: Coverage["reqs"][number]): string {
     ...(r.unagreed.length ? [`nobody has agreed to its words as they are now: ${r.unagreed.join(", ")}`] : []),
     "",
     ...(r.outcome.trim() ? [r.outcome.trim(), ""] : []),
-    ...r.criteria.flatMap((c) => [`${mark(c.state)} ${c.id} ${c.text}`, ...c.evidence.map((e) => `      ${e.kind}: ${e.text}${e.at ? `  ${e.at}` : ""}`)]),
+    ...r.criteria.flatMap((c) => [`${mark(c.state)} ${c.id} ${c.text}`, ...c.evidence.map((e) => `      ${e.kind}: ${e.text}${e.said ? `. It stopped at: ${e.said}` : ""}${e.at ? `  ${e.at}` : ""}`)]),
     "",
     `Flows: ${[...r.flowsFound.map((f) => `${f.name}  ${f.path}:${f.line}`), ...r.flowsMissing.map((f) => `${f}  (${r.gone.includes(f) ? "gone" : "not built yet, or renamed"})`)].join("\n       ") || "none"}`,
   ].join("\n");
