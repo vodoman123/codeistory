@@ -8,8 +8,9 @@
  *              few questions where the description is silent, each with 2-3 choices that add or change a
  *              criterion. The draft is checked before it's kept.
  *   clarify    the person answers in the app (or the skill asks); each answer edits the draft.
- *   confirm    writes reqs/<app>/R-###.md (agreed: status confirmed) and reqs/journeys.json (the order to build
- *              in), and commits them: the first commit is the agreement, before any code.
+ *   confirm    writes reqs/<app>/R-###.md (agreed: status confirmed), reqs/journeys.json (the order to build in)
+ *              and reqs/brief.md (the description whole, with what it rules out and what to build it with, and what
+ *              was decided and turned down), and commits them: the first commit is the agreement, before any code.
  *   build      the journeys become a track; "build next" is the first requirement, in journey order, that isn't
  *              done (/codeistory:build hands it to the agent). Done means every criterion proved.
  */
@@ -23,6 +24,7 @@ import { UserError } from "./store.ts";
 
 const NEW_FILE = join(".codeistory", "new.json");
 export const JOURNEYS_FILE = join(REQS_DIR, "journeys.json");
+export const BRIEF_FILE = join(REQS_DIR, "brief.md");
 
 export interface DraftReq {
   key: string; // "R1", "R2": the draft's own names, until confirming gives them ids
@@ -34,8 +36,10 @@ export interface DraftQuestion {
   id: string; // "Q1"
   text: string;
   req: string; // the draft requirement it's about (key)
-  choices: { label: string; criterion?: string; replaces?: number }[]; // criterion: added (or replacing criterion #replaces, 1-based)
-  answer?: number; // the chosen choice, 0-based
+  choices: { label: string; criterion?: string; replaces?: number; verify?: Verify }[]; // criterion: added (or replacing criterion #replaces, 1-based)
+  answer?: number; // the chosen choice, 0-based; -1 is the person's own answer, in `own`
+  own?: string;
+  unasked?: boolean; // nobody answered: the draft's first choice was taken
   note?: string;
 }
 export interface NewProject {
@@ -57,10 +61,10 @@ export const NEW_INSTRUCTIONS =
   "description says or clearly implies; where it's silent on something that changes a criterion (who can see what, " +
   "what happens signed out, what wins when two people act at once, limits, what's kept after deletion), ask: 2-5 " +
   "questions, each about one requirement (`req`: its key), with 2-3 choices; each choice's `criterion` is the text " +
-  "added to that requirement if chosen (or, with `replaces`: n, the text that replaces its criterion n). Put the " +
+  "added to that requirement if chosen, with its own `verify` when that isn't test (or, with `replaces`: n, the text that replaces its criterion n). Put the " +
   "default you'd pick first. Don't ask what a sensible default settles. JSON: {\"journeys\": [{\"name\", \"reqs\": " +
   "[{\"key\": \"R1\", \"title\", \"outcome\", \"criteria\": [{\"text\", \"verify\"}]}]}], \"questions\": [{\"id\": " +
-  "\"Q1\", \"text\", \"req\": \"R1\", \"choices\": [{\"label\", \"criterion\"}]}]}";
+  "\"Q1\", \"text\", \"req\": \"R1\", \"choices\": [{\"label\", \"criterion\", \"verify\"}]}]}";
 
 export function loadNew(repo: string): NewProject | null {
   try {
@@ -124,6 +128,8 @@ export function recordDraft(repo: string, input: any, model?: string): { errors:
       if (!key || keys.has(key)) errors.push(`${name}: each requirement needs its own key (${key || "missing"})`);
       keys.add(key);
       if (!title) errors.push(`${key}: a title`);
+      else if (title.length > 60) errors.push(`${key}: a title of 60 characters or fewer (this one has ${title.length})`);
+      if (!String(r?.outcome ?? "").trim()) errors.push(`${key} ${title}: its outcome, in one sentence`);
       const criteria = (Array.isArray(r?.criteria) ? r.criteria : []).map((c: any) => ({ text: String(typeof c === "string" ? c : c?.text ?? "").trim(), verify: VERIFIES.includes(c?.verify) ? c.verify : "test" })).filter((c: { text: string }) => c.text);
       if (!criteria.length) errors.push(`${key} ${title}: at least one criterion`);
       reqs.push({ key, title: title.slice(0, 120), outcome: String(r?.outcome ?? "").trim(), criteria });
@@ -137,7 +143,7 @@ export function recordDraft(repo: string, input: any, model?: string): { errors:
     const req = String(q?.req ?? "");
     const target = out.flatMap((j) => j.reqs).find((r) => r.key === req);
     if (!target) errors.push(`${id}: req ${req || "(missing)"} isn't a requirement in the draft`);
-    const choices = (Array.isArray(q?.choices) ? q.choices : []).map((c: any) => ({ label: String(c?.label ?? "").trim(), criterion: c?.criterion ? String(c.criterion).trim() : undefined, replaces: Number.isInteger(c?.replaces) ? c.replaces : undefined }));
+    const choices = (Array.isArray(q?.choices) ? q.choices : []).map((c: any) => ({ label: String(c?.label ?? "").trim(), criterion: c?.criterion ? String(c.criterion).trim() : undefined, replaces: Number.isInteger(c?.replaces) ? c.replaces : undefined, verify: VERIFIES.includes(c?.verify) ? c.verify : undefined }));
     if (choices.length < 2 || choices.length > 4 || choices.some((c: { label: string }) => !c.label)) errors.push(`${id}: 2-4 choices, each with a label`);
     for (const c of choices) if (c.replaces !== undefined && target && (c.replaces < 1 || c.replaces > target.criteria.length)) errors.push(`${id}: "${c.label}" replaces criterion ${c.replaces}, which ${target.key} doesn't have`);
     if (!String(q?.text ?? "").trim()) errors.push(`${id}: the question`);
@@ -154,23 +160,61 @@ export function applied(p: NewProject): { name: string; reqs: DraftReq[] }[] {
   const js = JSON.parse(JSON.stringify(p.draft?.journeys ?? [])) as { name: string; reqs: DraftReq[] }[];
   for (const q of p.draft?.questions ?? []) {
     if (q.answer === undefined) continue;
-    const c = q.choices[q.answer];
+    const c: DraftQuestion["choices"][number] | undefined = q.answer === -1 ? { label: q.own ?? "", criterion: q.own } : q.choices[q.answer];
     const r = js.flatMap((j) => j.reqs).find((x) => x.key === q.req);
     if (!r || !c?.criterion) continue;
     const text = q.note?.trim() ? `${c.criterion.replace(/\.$/, "")}: ${q.note.trim()}` : c.criterion;
-    if (c.replaces) r.criteria[c.replaces - 1] = { ...r.criteria[c.replaces - 1], text, added: true };
-    else r.criteria.push({ text, verify: "test", added: true });
+    if (c.replaces) r.criteria[c.replaces - 1] = { ...r.criteria[c.replaces - 1], ...(c.verify ? { verify: c.verify } : {}), text, added: true };
+    else r.criteria.push({ text, verify: c.verify ?? "test", added: true });
   }
   return js;
 }
 
-export function answerNew(repo: string, qid: string, choice: number, note?: string): NewProject {
+/** The person rewords a drafted criterion, or adds one (n past the end). Ones an answer added are changed by answering again. */
+export function editDraft(repo: string, key: string, n: number, text: string): NewProject {
+  const p = loadNew(repo);
+  const r = p?.draft?.journeys.flatMap((j) => j.reqs).find((x) => x.key === key);
+  if (!p || !r) throw new UserError(`no drafted requirement ${key}`);
+  if (p.confirmed) throw new UserError("already confirmed");
+  const t = text.replace(/\s+/g, " ").trim();
+  if (t.length < 4) throw new UserError("a criterion: one thing it must do, that someone could check");
+  if (r.criteria[n]) r.criteria[n] = { ...r.criteria[n], text: t };
+  else r.criteria.push({ text: t, verify: "test" });
+  saveNew(repo, p);
+  return p;
+}
+
+/** The brief as it's kept in the repo: the description whole, and every question with what was turned down. */
+export function renderBrief(p: NewProject, ids: Record<string, string>): string {
+  const L = [`# ${p.name}`, "", "What this product was described as, before any code. The requirements beside this file are what was agreed; where", "the two differ, they win. What this rules out stays out until someone agrees otherwise.", "", p.description.trim(), ""];
+  if (p.who?.trim()) L.push("## Who it's for", "", p.who.trim(), "");
+  if (p.stack?.trim()) L.push("## Built with", "", p.stack.trim(), "");
+  if (p.draft?.questions.length) L.push("## Decided", "");
+  for (const q of p.draft?.questions ?? []) {
+    const chosen = q.answer === -1 ? q.own : q.choices[q.answer ?? 0]?.label;
+    const no = q.choices.filter((_, i) => i !== q.answer).map((c) => c.label);
+    L.push(`- **${q.text}** (${ids[q.req] ?? q.req})`, `  ${chosen}${q.note ? `: ${q.note}` : ""}${q.unasked ? " (nobody answered: this was the draft's default)" : ""}. Turned down: ${no.join("; ")}.`);
+  }
+  return `${L.join("\n").trimEnd()}\n`;
+}
+
+export function loadBrief(repo: string): string | null {
+  try {
+    return readFileSync(join(repo, BRIEF_FILE), "utf8");
+  } catch {
+    return null;
+  }
+}
+
+export function answerNew(repo: string, qid: string, choice: number, note?: string, own?: string): NewProject {
   const p = loadNew(repo);
   const q = p?.draft?.questions.find((x) => x.id === qid);
   if (!p || !q) throw new UserError(`no question ${qid}`);
   if (p.confirmed) throw new UserError("already confirmed");
-  if (!(choice >= 0 && choice < q.choices.length)) throw new UserError(`${qid}: choose 0-${q.choices.length - 1}`);
-  q.answer = choice;
+  const mine = own?.replace(/\s+/g, " ").trim();
+  if (!mine && !(choice >= 0 && choice < q.choices.length)) throw new UserError(`${qid}: choose 0-${q.choices.length - 1}`);
+  q.answer = mine ? -1 : choice;
+  q.own = mine || undefined;
   q.note = note?.trim() || undefined;
   saveNew(repo, p);
   return p;
@@ -187,7 +231,7 @@ export function confirmNew(repo: string, opts: { commit?: boolean } = {}): { wri
   const today = new Date().toISOString().slice(0, 10);
   const app = p.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "app";
   // unanswered questions take their first choice, the default the draft proposed
-  for (const q of p.draft.questions) if (q.answer === undefined) q.answer = 0;
+  for (const q of p.draft.questions) if (q.answer === undefined) (q.answer = 0), (q.unasked = true);
   const journeys = applied(p);
   for (const j of journeys) {
     for (const d of j.reqs) {
@@ -223,11 +267,13 @@ export function confirmNew(repo: string, opts: { commit?: boolean } = {}): { wri
   mkdirSync(dirname(join(repo, JOURNEYS_FILE)), { recursive: true });
   writeFileSync(join(repo, JOURNEYS_FILE), JSON.stringify(order, null, 2) + "\n");
   written.push(JOURNEYS_FILE);
+  writeFileSync(join(repo, BRIEF_FILE), renderBrief(p, ids));
+  written.push(BRIEF_FILE);
   let commit: string | null = null;
   if (opts.commit !== false) {
     try {
       execFileSync("git", ["-C", repo, "add", "--", REQS_DIR, ".gitignore"], { stdio: "ignore" });
-      execFileSync("git", ["-C", repo, "commit", "-q", "-m", `Requirements for ${p.name}\n\n${p.description.slice(0, 600)}\n\nAgreed before any code: ${written.length - 1} requirements in ${journeys.length} journeys (reqs/).`], { stdio: "ignore" });
+      execFileSync("git", ["-C", repo, "commit", "-q", "-m", `Requirements for ${p.name}\n\nAgreed before any code: ${Object.keys(ids).length} requirement${Object.keys(ids).length === 1 ? "" : "s"} in ${journeys.length} journey${journeys.length === 1 ? "" : "s"} (reqs/). The description they came from is in ${BRIEF_FILE}.`], { stdio: "ignore" });
       commit = execFileSync("git", ["-C", repo, "rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
     } catch {
       commit = null; // no git identity, or a hook refused: the files are there to commit by hand

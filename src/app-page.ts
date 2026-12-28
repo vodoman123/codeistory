@@ -318,7 +318,7 @@ main{flex:1;min-height:0;display:flex}
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
-  function state(s, why) { var e = el("span", "state st-" + s, WORDS[s]); if (why) e.title = why; return e; }
+  function state(s, why) { var e = el("span", "state st-" + s, s === "progress" && /^not built yet/.test(why || "") ? "Not built" : WORDS[s]); if (why) e.title = why; return e; }
   function toast(t) { var x = $("toast"); x.textContent = t; x.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(function () { x.style.display = "none"; }, 2600); }
   function api(path, body) {
     return fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-cis": "1" }, body: JSON.stringify(body) }).then(function (r) {
@@ -614,9 +614,10 @@ main{flex:1;min-height:0;display:flex}
       w.querySelector("h1").style.cssText = "font-size:24px;margin:0 0 4px";
       var ta = el("textarea", "big"); ta.id = "describe"; ta.placeholder = "A shared shopping list. People sign up with email, create lists and add items. They can share a list with a link so family can add and tick things off. If they stop sharing, the link stops working.";
       var name = el("input", "find"); name.id = "pname"; name.placeholder = "Project name (optional)"; name.style.cssText = "margin:12px 0;width:280px;display:block";
+      var stack = el("input", "find"); stack.id = "pstack"; stack.placeholder = "What to build it with (optional): Next.js and Postgres, say"; stack.style.cssText = "margin:0 0 12px;width:480px;max-width:100%;display:block";
       var go = el("button", "btn primary", "Save and draft requirements");
-      go.onclick = function () { act(api("/api/new/describe", { description: ta.value, name: name.value }), "Saved. Draft it in Claude Code"); };
-      add(w, ta, name, go);
+      go.onclick = function () { act(api("/api/new/describe", { description: ta.value, name: name.value, stack: stack.value }), "Saved. Draft it in Claude Code"); };
+      add(w, ta, name, stack, go);
       return;
     }
     if (!d.journeys) {
@@ -630,7 +631,7 @@ main{flex:1;min-height:0;display:flex}
     }
     w.appendChild(stepper(1));
     var nreq = 0, ncrit = 0; d.journeys.forEach(function (j) { nreq += j.reqs.length; j.reqs.forEach(function (r) { ncrit += r.criteria.length; }); });
-    add(w, el("h1", null, d.name + " · " + d.journeys.length + " journeys, " + nreq + " requirements, " + ncrit + " criteria"), el("p", "muted", "Drafted by a model from your description. Answer the questions; nothing is written until you confirm."));
+    add(w, el("h1", null, d.name + " · " + many(d.journeys.length, "journey") + ", " + many(nreq, "requirement") + ", " + (ncrit === 1 ? "1 criterion" : ncrit + " criteria")), el("p", "muted", "Drafted by a model from your description. Answer the questions; nothing is written until you confirm."));
     w.querySelector("h1").style.cssText = "font-size:22px;margin:0 0 4px";
     var grid = el("div", "np-grid"), left = el("div"), right = el("div"); add(grid, left, right); w.appendChild(grid);
     d.journeys.forEach(function (j, ji) {
@@ -638,27 +639,53 @@ main{flex:1;min-height:0;display:flex}
       var g = el("div", "jreqs");
       j.reqs.forEach(function (r) {
         var c = el("div", "jcard"); add(c, el("code", "muted", r.key), el("h4", null, r.title), el("p", "out", r.outcome));
-        var ul = el("ul"); r.criteria.forEach(function (x) { ul.appendChild(el("li", x.added ? "added" : "", x.text)); }); c.appendChild(ul); g.appendChild(c);
+        var ul = el("ul"); r.criteria.forEach(function (x, n) {
+          var li = el("li", x.added ? "added" : "", x.text); ul.appendChild(li);
+          if (x.added) { li.title = "From an answer: change it there"; return; }
+          li.style.cursor = "text"; li.title = "Click to change"; li.onclick = function () { draftEdit(li, r.key, n, x.text); };
+        });
+        var more = el("li", "muted", "+ Add one"); more.style.cursor = "pointer"; more.onclick = function () { draftEdit(more, r.key, 99, ""); }; ul.appendChild(more);
+        c.appendChild(ul); g.appendChild(c);
       });
       jb.appendChild(g); left.appendChild(jb);
     });
     var answered = d.questions.filter(function (q) { return q.answer !== undefined && q.answer !== null; }).length;
     right.appendChild(el("div", "sec", "Questions · " + answered + " of " + d.questions.length + " answered"));
     d.questions.forEach(function (q) {
-      var b = el("div", "mq" + (q.answer != null ? " done" : "")); b.appendChild(el("div", "qq", q.text));
+      var b = el("div", "mq" + (q.answer != null ? " done" : "")); var about = d.journeys.reduce(function (a, j) { return a.concat(j.reqs); }, []).filter(function (r) { return r.key === q.req; })[0];
+      if (about) b.appendChild(el("div", "small muted", about.title));
+      b.appendChild(el("div", "qq", q.text));
       var ch = el("div", "ch");
       q.choices.forEach(function (c, i) {
         var x = el("button", q.answer === i ? "on" : "", c.label); if (c.criterion) x.title = "Adds: " + c.criterion;
         x.onclick = function () { act(api("/api/new/answer", { id: q.id, choice: i }), "Answered"); };
         ch.appendChild(x);
       });
-      b.appendChild(ch); right.appendChild(b);
+      var mine = el("button", q.answer === -1 ? "on" : "", "Something else…");
+      mine.onclick = function () {
+        var ta = el("textarea", "edit"), sv = el("button", "btn primary sm", "Save"); ta.rows = 2; ta.value = q.own || ""; ta.placeholder = "What should happen, in your words";
+        sv.onclick = function () { if (ta.value.trim()) act(api("/api/new/answer", { id: q.id, own: ta.value }), "Answered"); };
+        mine.replaceWith(add(el("div"), ta, add(el("div", "row-acts"), sv))); ta.focus();
+      };
+      ch.appendChild(mine); b.appendChild(ch);
+      var got = q.answer === -1 ? q.own : q.answer != null ? (q.choices[q.answer] || {}).criterion : null;
+      if (got) b.appendChild(el("div", "small muted", "Will say: " + got)).style.marginTop = "8px";
+      right.appendChild(b);
     });
     if (!d.questions.length) right.appendChild(el("p", "muted", "No questions: the description settled everything that changes a criterion."));
     var foot = el("div", "foot"), ok = el("button", "btn primary", "Confirm and write reqs/");
     ok.onclick = function () { ok.disabled = true; api("/api/new/confirm", {}).then(function (r) { toast(r.commit ? "Committed " + r.commit + ": the agreement, before any code" : "Written to reqs/ (commit it when you're ready)"); location.hash = "#build"; load(route); }, function (e) { ok.disabled = false; toast("Not saved: " + e.message); }); };
-    add(foot, ok, el("span", "muted", "Writes " + nreq + " requirements and the journey order, and makes the first commit. No code yet." + (answered < d.questions.length ? " Unanswered questions take the first choice." : "")));
+    add(foot, ok, el("span", "muted", "Writes " + many(nreq, "requirement") + ", the journey order and your description, and makes the first commit. No code yet." + (answered < d.questions.length ? " Unanswered questions take the first choice." : "")));
     m.appendChild(foot);
+  }
+  function many(n, w) { return n + " " + w + (n === 1 ? "" : "s"); }
+  /** Reword a drafted criterion where it stands, or add one. */
+  function draftEdit(li, key, n, was) {
+    var ta = el("textarea", "edit"), sv = el("button", "btn primary sm", "Save"), no = el("button", "btn ghost sm", "Cancel"), box = el("li");
+    ta.rows = 2; ta.value = was; ta.placeholder = "One thing it must do, that someone could check";
+    sv.onclick = function () { act(api("/api/new/criterion", { key: key, n: n, text: ta.value }), "Changed"); };
+    no.onclick = function () { box.replaceWith(li); };
+    add(box, ta, add(el("div", "row-acts"), sv, no)); li.replaceWith(box); ta.focus();
   }
   function buildTrack() {
     var m = $("main"); m.innerHTML = "";
