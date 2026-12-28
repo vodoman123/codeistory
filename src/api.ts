@@ -256,6 +256,23 @@ function contractDiff(a: Contract, b: Contract): Draft[] {
   for (const [k, t] of Object.entries(a.takes)) if (!b.takes[k]) out.push({ op: "gone", part: "input", text: `no longer reads ${where(t)}` });
   return out;
 }
+/** What the numbers an endpoint answers with mean, as HTTP defines them. */
+const MEANS: Record<string, string> = { "200": "it worked", "201": "it worked, something was made", "202": "taken, to be done later", "204": "it worked, nothing to show", "400": "what was sent isn't right", "401": "not signed in", "402": "payment needed", "403": "not allowed", "404": "no such thing", "409": "not possible as things are now", "410": "no longer there", "413": "too big", "415": "not a kind it takes", "422": "what was sent isn't right", "429": "too many requests", "500": "something broke on the server", "502": "something it relies on failed", "503": "not available now" };
+/** For people: each number explained the first time an endpoint's lines name it, and screens by the names they've been given. */
+export function inWords(items: ApiItem[], called: (screen: string) => string | null): ApiItem[] {
+  return items.map((i) => {
+    const seen = new Set<string>();
+    const plain = (t: string) =>
+      t.replace(/^((?:can now answer |no longer answers |answers )?)(\d{3})(, was (\d{3})|(?= |$))/, (all, verb, s, rest, was) => {
+        if (was) return `${verb}${s}${MEANS[s] ? ` (${MEANS[s]})` : ""}, was ${was}${MEANS[was] ? ` (${MEANS[was]})` : ""}`;
+        if (!MEANS[s] || seen.has(s)) return all;
+        seen.add(s);
+        return `${verb}${s} (${MEANS[s]})${rest}`;
+      });
+    const names = (us: Use[]) => us.map((u) => ({ ...u, screen: u.screen && (called(u.screen) ? `“${called(u.screen)}”` : u.screen) }));
+    return { ...i, changes: i.changes.map((c) => ({ ...c, text: plain(c.text), users: names(c.users) })), callers: names(i.callers), ...(i.shape ? { shape: i.shape.map(plain) } : {}) };
+  });
+}
 /** What an endpoint takes and answers, in words: for a new one there's nothing to compare it with. */
 export function shapeOf(c: Contract): string[] {
   const out: string[] = [];
@@ -264,7 +281,7 @@ export function shapeOf(c: Contract): string[] {
     const ts = Object.values(c.takes).filter((t) => t.from === from);
     if (ts.length) out.push(`takes ${ts.map(need).join(", ")}${from === "body" ? " in the body" : from === "address" ? " in the address" : ""}`);
   }
-  for (const a of c.answers) {
+  for (const a of [...c.answers].sort((x, y) => x.status.localeCompare(y.status, undefined, { numeric: true }))) {
     const keys = Object.keys(a.fields).filter((k) => k && !parentOf(k));
     const some = keys.slice(0, 12).map((k) => `${nameOf(k)} (${kindOf(a.fields[k].type)}${a.fields[k].optional ? ", may be missing" : ""})`);
     const list = a.fields[""]?.type.startsWith("list");

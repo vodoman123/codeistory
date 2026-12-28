@@ -7,12 +7,12 @@ import * as gitlog from "./gitlog.ts";
 import { acceptView, baseOf, type AcceptView } from "./accept.ts";
 import { loadReqs, twiceNumbered } from "./reqs.ts";
 import { agreedNow, appData, inChange, type AppData } from "./app.ts";
-import { apisOf, type ApiItem, type Apis } from "./api.ts";
+import { apisOf, type ApiItem, type Apis, inWords } from "./api.ts";
 import { beforeAfter, saysNow } from "./beforeafter.ts";
 import { changeRange } from "./card.ts";
 import { todos, type Todo } from "./questions.ts";
 import { settle } from "./reviewed.ts";
-import { coversOf, screensOf, type ScreenItem, type Screens } from "./screens.ts";
+import { coversOf, screensOf, type ScreenItem, type Screens, namesOfScreens } from "./screens.ts";
 import type { DB } from "./store.ts";
 import { branchTickets } from "./tickets.ts";
 import { elsewhere, elsewhereLine, type Elsewhere } from "./elsewhere.ts";
@@ -76,7 +76,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].join(" ") || r.why, because: r.criteria.filter((c) => c.state === "broken").flatMap((c) => c.because ?? []) })),
     built: d.reqs.filter((r) => theirs.has(r.id)).map((r) => ({ id: r.id, title: r.title, proved: r.proved, of: r.of, checked: r.checked })),
     screens,
-    api,
+    api: { ...api, items: inWords(api.items, namesOfScreens(repo)) },
     values: changedValues(repo, db, sha, loadReqs(repo).filter((r) => r.status !== "rejected").map((r) => ({ ...r, changed: covers.some((c) => c.id === r.id && c.changed) }))).sort((a, b) => Number(a.reqs.some((r) => r.changed)) - Number(b.reqs.some((r) => r.changed))).map((x) => ({ ...x, used: x.reqs.length ? usedBy(x) : "" })),
     stored: storedChanges(repo, sha),
     apiLine: apiLine(api),

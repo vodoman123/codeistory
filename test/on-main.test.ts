@@ -98,7 +98,7 @@ test("on main: what's sent back stays until it's put right, committed or not", a
   s.edit("src/server.js", "export default app;", LIST);
   await s.index();
   const [item] = (await view(s)).api.items;
-  assert.deepEqual(item.shape, ["answers 200 with a list of id (string)"]);
+  assert.deepEqual(item.shape, ["answers 200 (it worked) with a list of id (string)"]);
   s.using((db) => decideApi(s.dir, db, { subject: item.subject, print: item.print, decision: "sent back", note: "Say its size" }));
   assert.equal(await s.using((db) => noteSettled(s.dir, db)), false);
   commit(s, "answers");
