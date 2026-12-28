@@ -137,6 +137,10 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
   the part that putting the old code back doesn't undo. Read from SQL in the code or in `.sql` files, and from a Prisma
   schema; what a library's own calls do to a database isn't read. It also says when a table is written differently but
   nothing alters the one a database already has.
+- **Nobody has tried these together.** Two new endpoints, for different requirements, where one reads what the other saves
+  and no test was found that uses the second after the first: work marked done, then made free. Each side's tests pass
+  without it. Read from the SQL in the code and the addresses the tests ask for, so it says nothing about an endpoint no
+  test calls by its address, and doesn't look at how a new feature meets an older one.
 - **Values that changed in the code.** A limit, a price, how long something lasts, a switch: `DAYS is 365, was 14`, and
   whose code uses it. These needn't show on any screen, and tests rarely say them. There's nothing to agree to; **Not
   this** sends back the requirement it belongs to. Sample data, scripts and sizes in the layout aren't listed.

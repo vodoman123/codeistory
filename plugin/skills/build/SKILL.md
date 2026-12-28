@@ -50,7 +50,8 @@ evidence codeistory checks - not that the code was written. Use the `codeistory`
 4. Call `req` again. Any criterion `failing`: fix the code (not the test, unless the test was wrong) and loop.
    Any `unverified`: add the missing evidence and loop. Stop after three loops without progress and report
    what blocks it.
-5. If the change shows on a screen, run `cis before-after`. Then call `change`: it also reads what the API answers now. Undo what it lists under "Nobody asked for
+5. If the change shows on a screen, run `cis before-after`. Then call `change`: it also reads what the API answers now. Where it says no test tries two new features one after the other, work out what
+   should happen, and write that test; if the requirements don't say, ask the person. Undo what it lists under "Nobody asked for
    this", or tell the user why it's needed.
 6. When every criterion is verified: tell the user, list the evidence per criterion, and ask them to agree
    to the words, screens and API changes on the page (`cis serve`, then This change), or by running `cis reqs confirm <id>` in their own terminal. Never confirm it

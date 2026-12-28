@@ -9,7 +9,7 @@
 import { entryUrls } from "./mounts.ts";
 import { buildSearch } from "./search.ts";
 import { httpTestsByFn, linkHttpTests } from "./httptests.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import * as coverage from "./coverage.ts";
@@ -405,6 +405,7 @@ export async function build(
     repo,
     head: gitlog.head(repo) ?? "",
     indexed_at: String(Math.floor(Date.now() / 1000)),
+    indexed_run: randomUUID(),
     coverage_reports: stats.coverageReports,
     codeowners: rules.length ? "yes" : "no",
   });
