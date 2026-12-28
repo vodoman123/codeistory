@@ -110,7 +110,7 @@ function becauseOf(c: CriterionView): string | undefined {
   const ref = bad.old ? /^(.+?)'s version of /.exec(bad.text)?.[1] : null;
   if (!ref) return `${bad.text.replace(/\.$/, "")}.${said}`;
   const now = c.evidence.some((e) => e.kind === "test" && !e.old && e.ok);
-  return `The test that proved this on ${ref} fails with this change${now ? ", and the test was changed so that it passes" : ""}.${said}`;
+  return `The test that proved this on ${ref} fails with this change${!now ? "" : bad.setup ? ". The test itself reads the same: what it shares with other tests was changed" : ", and the test was changed so that it passes"}.${said}`;
 }
 
 const lower = (s: string) => s.replace(/\.$/, "").replace(/^./, (x) => x.toLowerCase());

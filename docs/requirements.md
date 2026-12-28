@@ -134,7 +134,7 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
 `fixes #7`), or the one a changed requirement came from. When none is named it says that, rather than guessing.
 
 - **Agreed, and doesn't hold now.** Criteria that fail, and flows that are gone. Each says which test shows it, what that test
-  stopped at, and whether the test was changed so that it passes.
+  stopped at, and whether the test, or only what it shares with other tests, was changed so that it passes.
 - **Nobody asked for this.** Screens that look different and endpoints that answer differently, with no requirement
   behind them whose words changed: either none covers it, or the one that does reads as it did.
 - **What's stored changes.** Tables made, altered, rebuilt, emptied or dropped, and rows a migration changes or deletes:

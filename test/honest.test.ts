@@ -349,3 +349,24 @@ test("proved: a shared setup changed under tests nobody edited: those that fail 
   assert.deepEqual([c.setup!.ran, c.setup!.tests], [1, []]);
   assert.match(setupLine(c.setup!, "main"), /with main's version, the 1 that ran still pass/);
 });
+
+test("proved: a test that reads the same and fails with the main branch's setup says so, and a person can settle it", async () => {
+  const s = await shop();
+  const set = (id: string) => `${TEST.split("test(")[0]}function theirs() {\n  return "${id}";\n}\ntest("R-001/A1 another person's item answers 403", () => {\n  assert.equal(deleteItem("bob", theirs()).status, 403);\n});\n`;
+  s.write("test/items.test.js", set("ann-1"));
+  s.git("add", "-A");
+  s.git("commit", "-qm", "theirs");
+  s.git("checkout", "-qb", "x");
+  // the rule is narrower now, and only what the test starts from follows it
+  s.edit("src/compare.js", 'id.startsWith(user + "-")', '!id.startsWith("zed-")');
+  s.write("test/items.test.js", set("zed-1"));
+  await s.index();
+  s.run();
+  s.read();
+  assert.deepEqual((await mainTests(s)).failed, ["R-001/A1"]);
+  assert.match(s.a1().says, /if it's right with the test setup as it is here, agree to R-001 again/);
+  const d = await s.using((db) => appData(s.dir, db));
+  assert.match(d.reqs[0].criteria[0].because!, /fails with this change\. The test itself reads the same: what it shares with other tests was changed\./);
+  s.using((db) => R.setStatus(s.dir, db, "R-001", "confirmed"));
+  assert.equal(s.a1().state, "verified", s.a1().says);
+});

@@ -519,8 +519,8 @@ function basisOf(r: Req, c: Criterion, infos: FlowInfo[], shots: Shot[], repo: s
 export type CriterionState = "verified" | "failing" | "unverified";
 export interface CriterionView extends Criterion {
   state: CriterionState;
-  /** blocks: until this is settled the criterion isn't verified, whatever else passed. old: about the base branch's version of a test. said: what a failed test said. */
-  evidence: { kind: "test" | "model" | "metric" | "alert" | "capture"; text: string; at?: string; ok: boolean | null; blocks?: boolean; old?: boolean; said?: string }[];
+  /** blocks: until this is settled the criterion isn't verified, whatever else passed. old: about the base branch's version of a test. setup: that test reads the same here, and what it shares was changed. said: what a failed test said. */
+  evidence: { kind: "test" | "model" | "metric" | "alert" | "capture"; text: string; at?: string; ok: boolean | null; blocks?: boolean; old?: boolean; setup?: boolean; said?: string }[];
   modelOnly: boolean; // a model's reading says it holds, and nothing codeistory ran does
 }
 export interface ReqView extends Omit<Req, "criteria"> {
@@ -670,7 +670,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
         const old = ran ? changedSince(baseRun!, now, uses) : null;
         const its = `${base.ref}'s version of ${t.name}`;
         if (ran && !old && ran.outcome === "pass") ev.push({ kind: "test", text: `${its} passed too`, at, ok: true });
-        else if (ran && !old && ran.outcome === "fail") ev.push({ kind: "test", text: `${its} failed, and the criterion's words haven't changed. If they should, change them; if the new test is right, agree to ${r.id} again`, at, ok: false, old: true, ...(ran.said ? { said: ran.said } : {}) });
+        else if (ran && !old && ran.outcome === "fail") ev.push({ kind: "test", text: `${its} failed, and the criterion's words haven't changed. If they should, change them; if ${t.how === "same" ? "it's right with the test setup as it is here" : "the new test is right"}, agree to ${r.id} again`, at, ok: false, old: true, ...(t.how === "same" ? { setup: true } : {}), ...(ran.said ? { said: ran.said } : {}) });
         else if (t.how !== "same") ev.push({ kind: "test", text: `${its} ${ran && !old ? "failed to start here: check the new test still checks the same thing, then agree to " + r.id + " again" : `hasn't run: the test was ${t.how === "gone" ? "removed" : "changed"} here (cis reqs verify --base)`}`, at, ok: null, blocks: true, old: true });
       }
       const v = verdicts.get(r.id, c.id, basisOf(r, c, infos, reqShots, repo)) as { verdict: string; reason: string; citations: string; model: string } | undefined;
@@ -781,7 +781,9 @@ export function setStatus(repo: string, db: DB, id: string, status: Status): Req
     const infos = found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x);
     // the words, what carries them out, and any test that was changed on the way (src/agreed.ts)
     const base = baseOf(repo);
-    const tests = Object.fromEntries(changedTests(repo, db, base, [r], new Map()).filter((t) => t.how !== "same").map((t) => [t.key.split("/")[1], t.now]));
+    // one that reads the same counts as looked at only once it has failed: that's what the person was shown
+    const failed = new Set((loadBaseResults(repo, base)?.results ?? []).filter((x) => x.outcome === "fail").map((x) => `${x.key} ${x.file} ${x.name} ${x.body}`));
+    const tests = Object.fromEntries(changedTests(repo, db, base, [r], new Map()).filter((t) => t.how !== "same" || failed.has(`${t.key} ${t.file} ${t.name} ${t.body}`)).map((t) => [t.key.split("/")[1], t.now]));
     const old = reqAt(repo, base.sha, r.path);
     agree(repo, r, [...new Set(found.map((f) => f.name))], tests, old?.status === "confirmed" ? wordsOf(old) : {});
     r.confirmed = { date: new Date().toISOString().slice(0, 10), hash: createHash("sha1").update(infos.map((i) => i.hash).join(",")).digest("hex").slice(0, 16) };
