@@ -194,8 +194,8 @@ export function ticketsOf(db: DB, sha: string): TicketRef[] {
   ).map((r) => ({ key: r.key, how: r.how, title: r.title, url: r.url, labels: r.labels ? JSON.parse(r.labels) : [] }));
 }
 
-/** Tickets for the current branch: references in its branch name and commits, and its open PR if `gh` knows it. */
-export async function branchTickets(repo: string, db: DB, base: string): Promise<TicketRef[]> {
+/** Tickets for the current branch: references in its branch name and commits, and its open PR if `gh` knows it (unless `offline`). */
+export async function branchTickets(repo: string, db: DB, base: string, offline = false): Promise<TicketRef[]> {
   const branch = gitlog.currentBranch(repo) ?? "";
   const msgs = gitlog.git(repo, ["log", "--format=%s%n%b", `${base}..HEAD`], false);
   const r = parseRefs("", `${branch.replace(/[/_]/g, " ")}\n${msgs}`);
@@ -206,7 +206,7 @@ export async function branchTickets(repo: string, db: DB, base: string): Promise
     const t = known.get(key) as any;
     out.push({ key, how, title: t?.title ?? null, url: t?.url ?? null, labels: t ? JSON.parse(t.labels) : [] });
   };
-  if (branch && githubRepo(repo)) {
+  if (!offline && branch && githubRepo(repo)) {
     try {
       const { stdout } = await exec("gh", ["pr", "view", branch, "--json", "number,title,body,url,closingIssuesReferences"], { cwd: repo });
       const pr = JSON.parse(stdout);
