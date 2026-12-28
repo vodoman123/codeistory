@@ -834,12 +834,7 @@ main{flex:1;min-height:0;display:flex}
     var open = v.todos.filter(function (x) { return !x.done; });
     right.appendChild(el("div", "sec", "From your answers · " + open.length + " to do"));
     if (!v.todos.length) right.appendChild(el("p", "muted", qs.length ? "Answer the questions; fixes and missing tests land here." : "Nothing: your answers kept the code as it is."));
-    v.todos.forEach(function (x) {
-      var row = el("div", "todo"), tag = el("span", "tag2", x.kind === "fix" ? "Fix" : x.kind === "test" ? "Test to add" : "Remove");
-      add(row, el("span", x.done ? "muted" : "", x.done ? "✓" : "○"), add(el("div"), el("div", null, x.text), el("small", null, (x.req ? x.req + " · " : "") + x.why)), tag);
-      if (x.done) row.style.opacity = ".55";
-      right.appendChild(row);
-    });
+    v.todos.forEach(function (x) { right.appendChild(todoRow(x)); });
     var ids = []; open.forEach(function (x) { var id = x.req && x.req.split("/")[0]; if (id && ids.indexOf(id) < 0) ids.push(id); });
     var b = BUILD && BUILD.build;
     if (b && b.status === "running") {
@@ -858,6 +853,23 @@ main{flex:1;min-height:0;display:flex}
   // ---------------------------------------------------------------- what this branch changes: words and screens
   var drafts = {}; // what's being typed, kept while the page redraws
   /** Agree, or say what's wrong. After an answer, a way to change it. */
+  /** One to-do, with its ticket or a way to make one. */
+  function todoRow(x) {
+    var row = el("div", "todo"), tag = el("span", "tag2", x.kind === "fix" ? "Fix" : x.kind === "test" ? "Test to add" : "Remove"), sm = el("small", null, (x.req ? x.req + " · " : "") + x.why), right = el("span");
+    if (x.ticket) {
+      var a = el("a", null, x.ticket.key + " " + x.ticket.status); if (/^https?:/.test(x.ticket.url)) { a.href = x.ticket.url; a.target = "_blank"; a.rel = "noopener"; }
+      add(sm, document.createTextNode(" · "), a);
+    }
+    add(right, tag);
+    if (!x.ticket && !x.done) {
+      var mk = el("button", "btn ghost sm", "Create a ticket"); mk.title = "In the tracker this repo uses";
+      mk.onclick = function () { mk.disabled = true; api("/api/todo/ticket", { id: x.id }).then(function (w) { toast("Created " + w.source + " " + w.key); load(route); }, function (e) { mk.disabled = false; toast("No ticket: " + e.message); }); };
+      right.insertBefore(mk, tag);
+    }
+    add(row, el("span", x.done ? "muted" : "", x.done ? "✓" : "○"), add(el("div"), el("div", null, x.text), sm), right);
+    if (x.done) row.style.opacity = ".55";
+    return row;
+  }
   function answerRow(key, st, by, agree, back) {
     var box = el("div", "answer");
     function ask() {
@@ -1011,6 +1023,7 @@ main{flex:1;min-height:0;display:flex}
       });
       var lost = A.unread.filter(function (u) { return u.touched; });
       if (S.unread.length || lost.length) { section("Couldn't be compared"); lost.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", "ep", u.endpoint)), el("div", "muted", "Its code changed. " + u.why))); }); S.unread.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", null, u.screen)), el("div", "muted", u.what))); }); }
+      if (v.todos.length) { section("To do", "What was sent back or decided, until the code shows it's done."); v.todos.forEach(function (x) { w.appendChild(todoRow(x)); }); }
       if (S.same.length) w.appendChild(el("div", "folded", (S.items.length || S.unread.length ? "" : "All ") + S.same.length + " screen" + (S.same.length === 1 ? " looks" : "s look") + " the same" + (S.opened ? " when opened" : "") + ": " + S.same.join(", ") + "." + (S.leftOut ? " " + S.leftOut : "") + (S.opened ? " Anything that only shows after a click or a tap wasn't looked at." : "")));
       if (A.state === "old") w.appendChild(el("p", "live", "Reading what the API answers"));
       else if (v.apiLine) w.appendChild(el("div", "folded", v.apiLine));

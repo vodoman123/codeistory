@@ -60,7 +60,9 @@ export function withCriteria(body: string, criteria: string[]): string {
     const rest = end ? after.slice(end.index) : "";
     return `${body.slice(0, start)}${replaceItems(section, criteria) ?? `${section.trimEnd()}\n\n${list}\n${rest ? "\n" : ""}`}${rest}`;
   }
-  return replaceItems(body, criteria, true) ?? `${body.trimEnd()}${body.trim() ? "\n\n" : ""}## Acceptance criteria\n\n${list}\n`;
+  const checked = replaceItems(body, criteria, true);
+  if (checked !== null || !criteria.length) return checked ?? body;
+  return `${body.trimEnd()}${body.trim() ? "\n\n" : ""}## Acceptance criteria\n\n${list}\n`;
 }
 
 const adfList = (items: string[]) => ({ type: "bulletList", content: items.map((c) => ({ type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: c }] }] })) });
@@ -81,7 +83,7 @@ export function adfWithCriteria(doc: any, criteria: string[]): any {
     let j = i + 1;
     while (j < content.length && content[j].type !== "heading") j++;
     content.splice(i + 1, j - i - 1, ...adfItems(content.slice(i + 1, j), criteria));
-  } else content.push({ type: "heading", attrs: { level: 3 }, content: [{ type: "text", text: "Acceptance criteria" }] }, adfList(criteria));
+  } else if (criteria.length) content.push({ type: "heading", attrs: { level: 3 }, content: [{ type: "text", text: "Acceptance criteria" }] }, adfList(criteria));
   return { type: "doc", version: 1, content };
 }
 /** Markdown-ish comment text as ADF: a paragraph per line, list lines as a list. */
@@ -213,9 +215,8 @@ function jiraWriter(src: SourceConfig, env: Env, f: Fetch): Writer {
     create: async (title, outcome, cs) => {
       const project = jiraProject(src);
       if (!project) throw new UserError('jira: set "project" (its key) to create issues');
-      const fields: any = { project: { key: project }, summary: title, issuetype: { name: src.issueType ?? "Story" }, description: adfWithCriteria(outcome, src.acceptanceField ? [] : cs) };
-      if (src.acceptanceField) fields[src.acceptanceField] = { type: "doc", version: 1, content: [adfList(cs)] };
-      if (src.acceptanceField) fields.description = adfOf(outcome);
+      const fields: any = { project: { key: project }, summary: title, issuetype: { name: src.issueType ?? (cs.length ? "Story" : "Task") }, description: src.acceptanceField || !cs.length ? adfOf(outcome) : adfWithCriteria(outcome, cs) };
+      if (src.acceptanceField && cs.length) fields[src.acceptanceField] = { type: "doc", version: 1, content: [adfList(cs)] };
       const i = await call(f, "POST", `${base}/rest/api/3/issue`, h, { fields });
       return { key: i.key, url: `${base}/browse/${i.key}`, id: i.key };
     },
@@ -265,8 +266,8 @@ function azureWriter(src: SourceConfig, env: Env, f: Fetch): Writer {
     create: async (title, outcome, cs) => {
       const w = await patch(`${base}/workitems/$${encodeURIComponent(src.issueType ?? "User Story")}?api-version=7.0`, [
         { op: "add", path: "/fields/System.Title", value: title },
-        { op: "add", path: "/fields/System.Description", value: `<p>${esc(outcome)}</p>` },
-        { op: "add", path: ac, value: htmlList(cs) },
+        { op: "add", path: "/fields/System.Description", value: htmlOf(outcome) },
+        ...(cs.length ? [{ op: "add", path: ac, value: htmlList(cs) }] : []),
       ]);
       return { key: `AB#${w.id}`, url: `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_workitems/edit/${w.id}`, id: String(w.id) };
     },

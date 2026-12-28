@@ -7,8 +7,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { build } from "../src/indexer.ts";
 import { connect } from "../src/store.ts";
+import { sendBack } from "../src/accept.ts";
+import { renderTodos, todos } from "../src/questions.ts";
 import { loadReqs, saveReq, newReq } from "../src/reqs.ts";
-import { criteriaOf, detectSources, pushRequirement, renderSync, syncRequirements } from "../src/trackers.ts";
+import { criteriaOf, detectSources, pushRequirement, pushTodo, renderSync, syncRequirements } from "../src/trackers.ts";
 import { adfWithCriteria, htmlWithItems, withCriteria } from "../src/tracker-write.ts";
 import { adfText } from "../src/trackers.ts";
 
@@ -314,5 +316,35 @@ test("sync: a requirement last synced by an older version keeps what it said her
   await syncRequirements(r, db, opts);
   assert.equal(loadReqs(r)[0].title, "Edited there");
   assert.match(loadReqs(r)[0].notes, /Here it said: title: Edited here/);
+  db.close();
+});
+
+test("a to-do gets a ticket when asked: linked to what it's for, never imported back, its status kept", async () => {
+  const r = repo(["start"]);
+  await build(r);
+  const db = connect(r);
+  const h = hub([issue(1, "Pay", "Shoppers pay.\n\n## Acceptance criteria\n- Card works well")]);
+  const opts = { env: { GITHUB_TOKEN: "t" }, fetch: h.fake, gh: () => true };
+  const sync = async () => (await syncRequirements(r, db, opts))[0];
+  await sync();
+  sendBack(r, db, "R-001", "The total is cut off on a phone");
+  const [t] = todos(r, db);
+  assert.deepEqual([t.kind, t.text, t.done, t.ticket], ["fix", "R-001: The total is cut off on a phone", false, null]);
+  assert.match(renderTodos([t]), new RegExp(`\\[${t.id}\\][\\s\\S]*cis todo push <id>`));
+  assert.equal(h.issues.length, 1, "nothing is created until someone asks");
+
+  const w = await pushTodo(r, db, t.id, opts);
+  assert.equal(w.key, "#2");
+  assert.equal(h.issues[1].body, "R-001: The total is cut off on a phone\n\nWhy: sent back.\n\nPart of R-001 Pay (#1).");
+  await assert.rejects(pushTodo(r, db, t.id, opts), /already github #2/);
+  await assert.rejects(pushTodo(r, db, "fix-00000000", opts), /no to-do/);
+  assert.equal(todos(r, db)[0].ticket!.key, "#2");
+
+  // it's work, not something someone asked for: a sync keeps its status and makes no requirement of it
+  let s = await sync();
+  assert.deepEqual([s.created, loadReqs(r).length], [[], 1]);
+  h.issues[1].state = "closed";
+  s = await sync();
+  assert.deepEqual([s.updated, todos(r, db)[0].ticket!.status, todos(r, db)[0].done], [[t.id], "closed", false], "closed there isn't done here");
   db.close();
 });

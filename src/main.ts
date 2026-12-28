@@ -616,6 +616,12 @@ export async function main(argv: string[]): Promise<number> {
       const Q = await import("./questions.ts");
       await initParsers();
       const db = connect(repo);
+      if (cmd === "todo" && rest[0] === "push") {
+        if (!rest[1]) throw new UserError("cis todo push <id> [--to github|gitlab|jira|linear|azure]");
+        const w = await (await import("./trackers.ts")).pushTodo(repo, db, rest[1], { to: values.to });
+        print(`${w.item} is now ${w.source} ${w.key}: ${w.url}`);
+        return 0;
+      }
       if (cmd === "todo") {
         const t = Q.todos(repo, db);
         if (values.json) printJson(t);

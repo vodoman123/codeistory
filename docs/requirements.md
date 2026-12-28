@@ -176,7 +176,10 @@ Sync goes both ways:
   own, so its status is right; one that can't be found is named.
 - **Nothing is cut short in silence.** Up to 500 tickets are read from a source (`"limit"` changes that), and the sync
   says when there are more. When a tracker asks to slow down, short waits are waited out and long ones are said.
-- **New tickets** only when you ask: `cis reqs push R-014 [--to jira]`.
+- **New tickets** only when you ask: `cis reqs push R-014 [--to jira]` for a requirement, and **Create a ticket** on a
+  to-do (a screen you sent back, a missing test), or `cis todo push <id>`. A to-do's ticket says which requirement and
+  ticket it's part of, is kept in `reqs/tickets/`, and isn't imported back as a requirement. The tracker owns its
+  status; whether it's done is what the code shows, so closing the ticket doesn't tick the to-do off.
 
 `cis reqs import --dry-run` shows what would be written and changes nothing. `"write": false` on a source keeps
 it read-only, `"comment": false` turns off the status comment. To choose sources yourself instead of detection,
