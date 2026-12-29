@@ -313,7 +313,8 @@ async function dataOf(repo: string, db: DB, opts: { app?: string }): Promise<App
   for (const r of reqs) counts[r.state]++;
   const N = await import("./newproject.ts");
   const j = N.loadJourneys(repo);
-  const states = new Map(reqs.map((r) => [r.id, r.state as string]));
+  // built and proved, and waiting for a person: there's nothing left to build
+  const states = new Map(reqs.map((r) => [r.id, r.state === "needs" && r.of > 0 && r.proved === r.of ? "done" : (r.state as string)]));
   const inTrack = reqs.filter((r) => j?.journeys.some((x) => x.reqs.includes(r.id)));
   let ready = null;
   if (j) {

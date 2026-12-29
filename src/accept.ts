@@ -78,6 +78,7 @@ export interface AcceptView {
   about: { id: "Title" | "Outcome"; words: Word[] }[]; // when those changed
   removed: { id: string; text: string }[];
   unchanged: AppCriterion[];
+  since: { id: string; words: Word[]; reworded: boolean }[]; // of what's new here, what came after a person agreed to the rest of it
   newAgreed: boolean; // what's new here is agreed to; what was there before can still wait
   waiting: { id: string; words: Word[] }[]; // the same as on the base, where nobody agreed to them either: against what was last agreed
   sentBack: { at: string; note: string } | null;
@@ -115,7 +116,14 @@ export async function acceptView(repo: string, db: DB, id: string, data?: { reqs
   const shown = new Set([...changed, ...removed, ...about].map((x) => x.id.toLowerCase()));
   const last = loadAgreed(repo).get(id)?.words ?? {}, words = wordsOf(req as unknown as Req);
   const waiting = req.unagreed.filter((k) => !shown.has(k.toLowerCase())).map((k) => ({ id: k === "title" ? "Title" : k === "outcome" ? "Outcome" : k, words: wordDiff(last[k] ?? "", words[k] ?? "") }));
-  return { req, base, about, changed, removed, unchanged: unchanged.filter((c) => !waiting.some((x) => x.id === c.id)), waiting, newAgreed: shown.size > 0 && !!req.agreedBy && !req.unagreed.some((k) => shown.has(k.toLowerCase())), sentBack: sentBackOf(repo, db, id, req.hash) };
+  // agreed to here, and more came: against what they agreed to, not against the main branch
+  const key = (id: string) => (id === "Title" || id === "Outcome" ? id.toLowerCase() : id);
+  const fresh = [...shown].filter((k) => req.unagreed.some((u) => u.toLowerCase() === k));
+  const was = old ? wordsOf(old) : {};
+  // agreed here: the rest of what's new is, or what was agreed isn't what the main branch says
+  const here = !!req.agreedBy && (fresh.length < shown.size || fresh.some((k) => Object.keys(last).some((x) => x.toLowerCase() === k && last[x] !== was[x])));
+  const since = !here || !fresh.length ? [] : [...changed, ...removed, ...about].filter((x) => fresh.includes(x.id.toLowerCase())).map((x) => ({ id: x.id, words: wordDiff(last[key(x.id)] ?? "", words[key(x.id)] ?? ""), reworded: last[key(x.id)] !== undefined }));
+  return { req, base, since, about, changed, removed, unchanged: unchanged.filter((c) => !waiting.some((x) => x.id === c.id)), waiting, newAgreed: shown.size > 0 && !!req.agreedBy && !req.unagreed.some((k) => shown.has(k.toLowerCase())), sentBack: sentBackOf(repo, db, id, req.hash) };
 }
 
 interface Sent {

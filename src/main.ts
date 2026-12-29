@@ -511,8 +511,9 @@ export async function main(argv: string[]): Promise<number> {
           const B = await import("./basetests.ts");
           const base = B.baseOf(repo);
           const b = await B.runBaseTests(repo, db, base, R.loadReqs(repo), (await import("./agreed.ts")).loadAgreed(repo), { setup: true });
-          if (!values.json) print(b.ran || b.note ? `Ran ${base.ref}'s version of ${b.ran} test${b.ran === 1 ? "" : "s"} this branch changes: ${[`${b.passed} passed`, ...(b.failed.length ? [`failed for ${b.failed.join(", ")}`] : []), ...(b.unstarted.length ? [`couldn't start for ${b.unstarted.join(", ")}`] : [])].join("; ")}${b.note ? ` (${b.note})` : ""}.` : `None of the tests behind criteria this branch leaves as they were was edited.`);
-          if (!values.json && b.setup) print(B.setupLine(b.setup, base.ref));
+          if (!values.json && !b.ran && b.note) print(`${base.ref}'s version of the tests this branch changes couldn't be run: ${b.note}. What earlier runs said is kept.`);
+          else if (!values.json) print(b.ran || b.note ? `Ran ${base.ref}'s version of ${b.ran} test${b.ran === 1 ? "" : "s"} this branch changes: ${[`${b.passed} passed`, ...(b.failed.length ? [`failed for ${b.failed.join(", ")}`] : []), ...(b.unstarted.length ? [`couldn't start for ${b.unstarted.join(", ")}`] : [])].join("; ")}${b.note ? ` (${b.note})` : ""}.` : `None of the tests behind criteria this branch leaves as they were was edited.`);
+          if (!values.json && b.setup?.ran) print(B.setupLine(b.setup, base.ref));
         }
         const work = R.verdictWork(repo, db, { app: values.app, limit: limit ?? 20 });
         if (values.json) printJson(work);
@@ -580,9 +581,10 @@ export async function main(argv: string[]): Promise<number> {
       if (!d.track) throw new UserError("no build track: projects started with cis new have one (reqs/journeys.json)");
       const n = d.track.next;
       const r = n ? d.reqs.find((x) => x.id === n.id) : null;
+      const waits = d.reqs.filter((x) => x.state === "needs").length;
       if (values.json) printJson({ next: n, req: r ?? null, sentBack: d.track.sentBack });
       else if (d.track.sentBack.length) print([`Sent back, to put right first:`, ...d.track.sentBack.map((t) => `  ${t.text}`), ...(r ? ["", `Then ${r.id} ${r.title}: ${r.why}. Build it: /codeistory:build ${r.id}`] : [])].join("\n"));
-      else print(n && r ? `${r.id} ${r.title} (${n.journey}): ${r.why}. Build it: /codeistory:build ${r.id}` : "Every requirement is proved. Next: cis launch.");
+      else print(n && r ? `${r.id} ${r.title} (${n.journey}): ${r.why}. Build it: /codeistory:build ${r.id}` : `Every requirement is proved.${waits ? ` ${waits === 1 ? "One waits" : `${waits} wait`} for a person to accept the change: cis serve, then This change.` : " Next: cis launch."}`);
       return 0;
     }
     case "import": {

@@ -70,11 +70,11 @@ export function differing(a: Record<string, string>, b: Record<string, string>):
 }
 
 /** Every answer on file, oldest first. One that can't be read says nothing. */
-function records<T extends { kind: string; subject: string; at: string }>(repo: string, kind: T["kind"]): T[] {
+function records<T extends { kind: string; subject: string; at: string }>(repo: string, kind: T["kind"], but?: Set<string>): T[] {
   const all: T[] = [];
   let names: string[] = [];
   try {
-    names = readdirSync(join(repo, AGREED_DIR)).filter((f) => f.endsWith(".json"));
+    names = readdirSync(join(repo, AGREED_DIR)).filter((f) => f.endsWith(".json") && !but?.has(f));
   } catch {}
   for (const n of names) {
     try {
@@ -181,6 +181,13 @@ export const recordApi = (repo: string, a: Omit<ApiAnswer, "kind" | "by" | "at">
 export function recordPutRight(repo: string, about: { kind: "screen" | "api"; subject: string; note: string }): string {
   const was = (about.kind === "screen" ? loadScreenAnswers(repo) : loadApiAnswers(repo)).get(about.subject)?.last;
   return write(repo, { kind: about.kind, subject: about.subject, for: was?.for ?? [], decision: "put right", note: about.note, by: who(repo), at: after(was?.at) } as unknown as ApiAnswer);
+}
+
+/** The screens and endpoints a person has answered since this commit, each with that answer. */
+export function answeredSince(repo: string, sha: string): Map<string, ScreenAnswer | ApiAnswer> {
+  const had = new Set((gitlog.tryGit(repo, ["ls-tree", "--name-only", sha, `${AGREED_DIR}/`]) ?? "").split("\n").map((p) => p.split("/").pop()!));
+  const said = (a: ScreenAnswer | ApiAnswer) => a.decision === "agreed" || a.decision === "sent back";
+  return new Map([...records<ScreenAnswer>(repo, "screen", had), ...records<ApiAnswer>(repo, "api", had)].filter(said).map((a) => [`${a.kind} ${a.subject}`, a]));
 }
 
 /** What's agreed now, by requirement. */

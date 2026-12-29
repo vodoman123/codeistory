@@ -320,7 +320,7 @@ export async function runBaseTests(repo: string, db: DB, base: BaseRef, reqs: Re
     }
     if (onSetup.length) out.setup = { files: on.files, tests: onSetup };
     mkdirSync(join(repo, ".codeistory"), { recursive: true });
-    if (out.results.length || onSetup.length || existsSync(join(repo, FILE))) writeFileSync(join(repo, FILE), JSON.stringify(out));
+    if (out.results.length || onSetup.length || (existsSync(join(repo, FILE)) && results.length)) writeFileSync(join(repo, FILE), JSON.stringify(out));
     const keys = (o: string) => [...new Set(out.results.filter((r) => r.outcome === o).map((r) => r.key))];
     const names = (xs: { file: string; name: string }[]) => new Set(xs.map((r) => `${r.file}::${r.name}`)).size;
     return { ran: names(out.results), setup: apart.length ? { files: on.files, tests: onSetup, ran: names(apart.filter((t) => resultsOf(results, t).length)) } : null, passed: new Set(out.results.filter((r) => r.outcome === "pass").map((r) => `${r.file}::${r.name}`)).size, unstarted: keys("couldn't run"), failed: out.results.filter((r) => r.outcome === "fail").map((r) => r.key), note: note ?? (out.results.length < edited.length ? `${edited.length - out.results.length} of ${base.ref}'s tests gave no result` : null) };

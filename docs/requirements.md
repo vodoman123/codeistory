@@ -127,7 +127,13 @@ on the pull request is what says who agreed.
 
 **This change** in `cis serve` (`cis change` in the terminal, the `change` tool for an agent) lists what a branch does:
 
-It opens with what a person has to settle before the change goes out: agreed rules whose test was changed, questions the
+When something a person answered on the branch isn't as it was then, that comes first, under **Back for you to check**: what they
+sent back and is different now, with their own words and (on the machine they answered on) the picture they answered beside the
+new one; what they decided and is built; and what they had agreed to and changed since, with the rules that are new or reworded
+since told apart from the rest. "Yes, it's right now" agrees and takes what they asked for off the list; "Agree, but that's
+still to do" leaves it there.
+
+Then what a person has to settle before the change goes out: agreed rules whose test was changed, questions the
 builder marked as urgent, and changes to data that's already stored. Apart from those, what isn't finished: rules that don't
 hold, things sent back or decided that aren't built. That nobody has agreed to something yet is on neither list: it's counted
 below them.

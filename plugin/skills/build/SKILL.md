@@ -19,7 +19,7 @@ reqs_verify_work), `reqs verdict --record <file>` (verdicts). `cis <command> --h
    your next instruction: do that first.
    A line under `## Decided` is what the person answered to a question left open. Unless it says **Leave it as it is**, it's
    work: write the criterion that says it, build it, and test it like any other. Then end the line with an arrow and that
-   criterion: `… (Pat, 2026-05-04) → A6`. It leaves the person's list once A6 is proved. Change nothing else in the line.
+   criterion: `… (Pat, 2026-05-04) → A6`. Name every criterion that says it (`→ A6, A7`). It leaves the person's list once they're proved. Change nothing else in the line.
    Call `change` too: a screen or endpoint marked "sent back" has the person's reason, and that's your instruction as well.
 3. If the requirement is `inferred` or `rejected`, stop and ask: inferred ones need a person to confirm them
    first; rejected ones describe behaviour that should be removed - confirm that's the job.
@@ -41,7 +41,7 @@ reqs_verify_work), `reqs verdict --record <file>` (verdicts). `cis <command> --h
    may be empty: check there's something in it first.
    Don't edit or remove a test for a criterion whose words aren't changing: the main branch's version is run as well,
    and has to pass: `cis reqs verify --base` runs it. If it can't, the words are what should change, and that's the
-   person's decision. One exception: something the person decided puts new text where an old test matches the exact words,
+   person's decision. One exception: something the person decided or sent back puts new text where an old test matches the exact words,
    and the criterion still holds. Change only that match, leave the words alone, and tell the user which decision made you:
    the page asks them to agree to that test. For a criterion whose words did change, the test has to change too: until it does, a pass is about
    the old words and doesn't count.
