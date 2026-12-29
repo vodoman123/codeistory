@@ -194,7 +194,10 @@ main{flex:1;min-height:0;display:flex}
 @media (max-width:900px){.ba{grid-template-columns:1fr}}
 .change h2.grp{font-size:18px;margin:40px 0 2px;padding-top:22px;border-top:1px solid var(--line)}
 .change h2.bad{color:var(--red)}
-.change .chg{margin-top:20px}
+.change .chg{margin-top:20px}.change .chg.rule{margin-top:14px}.change .chg.rule .link{font-size:12.5px;color:var(--text-3)}.chips[hidden]{display:none}
+.tdiff{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.6;margin:6px 0}.tdiff del,.tdiff ins{display:block;text-decoration:none;background:none}.tdiff del{color:var(--red)}.tdiff ins{color:var(--green)}
+.settle{margin:18px 0 6px;padding:14px 18px;border:1px solid var(--line);border-radius:10px}.settle ol{margin:8px 0;padding-left:20px;line-height:1.7}.settle .link{text-align:left}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;margin-top:16px}.tile{display:flex;flex-direction:column;gap:3px;text-align:left;padding:0 0 10px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:none;font:inherit;font-size:13px;color:inherit;cursor:pointer}.tile[aria-expanded=true]{outline:2px solid var(--accent)}.tile.done{opacity:.65}.tile b,.tile .cwhy{padding:0 10px}.tpic{display:block;aspect-ratio:1/.62;overflow:hidden;border-bottom:1px solid var(--line);margin-bottom:6px}.tpic img{width:100%;height:100%;object-fit:cover;object-position:top;display:block}
 .short{list-style:none;margin:16px 0 0;padding:0;font-size:14px}.short li{padding:4px 0}
 .link{background:none;border:0;padding:0;font:inherit;font-weight:600;color:var(--accent);cursor:pointer;text-align:left}
 .change h3.part{font-size:15px;margin:28px 0 2px}.change h3.part .muted{font-weight:400;font-size:13px}.tried{margin:6px 0;padding-left:18px;line-height:1.6}.tried .bad{color:var(--red)}.tech{margin-top:40px;padding-top:22px;border-top:1px solid var(--line)}.tech summary{cursor:pointer;font-size:14px}.tech summary b{font-size:18px}.tech h3{font-size:15px;margin:26px 0 2px}
@@ -328,6 +331,12 @@ main{flex:1;min-height:0;display:flex}
   function provedText(r) { return !r.proved && r.of && !r.checked ? "not checked yet: no test results" : r.proved + " of " + r.of + " proved"; }
   // where someone is asked to agree: a passing test says it works as written, not that it's what they want
   function testedText(r) { return !r.proved ? provedText(r) : r.proved === r.of ? (r.of === 1 ? "its rule passes" : "all " + r.of + " rules pass") + " a test" : r.proved + " of " + r.of + " rules pass a test"; }
+  /** The same, naming the rules that don't when they're few: a count alone leaves someone looking for them. */
+  function testedSays(r, ids) {
+    var t = testedText(r), not = r.criteria.filter(function (c) { return c.state !== "done"; }).map(function (c) { return c.id; });
+    if (!r.proved || r.proved === r.of || not.length !== r.of - r.proved || not.length > 4) return t;
+    return t + "; " + not.map(function (id) { return id + (ids.indexOf(id) >= 0 ? ": its test was changed here" : " doesn't yet"); }).join(", ");
+  }
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
   function state(s, why) { var e = el("span", "state st-" + s, s === "progress" && /^not built yet/.test(why || "") ? "Not built" : WORDS[s]); if (why) e.title = why; return e; }
   function toast(t) { var x = $("toast"); x.textContent = t; x.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(function () { x.style.display = "none"; }, 2600); }
@@ -971,7 +980,7 @@ main{flex:1;min-height:0;display:flex}
     var p = el("details", "cwhy also"); p.appendChild(el("summary", null, "Also changes " + there.length + (there.length === 1 ? " screen" : " screens") + ", shown under another requirement"));
     there.forEach(function (i) {
       var go = el("button", "btn ghost sm", i.called || i.screen);
-      go.onclick = function () { [].forEach.call(document.querySelectorAll(".chg[data-screen]"), function (c) { if (c.dataset.screen === i.subject) { c.style.scrollMarginTop = "70px"; c.scrollIntoView(); } }); };
+      go.onclick = function () { [].forEach.call(document.querySelectorAll('.tile[aria-expanded="false"]'), function (t) { if (t.dataset.tile === i.subject) t.click(); }); [].forEach.call(document.querySelectorAll(".chg[data-screen]"), function (c) { if (c.dataset.screen === i.subject) { c.style.scrollMarginTop = "70px"; c.scrollIntoView(); } }); };
       add(p, add(el("div"), go, document.createTextNode(" under " + i.asked[0])));
     });
     return p;
@@ -1061,7 +1070,9 @@ main{flex:1;min-height:0;display:flex}
     if (retested && retested.length) w.appendChild(el("p", "muted", retested.join(", ") + (retested.length === 1 ? "'s test was" : "' tests were") + " changed here: see the top of the page. Agree covers the new test too."));
     v.about.forEach(function (c) { w.appendChild(diffLine(c.id, c.words.length === 1 && c.words[0].op === "+" ? "New" : "Changed", c.words)); });
     v.changed.forEach(function (c) {
-      var b = diffLine(c.id, c.kind === "added" ? "Added" : "Changed", c.words, c.after.why);
+      var fine = c.after.proof.length && c.after.proof.every(function (p) { return p.kind !== "test" || p.ok === true; }), ch = chipsOf(c.after);
+      var b = diffLine(c.id, c.kind === "added" ? "Added" : "Changed", c.words, fine && ch ? null : c.after.why); b.classList.add("rule");
+      if (fine && ch) { var pb = el("button", "link cwhy", c.after.why); pb.title = "What proves it"; pb.setAttribute("aria-expanded", "false"); ch.hidden = true; pb.onclick = function () { ch.hidden = !ch.hidden; pb.setAttribute("aria-expanded", ch.hidden ? "false" : "true"); }; b.firstChild.appendChild(pb); }
       // screens have their pictures below; what an endpoint answered is only here
       var api1 = c.before.filter(function (p) { return p.kind === "response"; }), api2 = c.after.proof.filter(function (p) { return p.kind === "response"; });
       if (api1.length || api2.length) {
@@ -1070,7 +1081,7 @@ main{flex:1;min-height:0;display:flex}
         add(rr, el("div", "ba-l", "After"), api2.length ? proofOf({ proof: api2 }) : el("div", "muted", "Nothing captured yet (cis shots)."));
         b.appendChild(add(ba, l, rr));
       }
-      var ch = chipsOf(c.after); if (ch) b.appendChild(ch);
+      if (ch) b.appendChild(ch);
       if (c.warn) { var wn = el("div", "banner"); wn.style.cssText = "margin:10px 0 0;font-size:13px"; wn.appendChild(el("span", null, c.warn)); b.appendChild(wn); }
       w.appendChild(b);
     });
@@ -1092,6 +1103,7 @@ main{flex:1;min-height:0;display:flex}
     return w;
   }
   var changeAt = 0; // only the newest request draws
+  var tileAt = {}, tileOpen = {}, lookedAt = {}; // which small pictures are open, and which were opened, as they are now
   var techOpen = false, oldOpen = false; // the folded parts, as they were left
   function changePage() {
     var m = $("main"), was = m.querySelector(".change") ? m.firstChild.scrollTop : 0, mine = ++changeAt;
@@ -1102,8 +1114,15 @@ main{flex:1;min-height:0;display:flex}
       m.innerHTML = ""; m.appendChild(sc);
       if (v.error) { w.appendChild(el("div", "empty", v.error)); return; }
       var toBuild = v.decided.filter(function (x) { return x.todo && !x.todo.done; }), builtNow = v.decided.filter(function (x) { return x.todo && x.todo.done; }), leftBe = v.decided.filter(function (x) { return !x.answer; });
-      var openApi = v.api.items.filter(function (i) { return i.state === "open"; }).length, mineN = v.open - openApi - v.openBefore, firstN = v.leftOpen.filter(function (x) { return x.first; }).length, S = v.screens, A = v.api, stale = S.state !== "ready", retestN = v.broken.filter(function (b) { return b.retested; }).reduce(function (n, b) { return n + b.ids.length; }, 0), brokenN = v.broken.filter(function (b) { return !b.fresh && !b.retested; }).reduce(function (n, b) { return n + Math.max(b.ids.length, 1); }, 0), partToo = openApi;
-      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + " · " + (v.open ? (mineN ? mineN + " to agree to" : "nothing for you to agree to") + (partToo ? ", " + partToo + " for an engineer" : "") + (v.openBefore ? ", " + v.openBefore + " from before this branch" : "") : "nothing waiting for an answer") + (toBuild.length ? " · " + toBuild.length + " you decided, not built yet" : "") + (v.sentBack ? " · " + v.sentBack + " sent back" : "") + (firstN ? " · " + firstN + " to decide before it goes out" : "") + (v.leftOpen.length > firstN ? " · " + (v.leftOpen.length - firstN) + " left open for you" : "") + (brokenN ? " · " + brokenN + (brokenN === 1 ? " thing agreed before doesn't hold now" : " things agreed before don't hold now") : "") + (retestN ? " · " + retestN + (retestN === 1 ? " agreed rule's test was changed" : " agreed rules' tests were changed") : "")), v.open ? el("p", "muted", "Your answers are saved under the name git has here: " + v.as + ".") : null);
+      var openApi = v.api.items.filter(function (i) { return i.state === "open"; }).length, mineN = v.open - openApi - v.openBefore, firstN = v.leftOpen.filter(function (x) { return x.first; }).length, S = v.screens, A = v.api, stale = S.state !== "ready", partToo = openApi;
+      var many = function (n, a) { return n + " " + a + (n === 1 ? "" : "s"); };
+      var goTo = function (key) { var t = w.querySelector('[data-at="' + key + '"]'); if (!t) return; for (var d = t; d && d !== w; d = d.parentNode) if (d.tagName === "DETAILS") d.open = true; t.scrollIntoView(); };
+      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + (v.open || v.settle.length ? "" : " · nothing waiting for an answer")), v.open ? el("p", "muted", "Your answers are saved under the name git has here: " + v.as + ".") : null);
+      var settle = el("div", "settle"), rest = [mineN ? mineN + " to agree to" : "", v.leftOpen.length > firstN ? many(v.leftOpen.length - firstN, "question") + " left open" : "", partToo ? partToo + " for an engineer" : "", v.openBefore ? v.openBefore + " from before this branch" : ""].filter(Boolean);
+      add(settle, el("b", null, v.settle.length ? "Before it goes out, settle " + (v.settle.length === 1 ? "this" : "these " + v.settle.length) : "Nothing here is marked as having to be settled before it goes out"));
+      if (v.settle.length) { var sl = el("ol"); v.settle.forEach(function (x) { var li = el("li"); if (x.at) { var b = el("button", "link", x.what); b.onclick = function () { goTo(x.at); }; li.appendChild(b); } else li.textContent = x.what; sl.appendChild(li); }); settle.appendChild(sl); }
+      if (rest.length) settle.appendChild(el("div", "cwhy", "Also waiting: " + rest.join(", ") + ". " + "Nobody marked those as having to come first, and this page doesn't stop a release while they wait."));
+      w.appendChild(settle);
       if (v.tickets) {
         var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
         v.tickets.forEach(function (t, i) {
@@ -1115,7 +1134,7 @@ main{flex:1;min-height:0;display:flex}
       // in short: what changed, the most first, each a click away
       var loose = S.items.filter(function (i) { return !i.asked.length; }), looseApi = A.items.filter(function (i) { return !i.asked.length && !i.refuses; }), refuse = A.items.filter(function (i) { return !i.asked.length && i.refuses; });
       var part = A.items.filter(function (i) { return i.asked.length; }), partOpen = part.filter(function (i) { return i.state === "open"; }).length, existing = v.stored.filter(function (x) { return x.existing; }).length;
-      var many = function (n, a) { return n + " " + a + (n === 1 ? "" : "s"); }, screensOf = function (id) { return S.items.filter(function (i) { return i.asked[0] === id; }).length; };
+      var screensOf = function (id) { return S.items.filter(function (i) { return i.asked[0] === id; }).length; };
       var ruleCount = function (x) { return x.changed.length + x.removed.length + x.about.length; }; // what was already there comes last
       var techSays = [v.stored.length ? (existing ? "changes data that's already stored" : many(v.stored.length, "new table") + ", nothing already stored changes") : "", v.setup ? many(v.setup.tests.length, "test") + " to look at" : "", part.length ? many(part.length, "endpoint") + (partOpen ? ", " + partOpen + " to answer" : "") : ""].filter(Boolean).join(" · ");
       var words = v.words.slice().sort(function (x, y) { return (x.agreed ? 1 : 0) - (y.agreed ? 1 : 0) || ruleCount(y) - ruleCount(x); });
@@ -1126,7 +1145,7 @@ main{flex:1;min-height:0;display:flex}
       var missed = v.shared.reduce(function (a, x) { return a.concat(x.tried || !x.since ? [] : x.missed); }, []).filter(function (t, i, all) { return all.indexOf(t) === i; });
       var by = v.by, asks = by ? by.asks : [], under = function (n) { return S.items.filter(function (i) { return by.screens[i.subject] && by.screens[i.subject].ask === n; }); };
       var askOfOpen = function (x) { return by ? by.open[x.req + "\t" + x.text] : undefined; }, openOf = function (n) { return v.leftOpen.filter(function (x) { return !x.first && askOfOpen(x) === n; }); };
-      var short = el("ul", "short"), jump = function (name, says, key) { var li = el("li"), b = el("button", "link", name); b.onclick = function () { var t = w.querySelector('[data-at="' + key + '"]'); if (!t) return; for (var d = t; d && d !== w; d = d.parentNode) if (d.tagName === "DETAILS") d.open = true; t.scrollIntoView(); }; short.appendChild(add(li, b, el("span", "muted", " " + says))); return li; };
+      var short = el("ul", "short"), jump = function (name, says, key) { var li = el("li"), b = el("button", "link", name); b.onclick = function () { goTo(key); }; short.appendChild(add(li, b, el("span", "muted", " " + says))); return li; };
       var sayRules = function (li, cs) { cs.slice(0, 2).forEach(function (c) { li.appendChild(el("div", "cwhy", "New: " + cut(ruleText(c)))); }); };
       if (asks.length) {
         var mineToo = asks.filter(function (a) { return a.decided; }).length; w.appendChild(el("p", null, (asks.length - mineToo) + (asks.length - mineToo === 1 ? " thing was" : " things were") + " asked for" + (mineToo ? ", and " + (mineToo === 1 ? "one part comes" : mineToo + " parts come") + " from what you decided since" : "") + ":"));
@@ -1178,14 +1197,15 @@ main{flex:1;min-height:0;display:flex}
       /** Screens where exactly the same words changed are one thing to look at: the first is shown, the others are a click away. */
       function putScreens(items) {
         var seen = {}, tiny = items.filter(function (i) { return i.verdict === "changed" && /^less than/.test(i.what); });
-        items.filter(function (i) { return tiny.indexOf(i) < 0; }).forEach(function (i) {
+        var heads = items.filter(function (i) { return tiny.indexOf(i) < 0; }).filter(function (i) {
           var k = i.verdict === "changed" && !i.dataOnly && !i.dataCame.length && i.gone.length + i.came.length ? JSON.stringify([i.gone, i.came]) : null;
-          if (k && seen[k]) { seen[k].push(i); return; }
+          if (k && seen[k]) { seen[k].push(i); return false; }
           if (k) seen[k] = [];
-          var card = shown(i); w.appendChild(card);
-          if (k) seen[k].after = card;
+          return true;
         });
-        Object.keys(seen).forEach(function (k) { if (seen[k].length) seen[k].after.parentNode.insertBefore(folded("The same words changed on " + many(seen[k].length, "more screen"), seen[k]), seen[k].after.nextSibling); });
+        var rest = Object.keys(seen).filter(function (k) { return seen[k].length; }).map(function (k) { return folded("The same words changed on " + many(seen[k].length, "more screen"), seen[k]); });
+        if (heads.length > 2) w.appendChild(tiles(heads)); else heads.forEach(function (i) { w.appendChild(shown(i)); });
+        rest.forEach(function (d) { w.appendChild(d); });
         if (tiny.length) w.appendChild(folded(many(tiny.length, "screen") + " barely changed", tiny));
       }
       function shown(i) {
@@ -1193,14 +1213,40 @@ main{flex:1;min-height:0;display:flex}
         if (at && at.too.length) c.insertBefore(el("div", "cwhy", "Also changed by “" + at.too.map(function (n) { return asks[n].title; }).join("” and “") + "”"), c.children[1] || null);
         return c;
       }
+      /** Many screens, small: each opens below, where it's answered. */
+      function tiles(items) {
+        // answered ones stay where they were
+        items.forEach(function (i) { if (!(i.subject in tileAt)) tileAt[i.subject] = Object.keys(tileAt).length; });
+        items = items.slice().sort(function (x, y) { return tileAt[x.subject] - tileAt[y.subject]; });
+        var box = el("div"), g = el("div", "tiles"), open = el("div"), said = el("span", "muted");
+        var count = function () { var left = items.filter(function (i) { return i.state === "open"; }), seen = left.filter(function (i) { return lookedAt[i.subject + i.print]; }).length; said.textContent = "You've opened " + (seen ? seen : "none") + " of them"; };
+        items.forEach(function (i) {
+          var t = el("button", "tile" + (i.state === "open" ? "" : " done")), pic = el("span", "tpic"), f = i.after || i.before, name = i.called || i.screen, card = null;
+          if (f) { var im = el("img"); im.loading = "lazy"; im.alt = ""; im.onload = function () { if (i.box) im.style.objectPosition = "0 " + Math.min(100, Math.max(0, Math.round((i.box.y - 40) / Math.max(1, im.naturalHeight - im.naturalWidth * 0.62) * 100))) + "%"; }; im.src = "/before-after/" + encodeURIComponent(f) + "?v=" + encodeURIComponent(i.print || i.screen); pic.appendChild(im); } else pic.appendChild(el("span", "muted", "No picture"));
+          var now = i.came.concat(i.dataCame)[0];
+          add(t, pic, el("b", null, name), el("span", "cwhy", (i.verdict === "new" ? "New screen" : i.verdict === "removed" ? "Removed" : i.dataOnly ? "Demo data" : "Changed") + (i.state === "open" ? "" : i.state === "agreed" ? " · agreed" : " · sent back")), now && i.verdict === "changed" ? el("span", "cwhy", "Now says “" + (now.length > 70 ? now.slice(0, 70).replace(/\s+\S*$/, "") + "…" : now) + "”") : null);
+          t.dataset.tile = i.subject; t.title = "Open it to see and answer it";
+          var put = function (on) { tileOpen[i.subject] = on; t.setAttribute("aria-expanded", on ? "true" : "false"); if (on && !card) { card = shown(i); lookedAt[i.subject + i.print] = 1; open.appendChild(card); } else if (!on && card) { card.remove(); card = null; } count(); };
+          t.onclick = function () { put(!card); if (card) { card.style.scrollMarginTop = "20px"; card.scrollIntoView(); } };
+          g.appendChild(t); put(!!tileOpen[i.subject]);
+        });
+        add(box, g);
+        var left = items.filter(function (i) { return i.state === "open"; });
+        if (left.length > 1 && !stale) { var all = agreeAll(left); box.appendChild(add(el("div", "answer"), all, said)); }
+        return add(box, open);
+      }
+      function agreeAll(left) {
+        var all = el("button", "btn", "Agree to all " + left.length);
+        all.onclick = function () { all.disabled = true; answered(left.reduce(function (p, i) { return p.then(function () { return api("/api/change/screen", { subject: i.subject, print: i.print, decision: "agreed" }); }); }, Promise.resolve()), "Agreed to " + left.length + " screens"); };
+        return all;
+      }
       /** Screens a click away, with one answer for them all. */
       function folded(title, items) {
         var d = el("details", "cwhy also"), says = items.reduce(function (a, i) { return a.concat(i.came); }, []).filter(function (t, n, all) { return all.indexOf(t) === n; });
         d.appendChild(el("summary", null, title + ": " + items.map(function (i) { return i.called || i.screen; }).join("; ") + (says.length ? ". Now " + (items.length === 1 ? "says" : "say") + " “" + cut(says.slice(0, 3).join("” “")) + "”" : "")));
         var left = items.filter(function (i) { return i.state === "open"; });
         if (left.length > 1 && !stale) {
-          var all = el("button", "btn", "Agree to all " + left.length);
-          all.onclick = function () { all.disabled = true; answered(left.reduce(function (p, i) { return p.then(function () { return api("/api/change/screen", { subject: i.subject, print: i.print, decision: "agreed" }); }); }, Promise.resolve()), "Agreed to " + left.length + " screens"); };
+          var all = agreeAll(left);
           d.appendChild(add(el("div", "answer"), all));
         }
         items.forEach(function (i) { d.appendChild(shown(i)); });
@@ -1209,17 +1255,22 @@ main{flex:1;min-height:0;display:flex}
       if (v.broken.length) {
         var kind = function (b) { return b.retested ? 1 : b.fresh ? 2 : 0; };
         v.broken.slice().sort(function (x, y) { return kind(x) - kind(y); }).forEach(function (b, n, all) {
-          if (!n || kind(all[n - 1]) !== kind(b)) section(["Agreed, and doesn't hold now", "Agreed, and its test was changed", "Written here, and doesn't work yet"][kind(b)], b.retested ? "The test as it is now passes. If it still checks what you agreed to, agree again below; if not, send it back." : null, "bad");
+          if (!n || kind(all[n - 1]) !== kind(b)) section(["Agreed, and doesn't hold now", "Agreed, and its test was changed", "Written here, and doesn't work yet"][kind(b)], b.retested ? "The test as it is now passes. If it still checks what you agreed to, agree again below; if not, send it back." : null, "bad", ["broken", "retested", "fresh"][kind(b)]);
           var a = el("a", null, b.req + " " + b.title); a.href = "#r/" + b.req; 
-          var c = add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why)); b.because.forEach(function (t) { c.appendChild(el("div", "cwhy", t)); }); if (b.unagreed) c.appendChild(el("div", "cwhy", b.unagreed));
+          var c = add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why)); b.because.forEach(function (t) { c.appendChild(el("div", "cwhy", t)); });
+          b.tests.forEach(function (t) {
+            var td = el("details", "cwhy also"), pre = el("pre", "tdiff"); td.appendChild(el("summary", null, "What changed in the test" + (b.tests.length > 1 ? " “" + t.name + "”" : "")));
+            t.was.forEach(function (l) { pre.appendChild(el("del", null, "− " + l)); }); t.now.forEach(function (l) { pre.appendChild(el("ins", null, "+ " + l)); });
+            c.appendChild(add(td, pre));
+          }); if (b.unagreed) c.appendChild(el("div", "cwhy", b.unagreed));
           var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Not this"), lk = el("a", "btn ghost", b.retested ? "Read it and agree again" : "It's meant to change"); lk.href = (b.retested ? "#accept/" : "#r/") + b.req; lk.title = "See the requirement: change its words, or agree to the new test";
           what.placeholder = "What's wrong? The agent gets it as its next instruction"; what.value = b.retested ? "" : (b.fresh ? "Doesn't work yet: " : "Agreed before and broken here: ") + b.why; what.setAttribute("aria-label", "What's wrong");
           no.onclick = function () { if (!what.value.trim()) { what.focus(); return; } no.disabled = true; answered(api("/api/reqs/" + b.req + "/sendback", { note: what.value.trim() }), "Sent back to the agent"); };
           w.appendChild(add(c, add(row, no, lk, what))); });
       }
-      if (existing) { section("This changes data that's already stored"); w.appendChild(el("p", null, "Putting the old code back doesn't undo it. Before it goes out, ask whether it was tried on a copy of the real data. What it does is under For an engineer, below.")); }
+      if (existing) { section("This changes data that's already stored", null, null, "stored"); w.appendChild(el("p", null, "Putting the old code back doesn't undo it. Before it goes out, ask whether it was tried on a copy of the real data. What it does is under For an engineer, below.")); }
       var firsts = v.leftOpen.filter(function (x) { return x.first; }), later = v.leftOpen.filter(function (x) { return !x.first; });
-      if (firsts.length) { section("Decide before it goes out", "Whoever built it says these would hurt people who already use it.", "bad"); firsts.forEach(function (x) { w.appendChild(openCard(x)); }); }
+      if (firsts.length) { section("Decide before it goes out", "Whoever built it says these would hurt people who already use it.", "bad", "first"); firsts.forEach(function (x) { w.appendChild(openCard(x)); }); }
       var unplaced = later.filter(function (x) { return askOfOpen(x) === undefined; });
       if (unplaced.length) { section("Left open for you", firsts.length ? "These can wait: it works as each one says until you answer." : "What came up while this was built, and wasn't decided."); unplaced.forEach(function (x) { w.appendChild(openCard(x)); }); }
       if (refuse.length) {
@@ -1248,8 +1299,9 @@ main{flex:1;min-height:0;display:flex}
       if (oldScreens.length) { section("Changed, under words from before this branch", "What asks for these screens isn't new here, and nobody has agreed to it."); putScreens(oldScreens); }
       function idsOf(f) { return v.broken.filter(f).reduce(function (a, b) { return a.concat(b.ids); }, []); }
       function reqPart(x, items, head) {
-        if (head) { var h = el("h3", "part", x.req.title); h.dataset.at = x.req.id; h.appendChild(el("span", "muted", " " + x.req.id + " · " + (x.req.of ? testedText(x.req) : "New"))); w.appendChild(h); }
-        else section(x.req.id + " " + x.req.title, (x.req.of ? testedText(x.req) : "New") + (x.agreed ? "" : " · its words are waiting for you"), null, x.req.id);
+        var changedTests = idsOf(function (b) { return b.retested && b.req === x.req.id; }), asksFirst = x.agreed ? [] : firsts.filter(function (o) { return o.req === x.req.id; });
+        if (head) { var h = el("h3", "part", x.req.title); h.dataset.at = x.req.id; h.appendChild(el("span", "muted", " " + x.req.id + " · " + (x.req.of ? testedSays(x.req, changedTests) : "New"))); w.appendChild(h); }
+        else section(x.req.id + " " + x.req.title, (x.req.of ? testedSays(x.req, changedTests) : "New") + (x.agreed ? "" : " · its words are waiting for you"), null, x.req.id);
         x.twice.forEach(function (t) { w.appendChild(el("div", "banner", t)); });
         x.elsewhere.forEach(function (e) {
           var bn = el("div", "banner"), tx = el("div", null, e.line); bn.appendChild(tx); bn.style.display = "block";
@@ -1260,7 +1312,8 @@ main{flex:1;min-height:0;display:flex}
           }
           w.appendChild(bn);
         });
-        w.appendChild(wordsCard(x, v.base.ref, idsOf(function (b) { return !b.retested && b.req === x.req.id; }), idsOf(function (b) { return b.retested && b.req === x.req.id; })));
+        asksFirst.forEach(function (o) { w.appendChild(el("div", "banner", "Still to decide, at the top: “" + cut(o.says) + "” The rules here are as it works now. Answer it before you agree to them.")); });
+        w.appendChild(wordsCard(x, v.base.ref, idsOf(function (b) { return !b.retested && b.req === x.req.id; }), changedTests));
         putScreens(items);
       }
       var shownReqs = {};
@@ -1285,19 +1338,22 @@ main{flex:1;min-height:0;display:flex}
           var list = el("ul", "tried"); w.appendChild(list);
           v.tried.forEach(function (t) { list.appendChild(add(el("li"), el("span", null, t.name), el("span", t.status === "fail" ? "bad" : "muted", t.status === "pass" ? " · passes" : t.status === "fail" ? " · fails" : t.status ? " · skipped" : " · not run yet"))); });
         }
+        if (v.notCommitted.length) w.appendChild(el("p", "muted", v.notCommitted.join(", ") + (v.notCommitted.length === 1 ? " has" : " have") + " changes that aren't committed. What's tried together there is counted once they are."));
         openList(joined, "Left open for you", "It works as each one says until you answer.");
         if (v.shared.length) add(w, el("h3", "part", "Code that more than one of them changed"));
       }
       if (v.shared.length) {
         if (!asks.length) section("Two features changed the same code", "Each was written by itself. Say what should happen when both apply, if it matters.");
+        var fineToo = [];
         v.shared.slice().sort(function (x, y) { return (x.tried ? 1 : 0) - (y.tried ? 1 : 0); }).forEach(function (x) {
           var c = add(el("div", "chg"), add(el("div"), el("b", null, x.sides[0].name), el("span", null, " and "), el("b", null, x.sides[1].name)), el("div", "cwhy", x.line), add(el("details", "cwhy also"), el("summary", null, "The code"), el("code", "muted", x.fns.map(function (f) { return f.name + " " + f.at; }).join(", "))));
-          if (x.tried || !x.since) { w.appendChild(c); return; }
+          if (x.tried || !x.since) { fineToo.push(c); return; }
           var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Send");
           what.placeholder = (x.missed.length ? "What should " + x.missed.join(", ") + " do when both apply?" : "What should happen when both apply?") + " The agent gets it as its next instruction"; what.setAttribute("aria-label", "What should happen when both apply");
           no.onclick = function () { if (!what.value.trim()) { what.focus(); return; } no.disabled = true; answered(api("/api/reqs/" + x.sides[0].id + "/sendback", { note: "Where it meets " + x.sides[1].name + " (" + x.fns.map(function (f) { return f.name; }).join(", ") + "): " + what.value.trim() }), "Sent to the agent"); };
           w.appendChild(add(c, add(row, no, what)));
         });
+        if (fineToo.length) { var ft = el("details", "cwhy also"); ft.appendChild(el("summary", null, many(fineToo.length, "pair") + (fineToo.length === 1 ? " that tests try together, or that was" : " that tests try together, or that were") + " built one on the other")); fineToo.forEach(function (c) { ft.appendChild(c); }); w.appendChild(ft); }
       }
       if (v.meet.length) {
         section("Nobody has tried these together", "Two features that are new here: one reads what the other saves, and no test was found that uses the second after the first. Say what should happen, if it matters.");

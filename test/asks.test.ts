@@ -2,6 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { asksOf } from "../src/shared.ts";
 import { baseOf } from "../src/basetests.ts";
 import { grouped } from "../src/asks.ts";
 import { loadReqs } from "../src/reqs.ts";
@@ -100,6 +101,8 @@ test("asks: a branch merged again, or work that goes on with its rules, keeps wh
   commit("Prices can go on sale");
   s.git("checkout", "-qb", "both", main);
   for (const b of ["save-cart", "sale"]) s.git("merge", "-q", "--no-ff", "--no-edit", b);
+  s.write("names.txt", "seen together");
+  commit("tried together");
   s.git("checkout", "-qb", "save-more");
   for (const n of [2, 3]) {
     s.write("reqs/R-103-save.md", req("R-103", "Saving", ["A cart can be saved, and named" + (n === 3 ? " twice" : ""), "It says when"]));
@@ -109,4 +112,5 @@ test("asks: a branch merged again, or work that goes on with its rules, keeps wh
   s.git("checkout", "-q", "both");
   s.git("merge", "-q", "--no-ff", "--no-edit", "save-more");
   assert.deepEqual(group()!.asks.map((a) => a.title), ["A cart can be saved for later", "Prices can go on sale"]);
+  assert.equal(asksOf(s.dir, main)!.whose("names.txt", (t) => t.includes("together")), "joined", "having it isn't bringing it");
 });

@@ -186,3 +186,19 @@ test("change: a rule written here that fails isn't called agreed", async () => {
   assert.deepEqual([b.ids, b.fresh], [["A1", "A2"], false]);
   assert.match(await text(), /Agreed, and doesn't hold now[^]*A2 is new here/);
 });
+
+test("change: what to settle before it goes out is what's wrong, unfinished or marked by its builder, never what's only not agreed", async () => {
+  const { toSettle } = await import("../src/change.ts");
+  type V = Parameters<typeof toSettle>[0];
+  const none: V = { broken: [], tried: [], decided: [], sentBack: 0, leftOpen: [], stored: [] };
+  assert.deepEqual(toSettle(none), []);
+  const rule = (ids: string[], more = {}) => ({ req: "R-001", title: "Cart", why: "", because: [], ids, fresh: false, retested: false, unagreed: null, ...more });
+  const open = (first: boolean) => ({ req: "R-001", title: "Cart", text: "x", says: "x", first });
+  assert.deepEqual(toSettle({ ...none, broken: [rule(["A1", "A2"]), rule([]), rule(["A3"], { retested: true }), rule(["A4"], { fresh: true })], leftOpen: [open(true), open(false)], tried: [{ name: "a", status: "pass" }, { name: "b", status: null }] }), [
+    { what: "3 rules agreed before don't hold now", at: "broken" },
+    { what: "An agreed rule's test was changed: does the new test still check it?", at: "retested" },
+    { what: "A new rule doesn't work yet", at: "fresh" },
+    { what: "A question to decide: whoever built it says it would hurt people who already use it", at: "first" },
+  ]);
+  assert.deepEqual(toSettle({ ...none, sentBack: 2, tried: [{ name: "a", status: "fail" }] }).map((x) => x.at), ["meet", null]);
+});

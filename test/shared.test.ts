@@ -2,7 +2,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { baseOf } from "../src/basetests.ts";
+import { changeView, renderChange } from "../src/change.ts";
 import { initParsers } from "../src/parse.ts";
 import { sharedCode, settledByTests, sharedSays } from "../src/shared.ts";
 import { shop } from "./helpers/shop.ts";
@@ -55,6 +58,12 @@ test("shared: two branches put together that both changed one function, until a 
   assert.deepEqual([x.sides.map((a) => a[0].id), x.fns.map((f) => `${f.name} ${f.at}`), x.since], [["R-101", "R-102"], ["price src/price.js:1"], []]);
   assert.match(sharedSays(x), /each was built without the other\. No test has been written since/);
   assert.deepEqual(x.names, ["tax", "sale"], "the commit that brought the code");
+  s.write("test/both.test.js", 'import { test } from "node:test";\nimport { price } from "../src/price.js";\ntest("both apply", () => { price({ price: 1, name: "a" }); });\n');
+  await s.index();
+  const view = await s.using((db) => changeView(s.dir, db));
+  assert.deepEqual([view.notCommitted, view.shared[0].since], [["test/both.test.js"], []]);
+  assert.match(renderChange(view), /test\/both\.test\.js has changes that aren't committed: what it tries together is counted once it is/);
+  rmSync(join(s.dir, "test/both.test.js"));
   s.write("test/setup2.js", "export const item = { name: 'a', price: 1 };\n");
   commit("a helper isn't a test");
   assert.deepEqual((await found())[0].since, []);

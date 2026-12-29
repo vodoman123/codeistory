@@ -127,7 +127,11 @@ on the pull request is what says who agreed.
 
 **This change** in `cis serve` (`cis change` in the terminal, the `change` tool for an agent) lists what a branch does:
 
-It opens with a line for each changed requirement: how many rules are new, reworded or removed, how many screens, the first
+It opens with what to settle before the change goes out: agreed rules that don't hold now, agreed rules whose test was
+changed, new rules that don't work yet, things sent back or decided that aren't built, questions the builder marked as urgent,
+and changes to data that's already stored. That nobody has agreed to something yet isn't on that list: it's counted below it.
+
+Then comes a line for each changed requirement: how many rules are new, reworded or removed, how many screens, the first
 of its new rules, and whether its words wait for an answer. Those that do come first, then the ones that changed most.
 
 When several things were asked for (branches put together, or commits that each bring their own words and code), the page is
@@ -139,7 +143,8 @@ together, they read as one.
 
 Requirements this branch doesn't change, but that nobody has agreed to, are folded at the end and counted by themselves.
 Screens where exactly the same words changed are shown once, with the others a click away, and so are screens that barely
-changed; one answer can cover them all.
+changed; one answer can cover them all. More than two screens are shown small: open one to see it before and after, and to
+answer it. The button that agrees to all of them says how many you've opened.
 
 In a repo that uses tickets, the page also says which one asked: a ticket named in the branch or its commits (`PAY-12`,
 `fixes #7`), or the one a changed requirement came from. When none is named it says that, rather than guessing.
