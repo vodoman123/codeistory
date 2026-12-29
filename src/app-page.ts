@@ -232,7 +232,7 @@ main{flex:1;min-height:0;display:flex}
 .cmd{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--bg);margin-top:12px;flex-wrap:wrap}
 .cmd code{font-size:13px;flex:1;min-width:0}
 .np-grid{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:28px;align-items:start}
-.journey{margin-bottom:22px}
+.journey{margin-bottom:22px}.journey .walk{margin:-2px 0 10px;font-size:13px}
 .journey h3{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--text-3);margin:0 0 8px}
 .jreqs{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
 .jcard{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--bg)}
@@ -252,7 +252,7 @@ main{flex:1;min-height:0;display:flex}
 .track{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
 .tcard{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--bg);display:flex;flex-direction:column;gap:6px;cursor:pointer}
 .tcard.next{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-.tcard img{width:100%;border-radius:6px;border:1px solid var(--line)}
+.tcard img{width:100%;max-height:230px;object-fit:cover;object-position:top;border-radius:6px;border:1px solid var(--line)}
 .tcard .ghost{border:1.5px dashed var(--line);border-radius:6px;height:70px;display:flex;align-items:center;justify-content:center;font-size:11.5px;color:var(--text-3);text-align:center;padding:0 8px}
 .meter{display:flex;align-items:center;gap:14px;border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:var(--bg-2);margin-top:22px}
 .meter .bar{flex:1;height:10px;border-radius:5px}
@@ -756,13 +756,17 @@ main{flex:1;min-height:0;display:flex}
     } else w.appendChild(add(el("div", "banner"), el("span", null, "Every requirement is proved. Next: the launch review (cis launch).")));
     t.journeys.forEach(function (j, ji) {
       var jb = el("div", "journey"); jb.appendChild(el("h3", null, (ji + 1) + ". " + j.name));
+      t.walks.filter(function (x) { return x.name === j.name; }).forEach(function (x) {
+        var a = el("a", "link", x.stops ? "It can't be finished: it stops at “" + x.stops + "”" : !x.ran ? "Its steps changed and have no pictures yet" : x.state === "right" ? "See it clicked through" : x.state === "sent back" ? "Clicked through, and sent back" : "Clicked through: is it right?");
+        a.href = "#journeys"; jb.appendChild(add(el("p", "walk"), a));
+      });
       var tr = el("div", "track");
       j.reqs.forEach(function (id) {
         var r = reqById(id); if (!r) return;
         var c = el("a", "tcard" + (t.next && t.next.id === id ? " next" : "")); c.href = "#r/" + id;
         var shot = r.flows.filter(function (f) { return f.screen; })[0];
-        var pic; if (shot) { pic = el("img"); pic.src = "/shots/" + encodeURIComponent(shot.screen); pic.alt = ""; } else pic = el("div", "ghost", r.state === "done" ? "Proved" : "Screen appears when it's captured");
-        add(c, el("code", "muted", id), el("b", null, r.title), pic, add(el("div"), state(r.state, r.why)), el("span", "muted", r.why));
+        var pic; if (t.pictures[id] || shot) { pic = el("img"); pic.src = t.pictures[id] ? "/journeys/" + encodeURIComponent(t.pictures[id]) : "/shots/" + encodeURIComponent(shot.screen); pic.alt = ""; } else pic = el("div", "ghost", r.state === "done" ? "Proved" : "Screen appears when it's captured");
+        add(c, el("code", "muted", id), el("b", null, r.title), pic, add(el("div"), state(r.state, r.why)), el("span", "muted", r.why + (t.unseen.some(function (u) { return u.id === id; }) ? ", and no journey shows it yet" : "")));
         c.lastChild.style.fontSize = "12px";
         tr.appendChild(c);
       });
@@ -802,12 +806,14 @@ main{flex:1;min-height:0;display:flex}
       v.journeys.forEach(function (j) {
         var c = el("section", "jrow"), t = el("h2", null, j.name); c.dataset.journey = j.name;
         var stop = j.steps.filter(function (s) { return s.stopped; })[0];
-        t.appendChild(el("span", "tag2", !j.ran ? "No pictures yet" : stop ? "Can't be finished" : j.state === "right" ? "Right, says " + j.by : j.state === "sent back" ? "Not right, says " + j.by : "Is this right?"));
+        var tag = t.appendChild(el("span", "tag2", !j.ran ? "No pictures yet" : stop ? "Can't be finished" : j.state === "right" ? "Right, says " + j.by : j.state === "sent back" ? "Not right, says " + j.by : "Is this right?"));
         c.appendChild(t);
+        var more = j.steps.filter(function (s) { return s.added; }).length;
+        if (more || j.gone) c.appendChild(el("p", "muted", "You agreed to this journey before. " + (more ? many(more, "step") + (more === 1 ? " is" : " are") + " new or changed, and marked." : "") + (j.gone ? (more ? " " : "") + many(j.gone, "step") + " you agreed to " + (j.gone === 1 ? "isn't" : "aren't") + " there now." : "")));
         if (stop) c.appendChild(add(el("p", "stopnote"), el("b", null, "It stops at “" + stop.say + "”: "), document.createTextNode(stop.stopped + ".")));
         var st = el("div", "strip" + (j.phone ? " phone" : ""));
         j.steps.forEach(function (s) {
-          var x = el("div", "jstep" + (s.stopped ? " stops" : "")), say = el("div", "jt"); add(say, el("b", null, String(s.n)), document.createTextNode(s.say)); x.appendChild(say);
+          var x = el("div", "jstep" + (s.stopped ? " stops" : "")), say = el("div", "jt"); add(say, el("b", null, String(s.n)), document.createTextNode(s.say)); if (s.added) say.appendChild(el("span", "tag2", "New")).style.marginLeft = "6px"; x.appendChild(say);
           x.appendChild(s.image ? jpic("/journeys/" + encodeURIComponent(s.image) + "?v=" + v.run.id, s.say) : el("div", "jnone", s.missed ? "Not reached" : "No picture"));
           if (!s.steady && !s.stopped) x.appendChild(el("div", "cwhy", "Looks different each time"));
           if (s.nothing) x.appendChild(el("div", "cwhy", "Looks the same as the step before"));
@@ -818,12 +824,12 @@ main{flex:1;min-height:0;display:flex}
         j.asks.forEach(function (a) { c.appendChild(el("div", "cwhy", "To put right: “" + a + "”")); });
         if (!j.ran) c.appendChild(add(el("div", "cwhy"), document.createTextNode("Its steps changed since it was last clicked through. Run "), el("code", null, "cis journeys"), document.createTextNode(".")));
         else {
-          var say = function (d, done) { return function (note) { return api("/api/journeys/say", { name: j.name, run: v.run.id, decision: d, note: note || undefined }).then(function (r) { toast(done); load(null); return r; }); }; };
+          var say = function (d, done) { return function (note) { return api("/api/journeys/say", { name: j.name, run: v.run.id, decision: d, note: note || undefined }).then(function (r) { toast(done); load(null); tag.textContent = r.state === "right" ? "Right, says " + r.by : "Not right, says " + r.by; return r; }); }; };
           c.appendChild(answerRow("j " + j.name + v.run.id, j.state === "right" ? "agreed" : j.state, j.by, say("right", "Saved: " + j.name + " is right"), say("wrong", "Sent to the agent"), []));
         }
         w.appendChild(c);
       });
-      if (v.run) {
+      if (v.run && (v.run.unwalked.length || v.run.stale)) {
         w.appendChild(el("div", "folded", (v.run.unwalked.length ? "No journey reaches: " + v.run.unwalked.join(", ") + ". " : "") + (v.run.stale ? "The pictures are from before the latest changes to the code." : "")));
       }
     });
@@ -849,7 +855,7 @@ main{flex:1;min-height:0;display:flex}
     js.forEach(function (j) {
       var c = el("div", "chg"), hd = el("div", "chg-h"); c.dataset.journey = j.name;
       var odd = j.steps.filter(function (s) { return s.how !== "same"; });
-      add(hd, el("b", null, j.name), el("span", "tag2", j.stops ? (j.stops.now ? "Can't be finished now" : "Can't be finished") : many(odd.length, "step") + (odd.length === 1 ? " looks" : " look") + " different")); c.appendChild(hd);
+      add(hd, el("b", null, j.name), el("span", "tag2", j.stops ? (j.stops.now ? "Can't be finished now" : "Can't be finished") : odd.every(function (s) { return s.how === "new"; }) ? many(odd.length, "new step") : many(odd.length, "step") + (odd.length === 1 ? " looks" : " look") + " different")); c.appendChild(hd);
       if (j.stops) { c.appendChild(add(el("p", "stopnote"), el("b", null, "It stops at “" + j.stops.say + "”"), document.createTextNode((j.stops.now ? ", and didn't before: " : ": ") + j.stops.why + "."))); if (j.stops.now) c.appendChild(el("div", "cwhy", "Either people can't get through any more, or the step has to be done another way now. The agent has to put one of them right.")); }
       var st = el("div", "strip");
       odd.forEach(function (s) {
@@ -857,7 +863,8 @@ main{flex:1;min-height:0;display:flex}
         var ver = "?v=" + encodeURIComponent(s.print || s.say), pic = function (f, label) { return add(el("div"), el("div", "ba-l", label), f ? jpic("/before-after/" + encodeURIComponent(f) + ver, s.say + ", " + label.toLowerCase(), s.how === "changed" ? s.box : null) : el("div", "jnone", s.how === "missed" ? "Not reached now" : "No picture")); };
         x.appendChild(two ? add(el("div", "jpair"), pic(s.before, "Before"), pic(s.after, s.how === "stops" ? "Stops here" : "After")) : s.how === "missed" ? pic(null, "After") : pic(s.after, "New"));
         if (s.gone.length + s.came.length && s.how !== "stops") { var ws = el("div", "jwords"); s.gone.slice(0, 2).forEach(function (l) { add(ws, el("del", null, cut(l)), document.createTextNode(" ")); }); s.came.slice(0, 2).forEach(function (l) { add(ws, el("ins", null, cut(l)), document.createTextNode(" ")); }); x.appendChild(ws); }
-        if (s.under) x.appendChild(el("div", "cwhy", "The same difference as " + s.under + ": answered there"));
+        if (s.whole) { var jl = el("a", "link", "Say under Journeys whether it's right"); jl.href = "#journeys"; x.appendChild(add(el("div", "cwhy"), jl)); }
+        else if (s.under) x.appendChild(el("div", "cwhy", "The same difference as " + s.under + ": answered there"));
         else if (s.how === "changed" || s.how === "new" || s.how === "removed") x.appendChild(el("div", "cwhy", "Answered below"));
         st.appendChild(x);
       });
@@ -1261,7 +1268,7 @@ main{flex:1;min-height:0;display:flex}
         if (!t && small) { small.click(); return; } // opens it, and goes there
         if (!t) return; for (var d = t; d && d !== w; d = d.parentNode) if (d.tagName === "DETAILS") d.open = true; t.scrollIntoView(); };
       add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + (v.open || v.settle.length ? "" : " · nothing waiting for an answer")), v.open ? el("p", "muted", "Your answers are saved as files in reqs/agreed/ and in the requirements, under the name git has here: " + v.as + ". Someone has to commit those files with the change before anyone else sees them.") : null);
-      var settle = el("div", "settle"), rest = [mineN ? mineN + " to agree to" : "", v.leftOpen.length > firstN ? many(v.leftOpen.length - firstN, "question") + " left open" : "", partToo ? partToo + " for an engineer" : "", v.openBefore + v.openOlder ? "older rules in " + many(v.openBefore + v.openOlder, "requirement") : ""].filter(Boolean);
+      var settle = el("div", "settle"), rest = [mineN ? mineN + " to agree to" : "", v.leftOpen.length > firstN ? many(v.leftOpen.length - firstN, "question") + " left open" : "", D.journeys && D.journeys.open ? many(D.journeys.open, "journey") + " to look at, under Journeys" : "", partToo ? partToo + " for an engineer" : "", v.openBefore + v.openOlder ? "older rules in " + many(v.openBefore + v.openOlder, "requirement") : ""].filter(Boolean);
       var forYou = v.settle.filter(function (x) { return x.who === "you"; }), building = v.settle.filter(function (x) { return x.who === "builder"; });
       var settleList = function (title, some) { if (title) settle.appendChild(add(el("div"), el("b", null, title))); if (!some.length) return; var sl = el("ol"); some.forEach(function (x) { var li = el("li"), b = el("button", "link", x.what); b.onclick = function () { goTo(x.at); }; sl.appendChild(add(li, b)); }); settle.appendChild(sl); };
       if (v.back.length) {

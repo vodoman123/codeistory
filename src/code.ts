@@ -46,6 +46,9 @@ export interface CodeOf {
   rest: (CodeAt & { why: string })[]; // what none of the requirements here run
 }
 
+/** Files every project has and no rule is about: how it's installed, built, run and tried. */
+const SETUP = /(^|\/)(package\.json|tsconfig[\w.-]*\.json|[\w.-]+\.config\.\w+|codeistory\.\w+\.json|\.gitignore|\.env\.example|(seed|seeds)(\.\w+|\/.+))$/;
+export const SETUP_WHY = "How the project is set up, run or tried.";
 const LOCK = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|poetry\.lock|uv\.lock|Podfile\.lock|Package\.resolved|gradle\.lockfile)$/;
 const OURS = new RegExp(`^(${REQS_DIR}/|\\.codeistory/)`); // the words are on the page as words
 const A_TEST = /^\s*(?:it|test)(?:\.\w+)?\s*\(|^\s*(?:async )?def test_|\bfunc test\w*\s*\(|^\s*(?:@Test\b.*)?fun [`\w]/; // a line that starts a test
@@ -237,7 +240,7 @@ function look(repo: string, db: DB, all: FileDiff[], reqs: Behind[], flows: Flow
     const left = f.hunks.map((_, i) => i).filter((i) => !taken.has(i));
     if (!left.length && f.hunks.length) continue;
     const others = whose.filter((o) => !o.r.shown && o.mine.get(f.path)?.some((i) => left.includes(i))).map((o) => o.r);
-    const why = f.unread && !f.hunks.length ? f.unread : others.length ? `Part of ${others.slice(0, 3).map((o) => `${o.id} ${o.title}`).join(", ")}${others.length > 3 ? ` and ${others.length - 3} more` : ""}, whose words didn't change.` : f.gone ? "This file is gone." : isTestPath(f.path) ? "A test, or something tests use, that no rule here names." : "";
+    const why = f.unread && !f.hunks.length ? f.unread : others.length ? `Part of ${others.slice(0, 3).map((o) => `${o.id} ${o.title}`).join(", ")}${others.length > 3 ? ` and ${others.length - 3} more` : ""}, whose words didn't change.` : SETUP.test(f.path) ? SETUP_WHY : f.gone ? "This file is gone." : isTestPath(f.path) ? "A test, or something tests use, that no rule here names." : "";
     out.rest.push({ ...part(f, left), why });
   }
   out.rest.sort((a, b) => Number(a.test) - Number(b.test));

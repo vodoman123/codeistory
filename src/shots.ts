@@ -50,7 +50,7 @@ export interface ShotsConfig {
   /** UI-test screenshots to screens, for names that don't say which screen: { "android-*-room*": "Room" } (glob → screen) */
   map?: Record<string, string>;
   /** How `cis before-after` gets its pictures (src/beforeafter.ts) */
-  compare?: { start?: string; app?: string; cwd?: string; install?: string; run?: string; images?: string; once?: boolean; ignoreTop?: number; data?: string[]; env?: Record<string, string>; allowed?: string[] };
+  compare?: { start?: string; app?: string; cwd?: string; install?: string; run?: string; images?: string; once?: boolean; ignoreTop?: number; data?: string[]; env?: Record<string, string>; today?: string; allowed?: string[] };
   /** What people do from start to finish, clicked through with a picture after each step (src/journeys.ts) */
   journeys?: Record<string, Journey>;
 }
@@ -257,7 +257,15 @@ export interface ShotsOptions {
   signedIn?: Set<string>; // screens known to need a session: not visited without one first
 }
 
-export const STILL_TIME = new Date("2025-06-04T10:00:00Z");
+const STILL_TIME = new Date("2025-06-04T10:00:00Z");
+/** The day it is while pictures are taken to compare: the one the config names, for the app's server as well, or one that's only the browser's. */
+export function clockOf(cfg: ShotsConfig | null): { browser: Date; server: Date | null } {
+  const day = cfg?.compare?.today;
+  if (day === undefined) return { browser: STILL_TIME, server: null };
+  const at = new Date(`${day}T10:00:00Z`);
+  if (!/^\d{4}-\d\d-\d\d$/.test(day) || Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== day) throw new UserError(`${CONFIG_FILE}: "today" is a day, like "2027-03-01"; it says ${JSON.stringify(day)}`);
+  return { browser: at, server: at };
+}
 
 const AT_ONCE = 3;
 const nameOf = (t: { label: string; state?: string }) => (t.state ? `${t.label}${STATE}${t.state}` : t.label);
@@ -337,6 +345,12 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
       const path = fill(t.route, { ...params, ...envAll(t.params, e) }, seen);
       return { t, path, image: `${slug(t.app, t.state ? `${t.label}${STATE}${t.state}` : t.label)}.png` };
     });
+    // a screen that takes an id, and has it in each of its states: the first one stands for it. When comparing, they speak for themselves
+    for (const p of plan.filter((x) => !x.path && !x.t.state)) {
+      const first = plan.find((x) => x.path && x.t.state && x.t.app === p.t.app && x.t.label === p.t.label);
+      if (first && opts.still) plan.splice(plan.indexOf(p), 1);
+      else if (first) p.path = first.path;
+    }
     const login = cfg.login ? { base: cfg.apps?.[cfg.login.app ?? screens[0].app]?.replace(/\/$/, "") ?? screens[0].base, path: cfg.login.path, fields: cfg.login.fields, submit: cfg.login.submit, waitFor: cfg.login.waitFor } : null;
     spec = writeSpec(out, plan.filter((p) => p.path).map((p) => ({ name: p.t.state ? `${p.t.label}${STATE}${p.t.state}` : p.t.label, url: p.t.base + p.path, image: p.image, size: p.t.size })), login);
     for (const p of plan.filter((x) => !x.path)) shots.push({ app: p.t.app, label: p.t.label, path: p.t.path, kind: "screen", ...(p.t.state ? { state: p.t.state } : {}), url: p.t.route, at: now(), ok: false, status: null, ms: null, note: `needs ${(p.t.route.match(/:(\w+)|\[(\w+)|\{(\w+)/g) ?? []).map((x) => x.replace(/[{:[]/, "")).join(", ")}: set it under "params"` });
@@ -349,7 +363,7 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
     const toLogin = (u: string) => (login ? new URL(u).pathname.replace(/\/$/, "") === login.path.replace(/\/$/, "") : false) || /\/(login|sign-?in|auth)\b/i.test(new URL(u).pathname);
     const session = async (logIn: boolean, size: Target["size"]) => {
       const ctx = await browser.newContext({ viewport: size, ...(size.width < 600 ? { isMobile: true, hasTouch: true } : {}), ...(opts.still ? { reducedMotion: "reduce" } : {}) });
-      if (opts.still) await ctx.clock?.setFixedTime(STILL_TIME); // Playwright 1.45 and later
+      if (opts.still) await ctx.clock?.setFixedTime(clockOf(cfg).browser); // Playwright 1.45 and later
       const open = async () => {
         const page = await ctx.newPage();
         const errors: string[] = [];
@@ -443,6 +457,8 @@ export async function signIn(page: any, cfg: ShotsConfig, base: string, e: Recor
  * then ends at the fold: the window is made as tall as what's in the frame while it's taken.
  */
 export async function wholePage(page: any, path: string): Promise<Buffer> {
+  // Next.js puts a badge of its own on a page in development, which nobody else sees. One that reports an error stays
+  await page.evaluate(`document.querySelectorAll("nextjs-portal").forEach((p) => p.shadowRoot && !p.shadowRoot.querySelector('[data-error="true"], [data-nextjs-dialog]') && (p.style.display = "none"))`).catch(() => {});
   const size = page.viewportSize?.();
   const more = Number(
     await page

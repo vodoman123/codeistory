@@ -47,6 +47,7 @@ import { e2eFlowSync, renderE2E, type E2E } from "./e2e.ts";
 import { current } from "./infer.ts";
 import { loadMonitors } from "./monitors.ts";
 import { globalHandlers, readinessOfFlow } from "./readiness.ts";
+import { stepShots } from "./journeys.ts";
 import { loadShots, SHOTS_DIR, type Shot } from "./shots.ts";
 import { bundleResults } from "./xcresult.ts";
 import { git, revParse, showFile } from "./gitlog.ts";
@@ -611,6 +612,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
     return checks.get(k)!;
   };
   const shots = loadShots(repo);
+  const stepped = stepShots(repo);
   const verdicts = db.prepare("SELECT verdict, reason, citations, model FROM req_verdicts WHERE req = ? AND criterion = ? AND basis = ? ORDER BY created_at DESC LIMIT 1");
   // metrics on a flow, and whether an alert watches them
   const nonTest = (db.prepare("SELECT path FROM files WHERE is_test = 0").all() as { path: string }[]).map((r) => r.path);
@@ -636,6 +638,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
     const infos = found.map(info).filter((x): x is FlowInfo => !!x);
     const hashNow = createHash("sha1").update(infos.map((i) => i.hash).join(",")).digest("hex").slice(0, 16);
     const reqShots = shots.filter((s) => found.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
+    const seen = (c: Criterion) => (c.verify === "screen" ? [...reqShots, ...(stepped.get(r.id) ?? [])] : reqShots); // the page as it's opened, and as somebody gets to it
     // everything its flows use, however deep: evidence is out of date when any of it changed
     const flowFiles = found.map((f) => f.path).concat(infos.flatMap((i) => i.fns.map((f) => f.path)));
     const flowUses = reach([...new Set(flowFiles)]);
@@ -690,7 +693,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
         else if (ran && !old && ran.outcome === "fail") ev.push({ kind: "test", text: `${its} failed, and the criterion's words haven't changed. If they should, change them; if ${t.how === "same" ? "it's right with the test setup as it is here" : "the new test is right"}, agree to ${r.id} again`, at, ok: false, old: true, ...(t.how === "same" ? { setup: true } : {}), ...(ran.said ? { said: ran.said } : {}) });
         else if (t.how !== "same") ev.push({ kind: "test", text: `${its} ${ran && !old ? "failed to start here: check the new test still checks the same thing, then agree to " + r.id + " again" : `hasn't run: the test was ${t.how === "gone" ? "removed" : "changed"} here (cis reqs verify --base)`}`, at, ok: null, blocks: true, old: true });
       }
-      const v = verdicts.get(r.id, c.id, basisOf(r, c, infos, reqShots, repo)) as { verdict: string; reason: string; citations: string; model: string } | undefined;
+      const v = verdicts.get(r.id, c.id, basisOf(r, c, infos, seen(c), repo)) as { verdict: string; reason: string; citations: string; model: string } | undefined;
       if (v) {
         const cites = JSON.parse(v.citations) as Verdict["citations"];
         ev.push({ kind: "model", text: `${v.verdict === "pass" ? "Holds" : "Doesn't hold"}: ${v.reason}`, at: cites[0] ? `${cites[0].path}:${cites[0].start}` : undefined, ok: v.verdict === "pass" });
@@ -698,6 +701,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
       // a UI test's screenshot shows the screen but doesn't judge it: a model's reading (or a person) says whether it holds
       const older = (s: Shot) => (changedAfter(repo, flowUses, Date.parse(s.at)) ? ", taken before the code changed" : "");
       if (c.verify === "screen" || c.verify === "api") for (const s of reqShots) ev.push(s.source === "tests" ? { kind: "capture", text: `${(s.gallery ?? []).length} UI-test screenshot${(s.gallery ?? []).length === 1 ? "" : "s"} of ${s.label.replace(/^screen /, "")} (to judge: /codeistory:reqs)`, ok: null } : { kind: "capture", text: `${s.url}: ${s.status ?? "not taken"}${s.note ? ` (${s.note})` : ""}${older(s)}`, ok: s.status === null || older(s) ? null : s.ok });
+      if (c.verify === "screen") for (const s of stepped.get(r.id) ?? []) ev.push({ kind: "capture", text: `A picture of ${s.title}${older(s)}`, ok: null });
       if (c.verify === "metric") {
         metricsSetup();
         const want = r.metric ?? /`([\w.:-]+)`/.exec(c.text)?.[1] ?? null;
@@ -962,15 +966,17 @@ export function verdictWork(repo: string, db: DB, opts: { app?: string; limit?: 
   const all = flowsOfRepo(db);
   const files = new Map<string, string[]>();
   const shots = loadShots(repo);
+  const stepped = stepShots(repo);
   const has = db.prepare("SELECT 1 FROM req_verdicts WHERE req = ? AND criterion = ? AND basis = ?");
   const items = [];
   for (const r of reqs) {
     const found = matchFlows(r, all).found;
     const infos = found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x);
     const reqShots = shots.filter((s) => found.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
+    const seen = (c: Criterion) => (c.verify === "screen" ? [...reqShots, ...(stepped.get(r.id) ?? [])] : reqShots); // the page as it's opened, and as somebody gets to it
     for (const c of r.criteria.filter((c) => c.verify === "code" || c.verify === "screen" || c.verify === "api")) {
-      if (has.get(r.id, c.id, basisOf(r, c, infos, reqShots, repo))) continue;
-      if ((c.verify === "screen" || c.verify === "api") && !reqShots.some((s) => s.status !== null)) continue; // nothing captured to judge
+      if (has.get(r.id, c.id, basisOf(r, c, infos, seen(c), repo))) continue;
+      if ((c.verify === "screen" || c.verify === "api") && !seen(c).some((s) => s.status !== null)) continue; // nothing captured to judge
       items.push({
         req: r.id,
         criterion: c.id,
@@ -978,7 +984,7 @@ export function verdictWork(repo: string, db: DB, opts: { app?: string; limit?: 
         verify: c.verify,
         requirement: `${r.title}: ${r.outcome}`,
         code: c.verify === "code" ? infos.flatMap((x) => x.fns.slice(0, 5)).map((fn) => `# ${fn.path}:${fn.start}-${fn.end}\n${numbered(repo, fn.path, fn.start, Math.min(fn.end, fn.start + 80), files)}`).join("\n\n") : null,
-        captures: c.verify !== "code" ? reqShots.map((s) => ({ url: s.url, status: s.status, title: s.title ?? null, finalUrl: s.finalUrl ?? null, image: s.image ? join(repo, SHOTS_DIR, s.image) : null, body: s.body ?? null })) : null,
+        captures: c.verify !== "code" ? seen(c).map((s) => ({ url: s.url, status: s.status, title: s.title ?? null, finalUrl: s.finalUrl ?? null, image: s.image ? join(repo, SHOTS_DIR, s.image) : null, body: s.body ?? null })) : null,
       });
       if (items.length >= (opts.limit ?? 20)) break;
     }
@@ -992,6 +998,7 @@ export function recordVerdicts(repo: string, db: DB, json: { verdicts: Verdict[]
   const all = flowsOfRepo(db);
   const files = new Map<string, string[]>();
   const shots = loadShots(repo);
+  const stepped = stepShots(repo);
   const errors: string[] = [];
   let recorded = 0;
   const ins = db.prepare("INSERT INTO req_verdicts (req, criterion, basis, verdict, reason, citations, model, created_at) VALUES (?,?,?,?,?,?,?,?)");
@@ -1019,7 +1026,8 @@ export function recordVerdicts(repo: string, db: DB, json: { verdicts: Verdict[]
     }
     if (errors.some((e) => e.startsWith(where))) continue;
     const reqShots = shots.filter((s) => found.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
-    ins.run(r.id, c.id, basisOf(r, c, infos, reqShots, repo), v.verdict, v.reason.trim(), JSON.stringify(v.citations ?? []), v.model ?? model, Math.floor(Date.now() / 1000));
+    const seen = (c: Criterion) => (c.verify === "screen" ? [...reqShots, ...(stepped.get(r.id) ?? [])] : reqShots); // the page as it's opened, and as somebody gets to it
+    ins.run(r.id, c.id, basisOf(r, c, infos, seen(c), repo), v.verdict, v.reason.trim(), JSON.stringify(v.citations ?? []), v.model ?? model, Math.floor(Date.now() / 1000));
     recorded++;
   }
   return { recorded, errors };

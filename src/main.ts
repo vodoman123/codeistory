@@ -61,7 +61,8 @@ Commands:
   reqs link [--record f]           imported requirements to link to flows and lines, for a model; --record checks
   reqs verify [--junit report.xml|Run.xcresult|build/test-results/**/*.xml] test results for criteria; then what a model should judge (code, screens, API)
   reqs verify --base                      also run the main branch's version of the tests this branch changed
-  reqs verdict --record f          check and store a model's verdicts
+  reqs verdict --record f          check and store a model's verdicts: { "verdicts": [{ "req": "R-001", "criterion": "A1", "verdict":
+                                   "pass" | "fail", "reason": "…", "citations": [{ "path", "start", "end", "quote" }] }] }
   reqs confirm|change|reject <id>  set a requirement's status (confirm records the code it was agreed against)
   reqs new "<title>" [--app A] [--flow F]  write a proposed requirement
   new [--no-open] [--port N]       start a project from requirements: describe it, answer a few questions, confirm
@@ -578,16 +579,20 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "next": {
       const { appData } = await import("./app.ts");
-      await initParsers();
+      await build(repo, {}); // the code as it is now; and in a new project nothing has read it yet
       const db = connect(repo);
       const d = await appData(repo, db);
       if (!d.track) throw new UserError("no build track: projects started with cis new have one (reqs/journeys.json)");
       const n = d.track.next;
       const r = n ? d.reqs.find((x) => x.id === n.id) : null;
       const waits = d.reqs.filter((x) => x.state === "needs").length;
-      if (values.json) printJson({ next: n, req: r ?? null, sentBack: d.track.sentBack });
+      if (values.json) printJson({ next: n, req: r ?? null, sentBack: d.track.sentBack, unseen: d.track.unseen });
       else if (d.track.sentBack.length) print([`Sent back, to put right first:`, ...d.track.sentBack.map((t) => `  ${t.text}`), ...(r ? ["", `Then ${r.id} ${r.title}: ${r.why}. Build it: /codeistory:build ${r.id}`] : [])].join("\n"));
       else print(n && r ? `${r.id} ${r.title} (${n.journey}): ${r.why}. Build it: /codeistory:build ${r.id}` : `Every requirement is proved.${waits ? ` ${waits === 1 ? "One waits" : `${waits} wait`} for a person to accept the change: cis serve, then This change.` : " Next: cis launch."}`);
+      if (!values.json && n && (await import("./newproject.ts")).loadBrief(repo)) print("What it was agreed with, and what's ruled out: reqs/brief.md");
+      const waiting = [d.change?.open ? `${d.change.open} on This change` : "", d.journeys?.open ? `${d.journeys.open} under Journeys` : "", ((k) => (k ? `${k} question${k === 1 ? "" : "s"} left open` : ""))(d.reqs.reduce((k, x) => k + x.leftOpen.length, 0))].filter(Boolean);
+      if (!values.json && waiting.length) print(`Waiting for a person: ${waiting.join(", ")} (cis serve).`);
+      if (!values.json) for (const u of d.track.unseen) print(`${u.id} ${u.title} is built, and no journey shows it: add its steps to “${u.journey}” in codeistory.shots.json, with "for": "${u.id}".`);
       return 0;
     }
     case "import": {

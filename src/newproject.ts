@@ -292,7 +292,6 @@ export function loadJourneys(repo: string): { name: string; journeys: { name: st
   }
 }
 
-/** The first requirement, in journey order, that isn't done; and what blocks it, if a person must act first. */
 /** Put a requirement last in a journey, or in none (""). */
 export function putInJourney(repo: string, id: string, journey: string) {
   const j = loadJourneys(repo);
@@ -307,6 +306,7 @@ export function putInJourney(repo: string, id: string, journey: string) {
   return j;
 }
 
+/** The first requirement, in journey order, that isn't done; and what blocks it, if a person must act first. */
 export function nextToBuild(journeys: { journeys: { name: string; reqs: string[] }[] }, states: Map<string, string>, changed: string[] = []): { id: string; journey: string } | null {
   // what this branch changes comes first: the rest may only be waiting for its tests to run here
   const todo = (id: string) => states.has(id) && states.get(id) !== "done";

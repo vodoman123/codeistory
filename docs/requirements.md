@@ -322,7 +322,9 @@ edit that changed the delete message was flagged on the card as drift, and its c
    agreement, before any code. Whoever builds is given the brief along with the requirement.
 4. **Build next.** The **Build** tab shows the journeys as a track, each requirement not built, in progress or
    done, with its screen once it's captured. `cis next` (and `/codeistory:build` with no id) names the first
-   requirement, in journey order, that isn't proved; the agent builds it until every criterion is.
+   requirement, in journey order, that isn't proved; the agent builds it until every criterion is. The first one with a
+   screen also brings demo data. From then on each adds its steps to its journey, so you see the app being used, a
+   picture at each step, and say whether it's right (**Journeys**; [how they work](screens.md#journeys)).
 5. **Ready to ship.** At the end of the track, launch readiness for someone with no ops team: ready when every
    requirement is proved, every unexpected failure on their flows is logged or reported, and an alarm watches
    each of them. Each check says what's missing (`cis readiness`, `cis alerts` for the detail).

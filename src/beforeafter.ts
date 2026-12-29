@@ -34,7 +34,8 @@ import { inBrowser, journeysOf, routesOf, stepName, walk, type Journey, type Ste
 import { isTestPath } from "./parse.ts";
 import { cloneFolder, copyRepo, relink, run, tail } from "./noticed.ts";
 import { difference, readPng, sideBySide, writePng, type Box } from "./png.ts";
-import { loadPlaywright, missingEnv, shotName, CONFIG_FILE, STATE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
+import { clockEnv } from "./clock.ts";
+import { clockOf, loadPlaywright, missingEnv, shotName, CONFIG_FILE, STATE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
 import { connect, UserError } from "./store.ts";
 import { bundleShots } from "./xcresult.ts";
 
@@ -128,9 +129,9 @@ export const freePort = () =>
   });
 
 /** Start the app, and wait until it answers. */
-export async function start(command: string, cwd: string, port: number, seconds: number, env: Record<string, string> = {}): Promise<{ stop: () => Promise<void> }> {
+export async function start(command: string, cwd: string, port: number, seconds: number, env: Record<string, string> = {}, today: Date | null = null): Promise<{ stop: () => Promise<void> }> {
   const win = process.platform === "win32";
-  const child = spawn(command.replaceAll("{port}", String(port)), { cwd, shell: true, detached: !win, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v.replaceAll("{port}", String(port))])), PORT: String(port), BROWSER: "none", NODE_TEST_CONTEXT: undefined } });
+  const child = spawn(command.replaceAll("{port}", String(port)), { cwd, shell: true, detached: !win, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v.replaceAll("{port}", String(port))])), ...clockEnv(today, env.NODE_OPTIONS ?? process.env.NODE_OPTIONS), PORT: String(port), BROWSER: "none", NODE_TEST_CONTEXT: undefined } });
   let output = "";
   let gone = false;
   const keep = (b: Buffer) => (output = (output + b).slice(-50_000));
@@ -252,7 +253,7 @@ export async function twice(browser: any, from: string, cfg: ShotsConfig, all: [
       mkdirSync(dirname(side));
       copyRepo(from, side);
       const port = await freePort();
-      const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180, how.env);
+      const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180, how.env, clockOf(cfg).server);
       try {
         const out = mkdtempSync(join(tmpdir(), "cis-walked-"));
         return { out, ...(await walk(browser, `http://localhost:${port}`, cfg, all, out, process.env, routeOf, i ? undefined : opts.say)) };
@@ -358,6 +359,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
   const taken: Taken[][] = [];
   const key = beforeKey(sides[0], base, cfg, opts);
   let name = "";
+  let noneBefore = false; // there was no app before: nothing to start or click through
   const onPort = (side: string, app: string) => writeFileSync(join(side, CONFIG_FILE), JSON.stringify({ ...cfg, apps: { ...cfg.apps, [app]: `http://localhost:${port}` } }));
   const shoot = async (side: string, db: ReturnType<typeof connect>, app: string, screens?: string[], signedIn?: Set<string>) => (await takeShots(side, db, { signedIn, only: "screens", app, screens, still: true, allowRemote: opts.allowRemote, playwright: opts.playwright ?? process.env.CIS_PLAYWRIGHT ?? repo })).shots;
   for (const [i, side] of sides.entries()) {
@@ -379,6 +381,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
     try {
       const withScreens = (db.prepare("SELECT DISTINCT app FROM entries WHERE kind = 'screen'").all() as { app: string }[]).map((r) => r.app);
       if (!i && !withScreens.length) {
+        noneBefore = true;
         notes.push("The app had no screens before this change.");
         taken.push([]);
         continue;
@@ -386,6 +389,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
       const app = appIn(db, cfg, opts.app);
       if (!withScreens.includes(app)) {
         if (!i) {
+          noneBefore = true;
           notes.push("The app had no screens before this change.");
           taken.push([]);
           continue;
@@ -394,7 +398,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
       }
       ran((name = app));
       onPort(side, app);
-      const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180, how.env);
+      const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180, how.env, clockOf(cfg).server);
       try {
         // the repo's own Playwright, for the side that may not have it yet
         const take = (signedIn?: Set<string>) => shoot(side, db, app, opts.screens, signedIn);
@@ -441,6 +445,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
     const browser = await chromium.launch();
     try {
       for (const [i, side] of sides.entries()) {
+        if (!i && noneBefore) continue;
         if (!i && taken[0].some((t) => t.step)) continue; // kept from a moment ago
         if (!existsSync(join(side, ".codeistory", "index.db"))) continue;
         // a step that's done another way now is done the old way in the old version
@@ -480,7 +485,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
       const db = connect(side);
       try {
         onPort(side, name);
-        const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180, how.env);
+        const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180, how.env, clockOf(cfg).server);
         try {
           for (const s of await shoot(side, db, name, [...new Set(differ.map((d) => d.screen.split(STATE)[0]))])) {
             const a = differ.find((d) => d.screen === shotName(s));

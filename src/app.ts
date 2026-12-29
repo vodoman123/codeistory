@@ -96,9 +96,38 @@ export interface AppData {
   change: { open: number; sentBack: number; unasked: number; screens: import("./screens.ts").Screens["state"]; api: import("./api.ts").Apis["state"] } | null;
   /** A project started from requirements (#67): its journeys in build order, and what to build next. */
   journeys: { open: number } | null; // clicked through, and how many wait for a person
-  track: { name: string; journeys: { name: string; reqs: string[] }[]; next: { id: string; journey: string } | null; sentBack: { id: string; text: string }[]; proved: number; criteria: number; ready: import("./ready.ts").LaunchReady | null } | null;
+  track: { name: string; journeys: { name: string; reqs: string[] }[]; next: { id: string; journey: string } | null; sentBack: { id: string; text: string }[];
+    /** Built, something a person sees, and in no step of a journey: nobody has a picture of it. */
+    unseen: { id: string; title: string; journey: string }[];
+    /** The picture of the last step that shows each requirement, and the state of the journeys that show the track's. */
+    pictures: Record<string, string>;
+    walks: { name: string; steps: number; ran: boolean; stops: string | null; state: "open" | "right" | "sent back" }[];
+    proved: number; criteria: number; ready: import("./ready.ts").LaunchReady | null } | null;
   /** cis new, before its requirements are confirmed: the description, the draft and its questions. */
   draft: { name: string; description: string; journeys: { name: string; reqs: { key: string; title: string; outcome: string; criteria: { text: string; added?: boolean }[] }[] }[] | null; questions: { id: string; text: string; req: string; choices: { label: string; criterion?: string }[]; answer?: number }[] } | null;
+}
+
+/** What the clicked-through journeys show of a project's track. */
+export async function walkedOf(repo: string, db: DB, track: { name: string; reqs: string[] }[], reqs: AppReq[]): Promise<Pick<NonNullable<AppData["track"]>, "unseen" | "pictures" | "walks">> {
+  const { journeysOf, shownBy } = await import("./journeys.ts");
+  const { journeysView } = await import("./journeyrun.ts");
+  const { loadConfig } = await import("./shots.ts");
+  let by: ReturnType<typeof shownBy>;
+  try {
+    by = shownBy(journeysOf(loadConfig(repo)));
+  } catch {
+    return { unseen: [], pictures: {}, walks: [] }; // the config can't be read: the Journeys page says why
+  }
+  const all = journeysView(repo, db).journeys;
+  const names = new Set(track.map((t) => t.name));
+  for (const r of reqs) for (const s of by.get(r.id) ?? []) names.add(s.journey);
+  const picture = (id: string) => (by.get(id) ?? []).map((s) => all.find((j) => j.name === s.journey)?.steps[s.n - 1]?.image).filter(Boolean).at(-1);
+  const seen = (r: AppReq) => r.flows.some((f) => f.kind === "screen" || f.kind === "page") || r.criteria.some((c) => c.verify === "screen");
+  return {
+    unseen: reqs.filter((r) => r.of > 0 && r.proved === r.of && seen(r) && !by.has(r.id)).map((r) => ({ id: r.id, title: r.title, journey: track.find((t) => t.reqs.includes(r.id))!.name })),
+    pictures: Object.fromEntries(reqs.flatMap((r) => { const p = picture(r.id); return p ? [[r.id, p]] : []; })),
+    walks: all.filter((j) => names.has(j.name)).map((j) => ({ name: j.name, steps: j.steps.length, ran: j.ran, stops: j.steps.find((s) => s.stopped)?.say ?? null, state: j.state })),
+  };
 }
 
 /** Entry kinds a person looks at; the rest (routes, procedures, handlers) are what they call. */
@@ -327,7 +356,8 @@ async function dataOf(repo: string, db: DB, opts: { app?: string }): Promise<App
   try {
     if (j) sentBack = (await import("./questions.ts")).todos(repo, db).filter((t) => !t.done).map((t) => ({ id: t.id, text: t.text }));
   } catch {}
-  const track = j ? { name: j.name, journeys: j.journeys, next: N.nextToBuild(j, states, reqs.filter((r) => r.edited).map((r) => r.id)), sentBack, proved: inTrack.reduce((n, r) => n + r.proved, 0), criteria: inTrack.reduce((n, r) => n + r.of, 0), ready } : null;
+  const walked = { unseen: [], pictures: {}, walks: [], ...(j ? await walkedOf(repo, db, j.journeys, inTrack) : {}) };
+  const track = j ? { name: j.name, journeys: j.journeys, next: N.nextToBuild(j, states, reqs.filter((r) => r.edited).map((r) => r.id)), sentBack, ...walked, proved: inTrack.reduce((n, r) => n + r.proved, 0), criteria: inTrack.reduce((n, r) => n + r.of, 0), ready } : null;
   const np = N.loadNew(repo);
   const draft = np && !np.confirmed ? { name: np.name, description: np.description, journeys: np.draft ? N.applied(np) : null, questions: np.draft?.questions ?? [] } : null;
   return { repo: repo.split("/").pop() ?? repo, reqs, inbox, counts, flows: { total: cov.totals.flows, covered: cov.totals.covered }, change, track, draft, journeys: (await import("./journeyrun.ts")).journeysCount(repo, db) };

@@ -15,13 +15,17 @@
  * new browser, in the order they're written, on one start of the app. A box the browser itself puts up ("Leave this
  * page?") gets OK for an answer, and the step says so.
  *
+ * "for" names the requirement a step shows ("R-004"). In a project started with `cis new` that's how codeistory knows
+ * which of what was built nobody has a picture of yet.
+ *
  * Nothing the page sends to another host gets there: it's stopped and said, so a demo can't reach somebody.
  */
 
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DB } from "./store.ts";
 import { UserError } from "./store.ts";
-import { CONFIG_FILE, envValue, fillField, isLocal, signIn, sizeOf, STILL_TIME, wholePage, type ShotsConfig } from "./shots.ts";
+import { CONFIG_FILE, envValue, fillField, isLocal, signIn, sizeOf, loadConfig, clockOf, wholePage, type Shot, type ShotsConfig } from "./shots.ts";
 
 export interface Step {
   say: string;
@@ -33,6 +37,7 @@ export interface Step {
   press?: string;
   see?: string | string[];
   picture?: string;
+  for?: string | string[]; // the requirements it shows
 }
 export interface Journey {
   size?: string;
@@ -70,14 +75,37 @@ export function journeysOf(cfg: ShotsConfig | null): [string, Journey][] {
       if (!s.say?.trim()) bad(`step ${i + 1} needs "say": what a person does there, in a sentence`);
       if (said.has(s.say)) bad(`two steps say “${s.say}”: each needs its own words`);
       said.add(s.say);
-      const odd = Object.keys(s).filter((k) => k !== "say" && !(DOES as readonly string[]).includes(k));
-      if (odd.length) bad(`“${s.say}” has ${odd.map((o) => `"${o}"`).join(", ")}. A step can have ${DOES.map((d) => `"${d}"`).join(", ")}`);
+      const odd = Object.keys(s).filter((k) => k !== "say" && k !== "for" && !(DOES as readonly string[]).includes(k));
+      if (odd.length) bad(`“${s.say}” has ${odd.map((o) => `"${o}"`).join(", ")}. A step can have ${DOES.map((d) => `"${d}"`).join(", ")}, and "for"`);
+      for (const id of list(s.for)) if (!/^R-\d+$/.test(id)) bad(`“${s.say}” is "for" ${JSON.stringify(id)}: it takes a requirement's id, like "R-004"`);
       if (!DOES.some((d) => s[d] !== undefined)) bad(`“${s.say}” does nothing: add one of ${DOES.map((d) => `"${d}"`).join(", ")}`);
     });
     if (j.steps.some((s) => s.picture) && !j.steps.every((s) => s.picture)) bad("either every step has a picture from the UI tests, or none does");
     if (!j.steps[0].picture && !j.steps[0].open) bad(`the first step has to "open" a page`);
   }
   return all;
+}
+/** Which steps show each requirement. */
+export function shownBy(all: [string, Journey][]): Map<string, { journey: string; n: number; say: string }[]> {
+  const out = new Map<string, { journey: string; n: number; say: string }[]>();
+  for (const [journey, j] of all) j.steps.forEach((s, i) => list(s.for).forEach((id) => out.set(id, [...(out.get(id) ?? []), { journey, n: i + 1, say: s.say }])));
+  return out;
+}
+/** The pictures `cis journeys` took of the steps that show a requirement, as captures to judge it by. Of steps as they are now, that could be done. */
+export function stepShots(repo: string): Map<string, Shot[]> {
+  const out = new Map<string, Shot[]>();
+  try {
+    const by = shownBy(journeysOf(loadConfig(repo)));
+    if (!by.size) return out;
+    const dir = join(repo, ".codeistory", "journeys");
+    const run = JSON.parse(readFileSync(join(dir, "result.json"), "utf8")) as { at: string; steps: (StepAt & { image: string | null })[] };
+    for (const [id, steps] of by) for (const s of steps) {
+      const t = run.steps.find((x) => x.journey === s.journey && x.n === s.n && x.say === s.say);
+      if (!t?.image || t.stopped || !existsSync(join(dir, t.image))) continue;
+      out.set(id, [...(out.get(id) ?? []), { app: "", label: "", path: "", kind: "screen", url: t.route ?? "", at: run.at, ok: true, status: 200, ms: null, image: `../journeys/${t.image}`, title: stepName(s.journey, s.say) }]);
+    }
+  } catch {} // none taken, or a config that can't be read: the Journeys page says so
+  return out;
 }
 export const inBrowser = (all: [string, Journey][]) => all.filter(([, j]) => !j.steps[0].picture);
 
@@ -173,7 +201,7 @@ export async function walk(browser: any, base: string, cfg: ShotsConfig, all: [s
     const size = sizeOf(j.size, name);
     const ctx = await browser.newContext({ viewport: size, serviceWorkers: "block", ...(size.width < 600 ? { isMobile: true, hasTouch: true } : {}), reducedMotion: "reduce", locale: "en-US", timezoneId: "UTC" });
     try {
-      await ctx.clock?.setFixedTime(STILL_TIME);
+      await ctx.clock?.setFixedTime(clockOf(cfg).browser);
       await ctx.addInitScript(SAME_CHANCE);
       const elsewhere = (u: string) => !isLocal(u.replace(/^ws/, "http")) && !allowed.has(new URL(u).hostname);
       await ctx.route((u: URL) => /^https?:$/.test(u.protocol) && elsewhere(u.href), (r: any) => {

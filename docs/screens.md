@@ -167,6 +167,7 @@ tests, pictures and demo data the project has. They're kept in `codeistory.shots
 | `click` | what the button, link or tab says, or a CSS selector. Two things that say it is an error, not a guess |
 | `fill`, `choose`, `check`, `press` | fields by their label, an option, a box to tick, a key |
 | `see` | words that have to be there for the step to be done |
+| `for` | the requirement it shows: `"R-004"`, or a list. Not part of what's agreed |
 | `picture` | instead of all these: one your own UI tests saved, by name, for an app no browser can open. Read them in with `cis shots --from` |
 
 `"signedIn": true` beside `"steps"` signs in first, as `"login"` says.
@@ -174,6 +175,15 @@ tests, pictures and demo data the project has. They're kept in `codeistory.shots
 **The same every time.** Each run is on its own copy and start, with the browser's clock and its chance (`Math.random`)
 fixed. `cis journeys` clicks through twice and names a step that came out differently. Usually the demo data isn't put
 back by `start`, or the server makes something up as it goes.
+
+**The day it is.** An app that turns down past dates, or says "in 3 days", needs to think it's the same day each time:
+`"compare": { "today": "2027-03-01" }`. The browser and every Node process `start` runs begin at 10:00 UTC that day, for
+`cis journeys` and `cis before-after`. A server that isn't Node, and a database's own `now()`, still have the real date.
+
+**They grow with the app.** Adding or changing a step asks about the journey again, says which steps are new, and leaves
+the rest as you agreed to it. In a project started with `cis new` the journeys are the ones agreed before any code: whoever
+builds a requirement adds its steps, with `for`. A requirement that's built, can be seen, and is in no journey is on the
+**Build** tab, in `cis next`, and under "Not finished yet" on **This change**.
 
 **Nothing real is touched.** A journey signs up, orders and deletes, so before starting codeistory reads the settings the
 app would get: its `.env` files and what your shell passes on. One that reaches outside your computer (a database's
