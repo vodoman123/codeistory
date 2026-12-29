@@ -440,6 +440,7 @@ export interface ApiItem extends ApiDiff {
   subject: string; // "hall GET /api/rooms": what an answer is about
   print: string; // of the differences shown
   asked: string[];
+  refuses: string[] | null; // it only gained reasons to refuse: the words of each (maybe none could be read)
   why: string;
   state: "open" | "agreed" | "sent back";
   by: string | null;
@@ -457,6 +458,11 @@ export interface Apis {
   specs: string[];
 }
 
+/** All that's different is that it can refuse for more reasons than before: what it says then. */
+function refusesMore(i: ApiDiff): string[] | null {
+  if (i.verdict !== "changed" || !i.changes.length || !i.changes.every((c) => c.op === "new" && /^(?:can now answer )?4\d\d\b/.test(c.text))) return null;
+  return [...new Set(i.changes.flatMap((c) => [...c.text.matchAll(/["“](.+?)["”]/g)].map((m) => m[1])))];
+}
 function keyNow(repo: string): { key: string; base: string; touched: number } | null {
   try {
     const { base } = changeRange(repo);
@@ -522,6 +528,7 @@ function itemOf(d: ApiDiff, reqs: Covers[], answers: Map<string, Answered<ApiAns
     subject,
     print,
     asked: asked.map((r) => r.id),
+    refuses: refusesMore(d),
     why: asked.length ? partOf(asked) : covering.length ? `${ids} cover${covering.length === 1 ? "s" : ""} this endpoint, and ${covering.length === 1 ? "its" : "their"} words didn't change` : "No requirement covers this endpoint",
     state: holds ? a!.decision : "open",
     by: holds ? a!.by : null,

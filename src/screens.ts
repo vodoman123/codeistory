@@ -82,7 +82,7 @@ function wordsChanged(repo: string, file: string): boolean {
   const old = gitlog.showFile(repo, baseOf(repo).sha, file);
   if (old === null) return true;
   // the front matter's status and dates aren't words anyone agrees to
-  const words = (t: string) => `${/^title:.*$/m.exec(t)?.[0] ?? ""}\n${t.replace(/^---\n[\s\S]*?\n---\n/, "").replace(/^## Left open *\n[\s\S]*?(?=^## |$(?![\s\S]))/m, "").split("\n").filter((l) => !/^\s+- (verify|at|tests):/.test(l)).join("\n")}`.replace(/\s+/g, " ").trim();
+  const words = (t: string) => `${/^title:.*$/m.exec(t)?.[0] ?? ""}\n${t.replace(/^---\n[\s\S]*?\n---\n/, "").replace(/^## (?:Left open|Decided) *\n[\s\S]*?(?=^## |$(?![\s\S]))/gm, "").split("\n").filter((l) => !/^\s+- (verify|at|tests):/.test(l)).join("\n")}`.replace(/\s+/g, " ").trim();
   try {
     return words(old) !== words(readFileSync(join(repo, file), "utf8"));
   } catch {

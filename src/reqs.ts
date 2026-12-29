@@ -80,6 +80,7 @@ export interface Req {
   why: string;
   notes: string;
   leftOpen?: string[]; // what whoever built it noticed and didn't decide, for a person
+  decided?: string[]; // what a person said to those (src/accept.ts reads them)
   criteria: Criterion[];
   path: string; // repo-relative file
   // from a tracker (#63): where it came from, what the tracker says, and the text it was last synced from
@@ -165,6 +166,7 @@ export function parseReq(text: string, path: string): Req {
     why: sections.get("why") ?? "",
     notes: sections.get("notes") ?? "",
     ...(sections.get("left open") ? { leftOpen: bullets(sections.get("left open")!) } : {}),
+    ...(sections.get("decided") ? { decided: bullets(sections.get("decided")!) } : {}),
     criteria,
     path,
   };
@@ -202,6 +204,7 @@ export function renderReq(r: Req): string {
   }
   L.push("");
   if (r.leftOpen?.length) L.push("## Left open", "", ...r.leftOpen.map((x) => `- ${x}`), "");
+  if (r.decided?.length) L.push("## Decided", "", ...r.decided.map((x) => `- ${x}`), "");
   if (r.notes.trim()) L.push("## Notes", "", r.notes.trim(), "");
   return L.join("\n");
 }
@@ -1035,6 +1038,7 @@ export function renderOne(r: Coverage["reqs"][number]): string {
     ...(r.outcome.trim() ? [r.outcome.trim(), ""] : []),
     ...r.criteria.flatMap((c) => [`${mark(c.state)} ${c.id} ${c.text}`, ...c.evidence.map((e) => `      ${e.kind}: ${e.text}${e.said ? `. It stopped at: ${e.said}` : ""}${e.at ? `  ${e.at}` : ""}`)]),
     ...(r.leftOpen?.length ? ["", "Left open:", ...r.leftOpen.map((x) => `  ? ${x}`)] : []),
+    ...(r.decided?.length ? ["", "Decided:", ...r.decided.map((x) => `  · ${x}`)] : []),
     "",
     `Flows: ${[...r.flowsFound.map((f) => `${f.name}  ${f.path}:${f.line}`), ...r.flowsMissing.map((f) => `${f}  (${r.gone.includes(f) ? "gone" : "not built yet, or renamed"})`)].join("\n       ") || "none"}`,
   ].join("\n");

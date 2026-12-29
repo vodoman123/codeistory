@@ -17,6 +17,9 @@ reqs_verify_work), `reqs verdict --record <file>` (verdicts). `cis <command> --h
    `flowDetail` of each flow it governs: that's the code you'll change and what else runs through it.
 2. If its notes end with "Sent back on <date>: …", that sentence is the person's verdict on your last build and
    your next instruction: do that first.
+   A line under `## Decided` is what the person answered to a question left open. Unless it says **Leave it as it is**, it's
+   work: write the criterion that says it, build it, and test it like any other. Then end the line with an arrow and that
+   criterion: `… (Pat, 2026-05-04) → A6`. It leaves the person's list once A6 is proved. Change nothing else in the line.
    Call `change` too: a screen or endpoint marked "sent back" has the person's reason, and that's your instruction as well.
 3. If the requirement is `inferred` or `rejected`, stop and ask: inferred ones need a person to confirm them
    first; rejected ones describe behaviour that should be removed - confirm that's the job.
@@ -66,7 +69,7 @@ reqs_verify_work), `reqs verdict --record <file>` (verdicts). `cis <command> --h
    hurt people who already use it on the day it's released (an offer they hold dies, a total they were shown changes);
    those are asked first, so keep it for them. And check what's already there: that what people approved, were shown or
    were sent before this change reads the same after it. Write a test for it; where it doesn't, that's such a line. Never settle one yourself by writing it as a criterion. The page asks
-   the person, and their answer comes back as your next instruction.
+   the person, and their answer comes back under `## Decided`.
 7. When every criterion is verified: tell the user, list the evidence per criterion, and ask them to agree
    to the words, screens and API changes on the page (`cis serve`, then This change), or by running `cis reqs confirm <id>` in their own terminal. Never confirm it
    yourself, or edit `status:` or `reqs/agreed/`: only a person can agree. Commit the file they add to `reqs/agreed/`.

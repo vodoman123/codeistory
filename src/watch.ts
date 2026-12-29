@@ -25,7 +25,7 @@ import { appData, type AppData, type State } from "./app.ts";
 import { loadAgreed } from "./agreed.ts";
 import { baseOf, runBaseTests } from "./basetests.ts";
 import { build } from "./indexer.ts";
-import { loadReqs, readJunit, reqImpact, testRef, testsNaming, type TestResult } from "./reqs.ts";
+import { loadReqs, parseReq, readJunit, reqImpact, testRef, testsNaming, type TestResult } from "./reqs.ts";
 import { connect, UserError, type DB } from "./store.ts";
 
 export const TESTS_FILE = "codeistory.tests.json";
@@ -299,11 +299,31 @@ export function watchRepo(repo: string, onResult: (r: Recheck) => void, opts: { 
       running = false;
     }
   };
+  // a person's answer or a note in a requirement's file proves nothing anew: only what tests are read against does
+  const proven = (text: string, path: string) => {
+    const { criteria, flows, status, title, outcome } = parseReq(text, path);
+    return JSON.stringify([criteria, flows, status, title, outcome]);
+  };
+  const seen = new Map<string, string>();
+  try {
+    for (const r of loadReqs(repo)) seen.set(r.path, proven(readFileSync(join(repo, r.path), "utf8"), r.path));
+  } catch {}
+  const onlyNotes = (f: string) => {
+    try {
+      const now = proven(readFileSync(join(repo, f), "utf8"), f);
+      const same = seen.get(f) === now;
+      seen.set(f, now);
+      return same;
+    } catch {
+      return false;
+    }
+  };
   const w = fsWatch(repo, { recursive: true }, (_ev, name) => {
     if (!name) return;
     const f = String(name).split("\\").join("/");
     if (f.startsWith("reqs/agreed/")) return; // an answer changes no code
     if (skip.test(f) || /\.(xml|log|tmp|swp)$|~$/.test(f)) return;
+    if (/^reqs\/.*\.md$/.test(f) && !pending.has(f) && onlyNotes(f)) return;
     pending.add(f);
     if (timer) clearTimeout(timer);
     timer = setTimeout(flush, opts.debounceMs ?? 500);

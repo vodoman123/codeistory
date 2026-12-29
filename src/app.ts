@@ -19,8 +19,6 @@
  */
 
 import { inWords } from "./basetests.ts";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import * as gitlog from "./gitlog.ts";
 import { coverage, type CriterionView, type ReqView } from "./reqs.ts";
 import { loadShots, type Shot } from "./shots.ts";
@@ -163,7 +161,7 @@ function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion 
   return { id: c.id, text: c.text, verify: c.verify, state, why, ...(because ? { because } : {}), proof };
 }
 
-function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; hash: string }> = {}): AppReq {
+function reqOf(r: ReqView, shots: Shot[], sentBack: string | null = null): AppReq {
   const mine = shots.filter((s) => r.flowsFound.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
   const criteria = r.criteria.map((c) => criterionOf(r, c, mine));
   const proved = criteria.filter((c) => c.state === "done").length;
@@ -186,9 +184,9 @@ function reqOf(r: ReqView, shots: Shot[], sent: Record<string, { note: string; h
   } else if (!r.flowsFound.length && proved === 0) {
     state = "progress";
     why = r.flowsMissing.length ? `not built yet: ${r.flowsMissing.join(", ")}` : "not built yet";
-  } else if (r.status === "changed" && sent[r.id] && sent[r.id].hash === r.hashNow) {
+  } else if (r.status === "changed" && sentBack) {
     state = "progress";
-    why = `sent back: ${sent[r.id].note}`;
+    why = `sent back: ${sentBack}`;
   } else if (r.status === "changed" && proved === criteria.length) {
     // built, and every criterion proved: the person who asked for it accepts it (#69)
     state = "needs";
@@ -245,11 +243,9 @@ export const appData = (repo: string, db: DB, opts: { app?: string } = {}): Prom
 async function dataOf(repo: string, db: DB, opts: { app?: string }): Promise<AppData> {
   const cov = coverage(repo, db, opts);
   const shots = loadShots(repo);
-  let sent: Record<string, { note: string; hash: string }> = {};
-  try {
-    sent = JSON.parse(readFileSync(join(repo, ".codeistory", "sent-back.json"), "utf8"));
-  } catch {}
-  const reqs = cov.reqs.filter((r) => r.status !== "rejected").map((r) => reqOf(r, shots, sent));
+  const { loadSent, standing } = await import("./accept.ts");
+  const sent = loadSent(repo);
+  const reqs = cov.reqs.filter((r) => r.status !== "rejected").map((r) => reqOf(r, shots, standing(sent[r.id], r.hashNow)?.note));
   const inbox: InboxItem[] = [];
   const re = (await import("./watch.ts")).lastRecheck(repo);
   // broken first: what used to hold and doesn't

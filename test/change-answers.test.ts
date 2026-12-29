@@ -166,8 +166,8 @@ test("change: what was left open is asked, and an answer or leaving it settles i
   s.using((db) => settleOpen(s.dir, db, "R-001", "Two people can delete at once", ""));
   const r = loadReqs(s.dir)[0];
   assert.equal(r.leftOpen, undefined);
-  assert.match(r.notes, /Sent back on [\d-]+: About “The owner isn't told\. Should they get an email\?”: Yes, one a day/);
-  assert.match(r.notes, /Left as it is, .+ said on [\d-]+: Two people can delete at once/);
+  assert.deepEqual(r.decided!.map((l) => l.replace(/[\d-]{10}\)$/, "DAY)")), ["The owner isn't told. Should they get an email? **Yes, one a day** (Pat, DAY)", "Two people can delete at once **Leave it as it is** (Pat, DAY)"]);
+  assert.equal(renderReq(parseReq(renderReq(r), "x")), renderReq(r));
   assert.throws(() => s.using((db) => settleOpen(s.dir, db, "R-001", "Two people can delete at once", "")), /isn't open any more/);
   assert.deepEqual((await view()).leftOpen, []);
   // what would hurt people on the day it goes out comes first, and is settled by the words in the file
@@ -179,4 +179,38 @@ test("change: what was left open is asked, and an answer or leaving it settles i
   assert.match(renderChange(w), /To decide before it goes out\n  ! R-001 Offers already sent[^]*Left open by whoever built it[^]*\? R-001 Nobody is told/);
   s.using((db) => settleOpen(s.dir, db, "R-001", w.leftOpen[0].text, "Give them 14 days"));
   assert.deepEqual((await view()).leftOpen.map((x) => x.says), ["Nobody is told"]);
+});
+
+test("change: every answer to what was left open stays on the list until a proved rule says it", async () => {
+  const { shop } = await import("./helpers/shop.ts");
+  const { changeView, renderChange } = await import("../src/change.ts");
+  const { settleOpen, sendBack, askAgain, readDecided } = await import("../src/accept.ts");
+  const { todos } = await import("../src/questions.ts");
+  const s = await shop();
+  s.git("checkout", "-qb", "x");
+  s.write(s.REQ, `${readFileSync(join(s.dir, s.REQ), "utf8").replace("and the item stays", "and says why").trimEnd()}\n\n## Left open\n\n- One?\n- Two?\n- Three?\n- Four?\n`);
+  await s.index();
+  const view = () => s.using((db) => changeView(s.dir, db));
+  const say = (q: string, a: string) => s.using((db) => settleOpen(s.dir, db, "R-001", q, a));
+  say("One?", "Yes, on\nthe **first** day");
+  say("Two?", "No (never), not at all");
+  say("Three?", "");
+  const v = await view();
+  assert.deepEqual(v.decided.map((x) => [x.question, x.answer, x.todo?.done]), [["One?", "Yes, on the first day", false], ["Two?", "No (never), not at all", false], ["Three?", null, undefined]], "the second answer doesn't take the first one's place");
+  assert.match(renderChange(v), /2 decided and not built yet[^]*Decided, and not built yet\n  ○ R-001 One\?[^]*Left as it is\n  · R-001 Three\?/);
+  assert.equal(v.sentBack, 0, "an answer isn't a refusal");
+  // any other change in the code settles nothing; naming a rule nobody proved doesn't either
+  s.edit("src/items.js", "not yours", "not yours!");
+  const name = (rule: string) => s.write(s.REQ, readFileSync(join(s.dir, s.REQ), "utf8").replace(/(One\?.*\))( → .*)?$/m, `$1 → ${rule}`));
+  name("A99");
+  await s.index();
+  assert.deepEqual((await view()).decided.map((x) => x.todo?.done), [false, false, undefined]);
+  askAgain(s.dir, "R-001", "Three?");
+  assert.deepEqual((await view()).leftOpen.map((x) => x.says), ["Four?", "Three?"]);
+  assert.equal(readDecided("**Why** not? **Yes** (Pat, 2026-05-04)")?.answer, "Yes", "a question's own bold is never read as the answer");
+  assert.deepEqual(readDecided("Why not? **Yes** (Pat (the owner), 2026-05-04) → A6, R-012/A7"), { question: "Why not?", answer: "Yes", by: "Pat (the owner)", at: "2026-05-04", rules: ["A6", "R-012/A7"] });
+  // two things sent back about one requirement are two things to do
+  s.using((db) => sendBack(s.dir, db, "R-001", "Wrong colour"));
+  s.using((db) => sendBack(s.dir, db, "R-001", "Wrong place"));
+  assert.deepEqual(s.using((db) => todos(s.dir, db)).filter((t) => t.why === "sent back").map((t) => [t.text, t.done]), [["R-001: Wrong colour", false], ["R-001: Wrong place", false]]);
 });

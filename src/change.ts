@@ -4,7 +4,7 @@
  */
 
 import * as gitlog from "./gitlog.ts";
-import { acceptView, baseOf, type AcceptView } from "./accept.ts";
+import { acceptView, baseOf, type AcceptView, readDecided } from "./accept.ts";
 import { lastResults, loadReqs, twiceNumbered } from "./reqs.ts";
 import { agreedNow, appData, inChange, type AppData } from "./app.ts";
 import { apisOf, type ApiItem, type Apis, inWords } from "./api.ts";
@@ -46,6 +46,7 @@ export interface ChangeView {
   by: Grouped | null; // what was asked for, when it's more than one thing
   tried: { name: string; status: string | null }[]; // tests written once the features were put together
   apiLine: string;
+  decided: { req: string; title: string; question: string; answer: string | null; by: string; at: string; rules: string[]; todo: Todo | null }[]; // what a person said to what was left open: here, or still to build
   todos: Todo[]; // what was sent back and isn't done, and its tickets
 }
 
@@ -102,6 +103,15 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     return { fresh: bad.length > 0 && !r.gone.length && bad.every((id) => added.has(id)), unagreed: [unagreedSays(bad.filter((id) => r.unagreed.includes(id) && !added.has(id))), newSays(bad.filter((id) => added.has(id)))].filter(Boolean).join(" ") || null };
   };
   const shared = sharedCode(repo, db, sha);
+  const work = todos(repo, db);
+  const decided = loadReqs(repo).filter((r) => r.decided?.length && r.status !== "rejected").flatMap((r) => {
+    const before = gitlog.showFile(repo, sha, r.path) ?? "";
+    return r.decided!.flatMap((line) => {
+      const x = readDecided(line);
+      const todo = (x?.answer && work.find((t) => t.req === r.id && t.decided?.question === x.question)) || null;
+      return x && (!before.includes(`- ${line}`) || (todo && !todo.done)) ? [{ req: r.id, title: r.title, ...x, todo }] : [];
+    });
+  });
   return {
     base: { ref, branch },
     open: d.change?.open ?? 0,
@@ -123,7 +133,8 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     by: grouped(repo, sha, d.reqs.filter(inChange), screens.items),
     tried: triedTogether(repo, shared),
     apiLine: apiLine(api),
-    todos: todos(repo, db).filter((t) => !t.done || (t.about && ![...screens.items, ...api.items].some((i) => i.subject === t.about!.subject))),
+    decided,
+    todos: work.filter((t) => !t.decided).filter((t) => !t.done || (t.about && ![...screens.items, ...api.items].some((i) => i.subject === t.about!.subject))),
   };
 }
 
@@ -210,7 +221,7 @@ export const provedText = (r: { proved: number; of: number; checked: boolean }) 
 const diffed = (words: { t: string; op: string }[]) => words.map((x) => (x.op === "=" ? x.t : x.op === "+" ? `{+${x.t}+}` : `[-${x.t}-]`)).join("");
 
 export function renderChange(v: ChangeView): string {
-  const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer${v.openBefore ? `, ${v.openBefore} about words already on ${v.base.ref}` : ""}` : "nothing waiting for an answer"}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
+  const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer${v.openBefore ? `, ${v.openBefore} about words already on ${v.base.ref}` : ""}` : "nothing waiting for an answer"}${v.decided.some((x) => x.todo && !x.todo.done) ? `; ${v.decided.filter((x) => x.todo && !x.todo.done).length} decided and not built yet` : ""}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   const screen = (i: ScreenItem) => {
     return [`  ${mark(i.state)} ${named(i)}  ${i.what}; ${said(i)}`, ...(i.dataOnly ? [ONLY_DATA] : [...saysNow(i), ...(i.dataCame.length ? [`Now says, with the new demo data: ${i.dataCame.slice(0, 6).map((x) => `“${x}”`).join(", ")}${i.dataCame.length > 6 ? ` and ${i.dataCame.length - 6} more` : ""}`] : [])]).map((l) => `      ${l}`)].join("\n");
   };
@@ -227,8 +238,10 @@ export function renderChange(v: ChangeView): string {
   if (v.by) out.push("", "Asked for", ...v.by.asks.map((x) => `  ${x.title}  (${[...x.reqs, ...x.also.map((y) => `${y.criteria.join(", ")} of ${y.req}`)].join(", ")})`));
   for (const [title, some] of [["Agreed, and doesn't hold now", v.broken.filter((b) => !b.fresh)], ["Written here, and doesn't work yet", v.broken.filter((b) => b.fresh)]] as const) if (some.length) out.push("", title, ...some.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`), ...(b.unagreed ? [`      ${b.unagreed}`] : [])]));
   const loose = v.screens.items.filter((i) => !i.asked.length);
-  const looseApi = v.api.items.filter((i) => !i.asked.length);
+  const refuse = v.api.items.filter((i) => !i.asked.length && i.refuses);
+  const looseApi = v.api.items.filter((i) => !i.asked.length && !i.refuses);
   if (loose.length || looseApi.length) out.push("", "Nobody asked for this", ...loose.flatMap((i) => [screen(i), `      ${i.why}`]), ...looseApi.flatMap((i) => [...api(i), `      ${i.why}`]));
+  if (refuse.length) out.push("", "Now also refused, and no rule here says so", ...refuse.flatMap((i) => [...api(i), `      ${i.why}`]));
   if (v.stored.length) out.push("", "What's stored changes", ...v.stored.map((x) => `  ${x.existing ? "!" : "·"} ${x.what}.  ${x.path}:${x.at}`));
   for (const [title, some] of [["To decide before it goes out", v.leftOpen.filter((x) => x.first)], ["Left open by whoever built it, for a person to decide", v.leftOpen.filter((x) => !x.first)]] as const) if (some.length) out.push("", title, ...some.map((x) => `  ${x.first ? "!" : "?"} ${x.req} ${x.says}`));
   if (v.setup) out.push("", "Tests that pass only with a changed setup", `  ! ${v.setup.line}`, ...v.setup.tests.map((t) => `      ${t.name}${t.said ? `. It stopped at: ${t.said}` : ""}`));
@@ -250,6 +263,10 @@ export function renderChange(v: ChangeView): string {
   if (v.screens.unread.length || lost.length) out.push("", "Couldn't be compared", ...v.screens.unread.map((u) => `  ${named(u)}  ${u.what}`), ...lost.map((u) => `  ${u.endpoint}  its code changed. ${u.why}`));
   const line = [screensLine(v.screens), apiLine(v.api)].filter(Boolean).join("\n");
   if (line) out.push("", line);
+  const build = v.decided.filter((x) => x.todo && !x.todo.done), built = v.decided.filter((x) => x.todo?.done), left = v.decided.filter((x) => !x.answer);
+  if (build.length) out.push("", "Decided, and not built yet", ...build.flatMap((x) => [`  ○ ${x.req} ${x.question}`, `      ${x.answer}  (${x.by}, ${x.at})${x.rules.length ? `  ${x.rules.join(", ")} should say it, and isn't proved yet` : ""}`]));
+  if (built.length) out.push("", "Decided and built", ...built.map((x) => `  ✓ ${x.req} ${x.question} ${x.answer}  → ${x.rules.join(", ")}`));
+  if (left.length) out.push("", "Left as it is", ...left.map((x) => `  · ${x.req} ${x.question}  (${x.by}, ${x.at})`));
   if (v.todos.length) out.push("", "To do", ...v.todos.map((t) => `  · ${t.text}  ${t.ticket ? `${t.ticket.key} ${t.ticket.status}` : `[${t.id}]`}`));
   if (v.open) out.push("", `A person answers on the page: cis serve, then This change. Answers are saved under the name git has: ${v.as}.`);
   return out.join("\n");

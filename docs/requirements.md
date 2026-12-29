@@ -149,6 +149,8 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
 - **Nobody asked for this.** Screens that look different and endpoints that answer differently, with no requirement
   behind them whose words changed: either none covers it, or the one that does reads as it did. When several things were asked
   for, such endpoints are under **For an engineer**, and the list at the top says how many.
+- **Now also refused.** Endpoints that answer as before but can now turn someone down for another reason, when no changed
+  rule covers them: what is said then, once, and what people were doing. One answer can cover them all.
 - **What's stored changes.** Tables made, altered, rebuilt, emptied or dropped, and rows a migration changes or deletes:
   the part that putting the old code back doesn't undo. Read from SQL in the code or in `.sql` files, and from a Prisma
   schema; what a library's own calls do to a database isn't read. It also says when a table is written differently but
@@ -164,8 +166,11 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
   data without touching the same function, nor whose code it was when a branch's commits were squashed together.
 - **Left open for you.** What came up while it was built and nobody decided: who isn't told, what happens to people who
   already use it. The ones that would hurt someone on the day it's released start with `Before it goes out:` and come first,
-  under **Decide before it goes out**. The agent writes these under `## Left open` in the requirement's file, a line each. Answer one and it's the
-  agent's next instruction; **Leave it as it is** keeps a note that you said so. They aren't part of the words you agree to.
+  under **Decide before it goes out**. The agent writes these under `## Left open` in the requirement's file, a line each. Answer one, or **Leave it as
+  it is**: either is kept with your name in the same file, under `## Decided`. They aren't part of the words you agree to.
+- **What you decided.** Your answers, until they're built. The agent turns each into a rule and names it on the line
+  (`→ A6`); it counts as built once a test proves that rule. **Ask me again** opens one again. The top of the page says how
+  many aren't built yet.
 - **Values that changed in the code.** A limit, a price, how long something lasts, a switch: `DAYS is 365, was 14`, and
   whose code uses it. These needn't show on any screen, and tests rarely say them. There's nothing to agree to; **Not
   this** sends back the requirement it belongs to. Sample data, scripts and sizes in the layout aren't listed.
