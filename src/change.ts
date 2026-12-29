@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as gitlog from "./gitlog.ts";
 import { acceptView, baseOf, type AcceptView, readDecided } from "./accept.ts";
-import { lastResults, loadReqs, twiceNumbered } from "./reqs.ts";
+import {flowsOfRepo, lastResults, loadReqs, twiceNumbered} from "./reqs.ts";
 import { agreedNow, appData, inChange, type AppData } from "./app.ts";
 import { apisOf, type ApiItem, type Apis, inWords } from "./api.ts";
 import { beforeAfter, ONLY_DATA, saysNow } from "./beforeafter.ts";
@@ -17,6 +17,7 @@ import { meetings, type Meeting } from "./meet.ts";
 import { grouped, type Grouped } from "./asks.ts";
 import { settledByTests, sharedCode, sharedSays, notTried, type Shared } from "./shared.ts";
 import { answeredSince, who } from "./agreed.ts";
+import { codeOf, type CodeOf } from "./code.ts";
 import { setupLine, setupOf, type Setup } from "./basetests.ts";
 import { settle } from "./reviewed.ts";
 import { bodyOf } from "./testbody.ts";
@@ -55,6 +56,7 @@ export interface ChangeView {
   decided: { req: string; title: string; question: string; answer: string | null; by: string; at: string; rules: string[]; says: string[]; todo: Todo | null }[]; // what a person said to what was left open: here, or still to build
   todos: Todo[]; // what was sent back and isn't done, and its tickets
   settle: Settle[]; // what has to be settled before it goes out
+  code: CodeOf; // the changed code, by whose rules it's behind
   back: Back[]; // answered before, and different since: to look at first
 }
 /** Something a person answered on this branch that came back changed, so it's theirs to look at again. */
@@ -136,8 +138,17 @@ const notCommittedSays = (some: string[]) => `${some.join(", ")} ${some.length =
 /** What an edited test said on the main branch, and says now: only the lines that differ. */
 export interface TestEdit {
   name: string;
+  says: string;
   was: string[];
   now: string[];
+}
+/** That, for someone who doesn't read code: how many checks went and came. Only what a line that checks something looks like. */
+export function editSays(t: TestEdit): string {
+  const checks = (ls: string[]) => ls.filter((l) => /\b(assert\w*|expect|XCTAssert\w*|should|verify)\b\s*[.(\s]/.test(l)).length;
+  const [gone, come] = [checks(t.was), checks(t.now)];
+  const n = (k: number) => `${k} check${k === 1 ? "" : "s"}`;
+  const what = gone && come ? `${n(gone)} taken out, ${n(come)} put in` : gone ? `${n(gone)} taken out, none put in` : come ? `${n(come)} put in, none taken out` : "no check was taken out or put in, but how it gets there changed";
+  return `The test “${t.name.replace(/^R-\d+\/A\d+\s+/, "")}” was changed: ${what}.`;
 }
 function testEdits(repo: string, base: string, r: AppData["reqs"][number]): TestEdit[] {
   const out = new Map<string, TestEdit>();
@@ -148,7 +159,8 @@ function testEdits(repo: string, base: string, r: AppData["reqs"][number]): Test
     const start = then.split("\n").findIndex((l) => l.includes(p.name));
     const [old, now] = [start < 0 ? null : bodyOf(then, start + 1, path), bodyOf(here, Number(line), path)].map((b) => (b ?? "").split("\n").map((l) => l.trim()).filter(Boolean));
     if (!old.length || !now.length) continue;
-    out.set(p.name, { name: p.name, was: old.filter((l) => !now.includes(l)), now: now.filter((l) => !old.includes(l)) });
+    const edit = { name: p.name, was: old.filter((l) => !now.includes(l)), now: now.filter((l) => !old.includes(l)) };
+    out.set(p.name, { ...edit, says: editSays({ ...edit, says: "" }) });
   }
   return [...out.values()].filter((t) => t.was.length + t.now.length);
 }
@@ -217,7 +229,23 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     decided,
     todos: work.filter((t) => !t.decided).filter((t) => !t.done || (t.about && ![...screens.items, ...api.items].some((i) => i.subject === t.about!.subject))),
   };
-  return { ...view, settle: toSettle(view), back: comeBack(repo, sha, view) };
+  return { ...view, settle: toSettle(view), back: comeBack(repo, sha, view), code: codeBehind(repo, db, sha, d.reqs, view) };
+}
+
+/** The changed code behind each requirement on the page, and what none of them is about. */
+function codeBehind(repo: string, db: DB, sha: string, reqs: AppData["reqs"], v: Pick<ChangeView, "words" | "built" | "screens">): CodeOf {
+  const shown = new Set([...v.words.map((w) => w.req.id), ...v.built.map((b) => b.id)]);
+  const texts = new Map<string, string>();
+  const proving = (r: AppData["reqs"][number]) => r.criteria.flatMap((c) => c.proof).flatMap((p) => {
+    const [, path, line] = (p.kind === "test" && /^(.+):(\d+)$/.exec(p.at ?? "")) || [];
+    if (!path || !existsSync(join(repo, path))) return [];
+    if (!texts.has(path)) texts.set(path, readFileSync(join(repo, path), "utf8"));
+    const start = Number(line);
+    return [{ path, start, end: start - 1 + (bodyOf(texts.get(path)!, start, path) ?? " ").split("\n").length }];
+  });
+  const said = new Map(loadReqs(repo).map((r) => [r.id, r]));
+  const loose = v.screens.items.filter((i) => !i.asked.length).map((i) => ({ subject: i.subject, flow: i.screen.split(" · ")[0] }));
+  return codeOf(repo, db, sha, reqs.filter((r) => said.has(r.id) && r.status !== "rejected").map((r) => ({ id: r.id, title: r.title, shown: shown.has(r.id), req: said.get(r.id)!, tests: proving(r) })), flowsOfRepo(db), loose);
 }
 
 /** What a person answered on this branch and isn't as it was then: what they asked for first, then what they had agreed to. */
@@ -321,6 +349,13 @@ export const provedText = (r: { proved: number; of: number; checked: boolean }) 
 
 const diffed = (words: { t: string; op: string }[]) => words.map((x) => (x.op === "=" ? x.t : x.op === "+" ? `{+${x.t}+}` : `[-${x.t}-]`)).join("");
 
+/** The changed code only this requirement runs, and how much it shares. */
+function codeSays(at: CodeOf["reqs"][string] | undefined): string[] {
+  const [own, shared] = [(at ?? []).filter((f) => !f.also.length), new Set((at ?? []).filter((f) => f.also.length).map((f) => f.path))];
+  if (!own.length && !shared.size) return [];
+  return [`  code: ${[...own.map((f) => `${f.path} +${f.plus} −${f.minus}`), ...(shared.size ? [`${shared.size} file${shared.size === 1 ? "" : "s"} shared with other rules here`] : [])].join(", ")}`];
+}
+
 export function renderChange(v: ChangeView): string {
   const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer${v.openBefore ? `, ${v.openBefore} about words already on ${v.base.ref}` : ""}` : "nothing waiting for an answer"}${v.decided.some((x) => x.todo && !x.todo.done) ? `; ${v.decided.filter((x) => x.todo && !x.todo.done).length} decided and not built yet` : ""}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   for (const [who, title] of [["you", "For you to settle before it goes out"], ["builder", "Not finished yet, for whoever builds it"]] as const) if (v.settle.some((x) => x.who === who)) out.push("", title, ...v.settle.filter((x) => x.who === who).map((x) => `  ! ${x.what}`));
@@ -361,6 +396,7 @@ export function renderChange(v: ChangeView): string {
     for (const c of [...w.about.map((a) => ({ ...a, kind: "changed" })), ...w.changed]) out.push(`  ${c.id}${c.kind === "added" ? " (new)" : ""}: ${diffed(c.words)}`);
     for (const c of w.removed) out.push(`  ${c.id} (removed): [-${c.text}-]`);
     if (w.waiting.length) out.push(`  Not changed here. Already on ${v.base.ref}, and nobody has agreed to it as it is now:`, ...w.waiting.map((c) => `  ${c.id}: ${diffed(c.words)}`));
+    out.push(...codeSays(v.code.reqs[w.req.id]));
     out.push(...v.screens.items.filter((i) => i.asked[0] === w.req.id).map(screen), ...also(w.req.id), ...v.api.items.filter((i) => i.asked[0] === w.req.id).flatMap(api));
   }
   for (const b of v.built) out.push("", `${b.id} ${b.title}  (agreed before, built here; ${provedText(b)})`, ...v.screens.items.filter((i) => i.asked[0] === b.id).map(screen), ...also(b.id), ...v.api.items.filter((i) => i.asked[0] === b.id).flatMap(api));
@@ -372,6 +408,7 @@ export function renderChange(v: ChangeView): string {
   if (build.length) out.push("", "Decided, and not built yet", ...build.flatMap((x) => [`  ○ ${x.req} ${x.question}`, `      ${x.answer}  (${x.by}, ${x.at})${x.rules.length ? `  ${x.rules.join(", ")} should say it, and isn't proved yet` : ""}`]));
   if (built.length) out.push("", "Decided and built", ...built.map((x) => `  ✓ ${x.req} ${x.question} ${x.answer}  → ${x.rules.join(", ")}`));
   if (left.length) out.push("", "Left as it is", ...left.map((x) => `  · ${x.req} ${x.question}  (${x.by}, ${x.at})`));
+  if (v.code.rest.length) out.push("", "Changed code that no rule here is about, as far as it can be read", ...v.code.rest.map((f) => `  · ${f.path} +${f.plus} −${f.minus}${f.why ? `  ${f.why}` : ""}`));
   if (v.todos.length) out.push("", "To do", ...v.todos.map((t) => `  · ${t.text}  ${t.ticket ? `${t.ticket.key} ${t.ticket.status}` : `[${t.id}]`}`));
   if (v.open) out.push("", `A person answers on the page: cis serve, then This change. Answers are saved under the name git has: ${v.as}.`);
   return out.join("\n");

@@ -195,7 +195,7 @@ main{flex:1;min-height:0;display:flex}
 .change h2.grp{font-size:18px;margin:40px 0 2px;padding-top:22px;border-top:1px solid var(--line)}
 .change h2.bad{color:var(--red)}
 .change .chg{margin-top:20px}.change .chg.rule{margin-top:14px}.change .chg.rule .link{font-size:12.5px;color:var(--text-3)}.chips[hidden]{display:none}
-.tdiff{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.6;margin:6px 0}.tdiff del,.tdiff ins{display:block;text-decoration:none;background:none}.tdiff del{color:var(--red)}.tdiff ins{color:var(--green)}
+.code{margin-top:14px}.codefile{margin:12px 0 18px}.codehead{margin-bottom:6px;overflow-wrap:anywhere}.codelines{border-collapse:collapse;width:100%;margin:0 0 8px;border:1px solid var(--line);font:12px/1.6 ui-monospace,Menlo,monospace}.codelines td{padding:0 8px;vertical-align:top}.codelines .ln{color:var(--text-3);text-align:right;width:1%;user-select:none}.codelines .op{width:1%;padding:0;user-select:none}.codelines .src{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}.codelines .came{background:color-mix(in srgb,var(--green) 11%,transparent)}.codelines .went{background:color-mix(in srgb,var(--red) 10%,transparent)}.tdiff{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.6;margin:6px 0}.tdiff del,.tdiff ins{display:block;text-decoration:none;background:none}.tdiff del{color:var(--red)}.tdiff ins{color:var(--green)}
 .settle{margin:18px 0 6px;padding:14px 18px;border:1px solid var(--line);border-radius:10px}.settle ol{margin:8px 0;padding-left:20px;line-height:1.7}.settle .link{text-align:left}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;margin-top:16px}.tile{display:flex;flex-direction:column;gap:3px;text-align:left;padding:0 0 10px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:none;font:inherit;font-size:13px;color:inherit;cursor:pointer}.tile[aria-expanded=true]{outline:2px solid var(--accent)}.tile.done{opacity:.65}.tile b,.tile .cwhy{padding:0 10px}.tpic{display:block;aspect-ratio:1/.62;overflow:hidden;border-bottom:1px solid var(--line);margin-bottom:6px}.tpic img{width:100%;height:100%;object-fit:cover;object-position:top;display:block}
 .short{list-style:none;margin:16px 0 0;padding:0;font-size:14px}.short li{padding:4px 0}
@@ -974,6 +974,42 @@ main{flex:1;min-height:0;display:flex}
     if (x.note) b.appendChild(el("div", "saidwas", "“" + x.note + "”"));
     if (x.state !== "open") x.asks.forEach(function (n) { b.appendChild(el("div", "saidwas", (x.state === "agreed" ? "Still to do: " : "You asked before for: ") + "“" + n + "”")); });
   }
+  /** The changed code, closed until somebody wants it, and only then fetched. */
+  var codeOpen = {}; // which were open, as the page is drawn anew
+  function codeDrop(key, title, code, at, tip) {
+    var d = el("details", "cwhy also code"), sm = el("summary", null, title), box = el("div"), drawn = false;
+    d.dataset.code = key; add(d, sm, tip ? el("p", "muted", tip) : null, box);
+    function draw() {
+      if (drawn) return; drawn = true;
+      at.forEach(function (f) {
+        var one = el("div", "codefile"), h = el("div", "codehead"), body = el("div");
+        add(h, el("code", null, f.path), el("span", "muted", " +" + f.plus + " −" + f.minus), f.also.length ? el("span", "muted", " · also run by " + f.also.join(", ")) : null, f.why ? el("div", "muted", f.why) : null);
+        add(box, add(one, h, body)); body.appendChild(el("div", "muted", "Reading…"));
+        fetch("/api/change/code?key=" + encodeURIComponent(code.key) + "&path=" + encodeURIComponent(f.path)).then(function (r) { return r.json(); }).then(function (r) {
+          body.innerHTML = "";
+          if (r.error) { body.appendChild(el("div", "muted", r.error)); return; }
+          if (!f.parts.length) { body.appendChild(el("div", "muted", r.unread || "No lines to show.")); return; }
+          f.parts.forEach(function (n) {
+            var t = el("table", "codelines"), tb = el("tbody"); t.appendChild(tb);
+            r.parts[n].forEach(function (l) { var tr = el("tr", l.op === "+" ? "came" : l.op === "-" ? "went" : null); add(tr, el("td", "ln", String(l.now || l.old)), el("td", "op", l.op === "+" ? "+" : l.op === "-" ? "−" : ""), el("td", "src", l.t)); tb.appendChild(tr); });
+            body.appendChild(t);
+          });
+        }, function () { body.innerHTML = ""; body.appendChild(el("div", "muted", "It couldn't be read: reload the page.")); });
+      });
+    }
+    d.ontoggle = function () { codeOpen[key] = d.open; if (d.open) draw(); };
+    if (codeOpen[key]) d.open = true;
+    return d;
+  }
+  /** What a requirement's screens and endpoints run that changed: its own, and apart from that what other rules here run too. */
+  function codeUnder(key, code, at) {
+    if (!at || !at.length) return null;
+    var files = function (some) { var n = {}; some.forEach(function (f) { n[f.path] = 1; }); n = Object.keys(n).length; return n + (n === 1 ? " file" : " files"); };
+    var own = at.filter(function (f) { return !f.also.length; }), shared = at.filter(function (f) { return f.also.length; });
+    var inner = shared.length ? codeDrop(key + " shared", (own.length ? "Also changed: code it shares with other rules here (" : "See the code it shares with other rules here (") + files(shared) + ")", code, shared) : null;
+    if (!own.length) return inner;
+    return add(codeDrop(key, "See the code (" + files(own) + ")", code, own), inner);
+  }
   /** Screens that serve this requirement too, and are shown under another. */
   function alsoShown(items, id) {
     var there = items.filter(function (i) { return i.asked.indexOf(id) > 0; });
@@ -1240,8 +1276,10 @@ main{flex:1;min-height:0;display:flex}
         if (tiny.length) w.appendChild(folded(many(tiny.length, "screen") + " barely changed", tiny));
       }
       function shown(i) {
+        var its = codeUnder("s " + i.subject, v.code, v.code.screens[i.subject]);
         var c = screenCard(i, stale, v.back.filter(function (x) { return x.kind === "screen" && x.at === i.subject; })[0]), at = by && by.screens[i.subject];
         if (at && at.too.length) c.insertBefore(el("div", "cwhy", "Also changed by “" + at.too.map(function (n) { return asks[n].title; }).join("” and “") + "”"), c.children[1] || null);
+        if (its) c.appendChild(its);
         return c;
       }
       /** Many screens, small: each opens below, where it's answered. */
@@ -1290,7 +1328,8 @@ main{flex:1;min-height:0;display:flex}
           var a = el("a", null, b.req + " " + b.title); a.href = "#r/" + b.req; 
           var c = add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why)); b.because.forEach(function (t) { c.appendChild(el("div", "cwhy", t)); });
           b.tests.forEach(function (t) {
-            var td = el("details", "cwhy also"), pre = el("pre", "tdiff"); td.appendChild(el("summary", null, "What changed in the test" + (b.tests.length > 1 ? " “" + t.name + "”" : "")));
+            c.appendChild(el("div", "cwhy", t.says));
+            var td = el("details", "cwhy also"), pre = el("pre", "tdiff"); td.appendChild(el("summary", null, "See the code of the test"));
             t.was.forEach(function (l) { pre.appendChild(el("del", null, "− " + l)); }); t.now.forEach(function (l) { pre.appendChild(el("ins", null, "+ " + l)); });
             c.appendChild(add(td, pre));
           }); if (b.unagreed) c.appendChild(el("div", "cwhy", b.unagreed));
@@ -1346,8 +1385,10 @@ main{flex:1;min-height:0;display:flex}
         asksFirst.forEach(function (o) { w.appendChild(el("div", "banner", "Still to decide, at the top: “" + cut(o.says) + "” The rules here are as it works now. Answer it before you agree to them.")); });
         var soon = toBuild.filter(function (o) { return o.req === x.req.id; }), back = S.items.filter(function (i) { return i.state === "sent back" && i.asked.indexOf(x.req.id) >= 0; });
         if (!x.agreed && !x.newAgreed && soon.length + back.length) w.appendChild(el("div", "banner", [soon.length ? (soon.length === 1 ? "Something you decided about this isn't" : soon.length + " things you decided about this aren't") + " built yet, so these rules may still change." : "", back.length ? "You sent back " + back.map(function (i) { return i.called || i.screen; }).join("; ") + ", which these rules are about." : "", "You can agree now, and you'll be asked again about any rule that changes."].filter(Boolean).join(" ")));
+        var its = codeUnder(x.req.id, v.code, v.code.reqs[x.req.id]);
         w.appendChild(wordsCard(x, v.base.ref, idsOf(function (b) { return !b.retested && b.req === x.req.id; }), changedTests));
         putScreens(items);
+        if (its) w.appendChild(its);
       }
       var shownReqs = {};
       asks.forEach(function (a, n) {
@@ -1442,6 +1483,7 @@ main{flex:1;min-height:0;display:flex}
       var lost = A.unread.filter(function (u) { return u.touched; });
       if (S.unread.length || lost.length) { section("Couldn't be compared"); lost.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", "ep", u.endpoint)), el("div", "muted", "Its code changed. " + u.why))); }); S.unread.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", null, u.called || u.screen)), el("div", "muted", u.what))); }); }
       if (v.todos.length) { section("Sent back, to put right", "It stays here until the code shows it's done. What you decided is under What you decided.", null, "todo"); v.todos.forEach(function (x) { w.appendChild(todoRow(x)); }); }
+      if (v.code.rest.length) w.appendChild(codeDrop("rest", "Changed code that no rule here is about (" + many(v.code.rest.length, "file") + ")", v.code, v.code.rest, "As far as it can be read, no screen or endpoint of the rules on this page runs it, and no test that proves them is in it."));
       if (S.same.length) w.appendChild(el("div", "folded", (S.items.length || S.unread.length ? "" : "All ") + S.same.length + " screen" + (S.same.length === 1 ? " looks" : "s look") + " the same" + (S.opened ? " when opened" : "") + ": " + S.same.join(", ") + "." + (S.leftOut ? " " + S.leftOut : "") + (S.opened ? " Anything that only shows after a click or a tap wasn't looked at." : "")));
       if (A.state === "old") w.appendChild(el("p", "live", "Reading what the API answers"));
       else if (v.apiLine) w.appendChild(el("div", "folded", v.apiLine));
