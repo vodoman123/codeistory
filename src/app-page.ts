@@ -195,7 +195,7 @@ main{flex:1;min-height:0;display:flex}
 .change h2.grp{font-size:18px;margin:40px 0 2px;padding-top:22px;border-top:1px solid var(--line)}
 .change h2.bad{color:var(--red)}
 .change .chg{margin-top:20px}.change .chg.rule{margin-top:14px}.change .chg.rule .link{font-size:12.5px;color:var(--text-3)}.chips[hidden]{display:none}
-.tdiff{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.6;margin:6px 0}.tdiff del,.tdiff ins{display:block;text-decoration:none}
+.tdiff{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.6;margin:6px 0}.tdiff del,.tdiff ins{display:block;text-decoration:none;background:none}.tdiff del{color:var(--red)}.tdiff ins{color:var(--green)}
 .settle{margin:18px 0 6px;padding:14px 18px;border:1px solid var(--line);border-radius:10px}.settle ol{margin:8px 0;padding-left:20px;line-height:1.7}.settle .link{text-align:left}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;margin-top:16px}.tile{display:flex;flex-direction:column;gap:3px;text-align:left;padding:0 0 10px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:none;font:inherit;font-size:13px;color:inherit;cursor:pointer}.tile[aria-expanded=true]{outline:2px solid var(--accent)}.tile.done{opacity:.65}.tile b,.tile .cwhy{padding:0 10px}.tpic{display:block;aspect-ratio:1/.62;overflow:hidden;border-bottom:1px solid var(--line);margin-bottom:6px}.tpic img{width:100%;height:100%;object-fit:cover;object-position:top;display:block}
 .short{list-style:none;margin:16px 0 0;padding:0;font-size:14px}.short li{padding:4px 0}
@@ -1259,8 +1259,8 @@ main{flex:1;min-height:0;display:flex}
           var a = el("a", null, b.req + " " + b.title); a.href = "#r/" + b.req; 
           var c = add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why)); b.because.forEach(function (t) { c.appendChild(el("div", "cwhy", t)); });
           b.tests.forEach(function (t) {
-            var td = el("details", "cwhy also"), pre = el("pre", "tdiff"); td.appendChild(el("summary", null, "What changed in the test"));
-            t.was.forEach(function (l) { pre.appendChild(el("del", null, l + "\n")); }); t.now.forEach(function (l) { pre.appendChild(el("ins", null, l + "\n")); });
+            var td = el("details", "cwhy also"), pre = el("pre", "tdiff"); td.appendChild(el("summary", null, "What changed in the test" + (b.tests.length > 1 ? " “" + t.name + "”" : "")));
+            t.was.forEach(function (l) { pre.appendChild(el("del", null, "− " + l)); }); t.now.forEach(function (l) { pre.appendChild(el("ins", null, "+ " + l)); });
             c.appendChild(add(td, pre));
           }); if (b.unagreed) c.appendChild(el("div", "cwhy", b.unagreed));
           var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Not this"), lk = el("a", "btn ghost", b.retested ? "Read it and agree again" : "It's meant to change"); lk.href = (b.retested ? "#accept/" : "#r/") + b.req; lk.title = "See the requirement: change its words, or agree to the new test";
