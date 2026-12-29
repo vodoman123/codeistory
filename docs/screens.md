@@ -129,3 +129,54 @@ is listed in groups, with the line that attaches each group:
 (`@ <path part>` picks between screens of one name on two platforms.) Test results come the same way:
 `cis reqs verify --junit` takes an `.xcresult` for XCTest pass/fail, and Gradle's JUnit XML
 (`build/test-results/**/*.xml`) as it is, so criteria linked to Swift or Kotlin tests become verified or failing.
+
+## Journeys
+
+A screen that's opened shows nothing of what comes after a click. A journey is what a person does from start to finish:
+each step is a sentence, what to click or type, and a picture. `cis journeys` clicks through them in a copy of the app;
+you say on the page (`cis serve`, then **Journeys**) whether each is right. From then on `cis before-after` clicks through
+them in the version before and the version now, and a change says which steps look different and which journey can't be
+finished any more.
+
+In Claude Code, `/codeistory:journeys` sets them up: it picks the three to five that matter most, starting from the UI
+tests, pictures and demo data the project has. They're kept in `codeistory.shots.json`:
+
+```json
+{
+  "compare": {
+    "start": "npm run seed && npm run dev -- --port {port}",
+    "env": { "DATABASE_URL": "file:./demo.db", "MAIL_KEY": "" }
+  },
+  "journeys": {
+    "Order a plant": {
+      "size": "phone",
+      "steps": [
+        { "say": "Open the shop", "open": "/" },
+        { "say": "Pick a fern", "click": "Fern" },
+        { "say": "Fill in where it goes", "fill": { "Name": "Sam", "Street": "Elm Road 1" } },
+        { "say": "Place the order", "click": "Order", "see": "Thank you" }
+      ]
+    }
+  }
+}
+```
+
+| In a step | |
+|---|---|
+| `open` | an address in the app; the first step has one |
+| `click` | what the button, link or tab says, or a CSS selector. Two things that say it is an error, not a guess |
+| `fill`, `choose`, `check`, `press` | fields by their label, an option, a box to tick, a key |
+| `see` | words that have to be there for the step to be done |
+| `picture` | instead of all these: one your own UI tests saved, by name, for an app no browser can open. Read them in with `cis shots --from` |
+
+`"signedIn": true` beside `"steps"` signs in first, as `"login"` says.
+
+**The same every time.** Each run is on its own copy and start, with the browser's clock and its chance (`Math.random`)
+fixed. `cis journeys` clicks through twice and names a step that came out differently. Usually the demo data isn't put
+back by `start`, or the server makes something up as it goes.
+
+**Nothing real is touched.** A journey signs up, orders and deletes, so before starting codeistory reads the settings the
+app would get: its `.env` files and what your shell passes on. One that reaches outside your computer (a database's
+address, a service's key) stops it, by name and never by value, until it has a demo value under `"env"` or you say it's
+safe under `"allowed"`. While clicking, anything a page sends to another host is stopped and listed. An address written
+in the server's own code, with no setting for it, can't be seen: point it at a stand-in yourself.

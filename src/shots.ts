@@ -33,6 +33,7 @@ import * as gitlog from "./gitlog.ts";
 import type { DB } from "./store.ts";
 import { devServer } from "./stack.ts";
 import { UserError } from "./store.ts";
+import type { Journey } from "./journeys.ts";
 
 export const CONFIG_FILE = "codeistory.shots.json";
 export const SHOTS_DIR = join(".codeistory", "shots");
@@ -49,7 +50,9 @@ export interface ShotsConfig {
   /** UI-test screenshots to screens, for names that don't say which screen: { "android-*-room*": "Room" } (glob → screen) */
   map?: Record<string, string>;
   /** How `cis before-after` gets its pictures (src/beforeafter.ts) */
-  compare?: { start?: string; app?: string; cwd?: string; install?: string; run?: string; images?: string; once?: boolean; ignoreTop?: number; data?: string[] };
+  compare?: { start?: string; app?: string; cwd?: string; install?: string; run?: string; images?: string; once?: boolean; ignoreTop?: number; data?: string[]; env?: Record<string, string>; allowed?: string[] };
+  /** What people do from start to finish, clicked through with a picture after each step (src/journeys.ts) */
+  journeys?: Record<string, Journey>;
 }
 
 export interface Shot {
@@ -103,7 +106,7 @@ export const STATE = " · ";
 export const shotName = (s: { label: string; state?: string }) => s.label.replace(/^screen /, "") + (s.state ? STATE + s.state : "");
 
 /** "$NAME" → the environment variable; anything else as written. */
-function env(v: string, e: Record<string, string | undefined>): string {
+export function envValue(v: string, e: Record<string, string | undefined>): string {
   return v.replace(/^\$(\w+)$/, (_, n: string) => {
     if (e[n] === undefined) throw new UserError(`${CONFIG_FILE} uses $${n}, which isn't set in the environment`);
     return e[n]!;
@@ -130,7 +133,7 @@ export function missingEnv(repo: string, cfg: ShotsConfig, e: Record<string, str
   return `${CONFIG_FILE} uses ${[...names].map((n) => `$${n}`).join(", ")}, which ${names.size === 1 ? "isn't" : "aren't"} set in the environment.${sets ? ` ${sets} has ${names.size === 1 ? "it" : "some"}: load that file in the same shell first (\`set -a; . ./${sets}; set +a\`).` : ""}`;
 }
 const envAll = <T extends Record<string, string>>(o: T | undefined, e: Record<string, string | undefined>) =>
-  Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, env(v, e)]));
+  Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, envValue(v, e)]));
 
 const SECRET_KEY = /token|password|passwd|secret|api[_-]?key|authorization|cookie|session|credential|private/i;
 /** Secrets out of a JSON response before it's kept: values under secret-looking keys, and bearer tokens. */
@@ -144,7 +147,7 @@ export function redact(body: string): string {
   }
 }
 
-const isLocal = (u: string) => {
+export const isLocal = (u: string) => {
   try {
     const h = new URL(u).hostname;
     return /^(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|::1|.*\.localhost|host\.docker\.internal)$/.test(h) || /^(10|192\.168)\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h);
@@ -254,7 +257,7 @@ export interface ShotsOptions {
   signedIn?: Set<string>; // screens known to need a session: not visited without one first
 }
 
-const STILL_TIME = new Date("2025-06-04T10:00:00Z");
+export const STILL_TIME = new Date("2025-06-04T10:00:00Z");
 
 const AT_ONCE = 3;
 const nameOf = (t: { label: string; state?: string }) => (t.state ? `${t.label}${STATE}${t.state}` : t.label);
@@ -360,16 +363,7 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
       const { page } = first;
       if (logIn && login) {
         say(`  logging in at ${login.base}${login.path}`);
-        await page.goto(login.base + login.path, { waitUntil: "domcontentloaded" });
-        await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
-        for (const [field, v] of Object.entries(login.fields)) await fillField(page, field, env(v, e));
-        await clickSubmit(page, login.submit);
-        // the page is idle the instant before the sign-in request goes out: wait to leave the login page instead
-        const left = await page
-          .waitForURL(login.waitFor ? `**${login.waitFor}` : (u: URL) => u.pathname.replace(/\/$/, "") !== login.path.replace(/\/$/, ""), { timeout: 15_000 })
-          .then(() => true, () => false);
-        if (!left) throw new UserError(`Logging in at ${login.path} didn't leave the login page within 15s: check the fields and "submit" in ${CONFIG_FILE}, and the credentials`);
-        await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
+        await signIn(page, cfg, login.base, e);
       }
       const visit = async (p: (typeof plan)[number], { page, errors }: typeof first): Promise<Shot> => {
         errors.length = 0;
@@ -380,7 +374,8 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
           const res = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
           await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
           if (opts.still) await page.evaluate("document.fonts?.ready").catch(() => {});
-          await page.screenshot({ path: join(out, p.image), ...(opts.still ? { fullPage: true, animations: "disabled", caret: "hide" } : {}) });
+          if (opts.still) await wholePage(page, join(out, p.image));
+          else await page.screenshot({ path: join(out, p.image) });
           const words = opts.still ? String((await page.evaluate("document.body.innerText").catch(() => "")) ?? "").split(/[\n\t]+/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean) : null;
           const finalUrl = page.url();
           const moved = new URL(finalUrl).pathname !== new URL(url).pathname;
@@ -427,9 +422,48 @@ export async function takeShots(repo: string, db: DB, opts: ShotsOptions = {}): 
   return { shots, spec };
 }
 
-async function fillField(page: any, field: string, value: string) {
+/** Sign in as the config says, and wait until the sign-in page is left. */
+export async function signIn(page: any, cfg: ShotsConfig, base: string, e: Record<string, string | undefined>) {
+  const login = cfg.login;
+  if (!login) throw new UserError(`${CONFIG_FILE} doesn't say how to sign in: add "login"`);
+  await page.goto(base + login.path, { waitUntil: "domcontentloaded" });
+  await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
+  for (const [field, v] of Object.entries(login.fields)) await fillField(page, field, envValue(v, e));
+  await clickSubmit(page, login.submit);
+  // the page is idle the instant before the sign-in request goes out: wait to leave the login page instead
+  const left = await page
+    .waitForURL(login.waitFor ? `**${login.waitFor}` : (u: URL) => u.pathname.replace(/\/$/, "") !== login.path.replace(/\/$/, ""), { timeout: 15_000 })
+    .then(() => true, () => false);
+  if (!left) throw new UserError(`Logging in at ${login.path} didn't leave the login page within 15s: check the fields and "submit" in ${CONFIG_FILE}, and the credentials`);
+  await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
+}
+
+/**
+ * A picture of the whole page. Many apps scroll inside a frame that's as tall as the window, and a full-page picture
+ * then ends at the fold: the window is made as tall as what's in the frame while it's taken.
+ */
+export async function wholePage(page: any, path: string): Promise<Buffer> {
+  const size = page.viewportSize?.();
+  const more = Number(
+    await page
+      .evaluate(`Math.max(0, ...[...document.querySelectorAll("body *")].filter((e) => e.scrollHeight > e.clientHeight + 8 && e.clientHeight > innerHeight / 2 && e.clientWidth > innerWidth / 2 && /auto|scroll/.test(getComputedStyle(e).overflowY)).map((e) => e.scrollHeight - e.clientHeight))`)
+      .catch(() => 0),
+  );
+  const grow = size && more ? Math.min(more, 6000) : 0;
+  if (grow) {
+    await page.setViewportSize({ width: size.width, height: size.height + grow });
+    await page.waitForTimeout(150);
+  }
+  try {
+    return await page.screenshot({ path, fullPage: true, animations: "disabled", caret: "hide" });
+  } finally {
+    if (grow) await page.setViewportSize(size);
+  }
+}
+
+export async function fillField(page: any, field: string, value: string, wait = 15_000) {
   // a label, a placeholder, or a CSS selector; pages that render in the browser need a moment to show the form
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + wait;
   while (Date.now() < deadline) {
     for (const loc of [page.getByLabel(field, { exact: false }), page.getByPlaceholder(field, { exact: false }), page.locator(field)]) {
       try {

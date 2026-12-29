@@ -248,6 +248,7 @@ main{flex:1;min-height:0;display:flex}
 .mq .ch button.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:550}
 .mq.done{background:var(--bg-2)}
 .foot{position:sticky;bottom:0;background:var(--bg-2);border-top:1px solid var(--line);padding:14px 32px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.strip{display:flex;gap:14px;overflow-x:auto;padding:12px 0 10px;scroll-snap-type:x proximity}.jstep{flex:0 0 260px;scroll-snap-align:start;min-width:0}.strip.phone .jstep{flex-basis:170px}.jstep.two{flex-basis:380px}.strip.phone .jstep.two{flex-basis:300px}.jstep .jt{font-size:13px;line-height:1.4;margin-bottom:8px;min-height:2.8em}.jstep .jt b{color:var(--text-3);font-weight:600;margin-right:4px}.jpic{display:block;width:100%;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:zoom-in;overflow:hidden;height:180px}.strip.phone .jpic{height:300px}.jpic img{display:block;width:100%}.jwords{margin-top:6px;font-size:12.5px;line-height:1.6}.jwords del{color:var(--red)}.jwords ins{color:var(--green);text-decoration:none}.jstep.stops>.jpic,.jstep.stops .jpair>div:last-child .jpic{border:2px solid var(--red)}.jstep.stops .jt{color:var(--red)}.jnone{display:flex;align-items:center;justify-content:center;height:180px;border:1px dashed var(--line);border-radius:8px;color:var(--text-3);font-size:12.5px;text-align:center;padding:12px}.strip.phone .jnone{height:300px}.jpair{display:grid;grid-template-columns:1fr 1fr;gap:8px}.jrow{border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:20px 22px 22px;margin:18px 0}.jrow h2{margin:0;font-size:18px}.jrow h2 .tag2{margin-left:8px;vertical-align:2px}.stopnote{margin:8px 0 0}.stopnote b{color:var(--red)}
 .track{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
 .tcard{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--bg);display:flex;flex-direction:column;gap:6px;cursor:pointer}
 .tcard.next{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -312,6 +313,7 @@ main{flex:1;min-height:0;display:flex}
     <a id="nav-reqs" href="#reqs">Requirements</a>
     <a id="nav-build" href="#build" hidden>Build</a>
     <a id="nav-new" href="#new" hidden>New project</a>
+    <a id="nav-journeys" href="#journeys" hidden>Journeys <span class="count" id="jcount"></span></a>
     <a id="nav-import" href="#import" hidden>Import</a>
     <a href="/map">Code map</a>
   </nav>
@@ -780,6 +782,90 @@ main{flex:1;min-height:0;display:flex}
     add(rd, ring, rl); w.appendChild(rd);
   }
 
+
+  // ---------------------------------------------------------------- journeys: what people do, a picture for each step
+  function jpic(src, alt, box) { var b = el("button", "jpic"), g = el("img"); g.src = src; g.alt = alt; g.loading = "lazy"; b.title = "See the whole screen"; b.onclick = function () { zoom(src, true); };
+    // down to what changed, when that's below what fits
+    if (box) g.onload = function () { var k = b.clientWidth / g.naturalWidth, down = (box.y + box.height) * k - b.clientHeight + 24; if (down > 0) g.style.marginTop = -Math.min(down, box.y * k, Math.max(0, g.naturalHeight * k - b.clientHeight)) + "px"; };
+    return add(b, g); }
+  function journeysPage() {
+    var m = $("main"); m.innerHTML = ""; clearTimeout(poll);
+    var sc = el("div", "scroll"), w = el("div", "np"); sc.appendChild(w); m.appendChild(sc);
+    fetch("/api/journeys").then(function (r) { return r.json(); }).then(function (v) {
+      if (location.hash !== "#journeys") return;
+      if (v.error) { w.appendChild(el("p", "muted", v.error)); return; }
+      var h = el("h1", null, "Journeys"); h.style.cssText = "font-size:24px;margin:0 0 4px"; w.appendChild(h);
+      w.appendChild(el("p", "muted", "What people do in the app, from start to finish. Say whether each is how it should work. After that, a change that alters one shows it before and after."));
+      if (v.wrong) { w.appendChild(add(el("div", "banner red"), el("span", null, v.wrong))); return; }
+      if (v.has) return noJourneys(w, v.has);
+      if (v.run && v.run.sent.length) w.appendChild(add(el("div", "banner"), el("span", null, "While clicking through, the app tried to send something to another service and was stopped: " + v.run.sent.join(", ") + ".")));
+      v.journeys.forEach(function (j) {
+        var c = el("section", "jrow"), t = el("h2", null, j.name); c.dataset.journey = j.name;
+        var stop = j.steps.filter(function (s) { return s.stopped; })[0];
+        t.appendChild(el("span", "tag2", !j.ran ? "No pictures yet" : stop ? "Can't be finished" : j.state === "right" ? "Right, says " + j.by : j.state === "sent back" ? "Not right, says " + j.by : "Is this right?"));
+        c.appendChild(t);
+        if (stop) c.appendChild(add(el("p", "stopnote"), el("b", null, "It stops at “" + stop.say + "”: "), document.createTextNode(stop.stopped + ".")));
+        var st = el("div", "strip" + (j.phone ? " phone" : ""));
+        j.steps.forEach(function (s) {
+          var x = el("div", "jstep" + (s.stopped ? " stops" : "")), say = el("div", "jt"); add(say, el("b", null, String(s.n)), document.createTextNode(s.say)); x.appendChild(say);
+          x.appendChild(s.image ? jpic("/journeys/" + encodeURIComponent(s.image) + "?v=" + v.run.id, s.say) : el("div", "jnone", s.missed ? "Not reached" : "No picture"));
+          if (!s.steady && !s.stopped) x.appendChild(el("div", "cwhy", "Looks different each time"));
+          if (s.nothing) x.appendChild(el("div", "cwhy", "Looks the same as the step before"));
+          (s.asked || []).forEach(function (a) { x.appendChild(el("div", "cwhy", "Asked “" + a + "”, answered OK")); });
+          st.appendChild(x);
+        });
+        c.appendChild(st);
+        j.asks.forEach(function (a) { c.appendChild(el("div", "cwhy", "To put right: “" + a + "”")); });
+        if (!j.ran) c.appendChild(add(el("div", "cwhy"), document.createTextNode("Its steps changed since it was last clicked through. Run "), el("code", null, "cis journeys"), document.createTextNode(".")));
+        else {
+          var say = function (d, done) { return function (note) { return api("/api/journeys/say", { name: j.name, run: v.run.id, decision: d, note: note || undefined }).then(function (r) { toast(done); load(null); return r; }); }; };
+          c.appendChild(answerRow("j " + j.name + v.run.id, j.state === "right" ? "agreed" : j.state, j.by, say("right", "Saved: " + j.name + " is right"), say("wrong", "Sent to the agent"), []));
+        }
+        w.appendChild(c);
+      });
+      if (v.run) {
+        w.appendChild(el("div", "folded", (v.run.unwalked.length ? "No journey reaches: " + v.run.unwalked.join(", ") + ". " : "") + (v.run.stale ? "The pictures are from before the latest changes to the code." : "")));
+      }
+    });
+  }
+  function noJourneys(w, s) {
+    w.appendChild(el("div", "sec", "Set them up"));
+    w.appendChild(el("p", null, "Claude Code picks the few that matter most, makes demo data, and clicks through them in a copy of the app. You then say here whether each is right."));
+    w.appendChild(copyable("/codeistory:journeys"));
+    w.appendChild(el("div", "sec", "What's here to start from")).style.marginTop = "26px";
+    var g = el("div", "found");
+    [["Tests that click through the app", s.tests.length ? many(s.tests.length, "file") + (s.pictures ? ", with " + many(s.pictures, "picture") + " to reuse" : "") : "none found"],
+     ["Demo data", s.data.length ? s.data.slice(0, 4).join(", ") : "none found: it will be made"],
+     ["Screens", s.screens.length ? many(s.screens.length, "screen") : "none found"],
+     ["Real services it's connected to", s.outside.length ? "Kept out of it until each has a demo stand-in, or you say it's safe: " + s.outside.join("; ") : "no setting points at one"]].forEach(function (x, i) {
+      var ok = i === 3 ? !s.outside.length : x[1].indexOf("none") !== 0;
+      g.appendChild(add(el("div", "fitem"), el("span", ok ? "y" : "n", ok ? "✓" : "○"), add(el("div"), el("div", "ft", x[0]), el("div", "fs", x[1]))));
+    });
+    w.appendChild(g);
+  }
+  /** On a change: each journey it alters or breaks, both ways side by side. */
+  function journeyChanges(w, js) {
+    var cut = function (t) { return t.length > 90 ? t.slice(0, 90).replace(/\s+\S*$/, "") + "…" : t; };
+    js.forEach(function (j) {
+      var c = el("div", "chg"), hd = el("div", "chg-h"); c.dataset.journey = j.name;
+      var odd = j.steps.filter(function (s) { return s.how !== "same"; });
+      add(hd, el("b", null, j.name), el("span", "tag2", j.stops ? (j.stops.now ? "Can't be finished now" : "Can't be finished") : many(odd.length, "step") + (odd.length === 1 ? " looks" : " look") + " different")); c.appendChild(hd);
+      if (j.stops) { c.appendChild(add(el("p", "stopnote"), el("b", null, "It stops at “" + j.stops.say + "”"), document.createTextNode((j.stops.now ? ", and didn't before: " : ": ") + j.stops.why + "."))); if (j.stops.now) c.appendChild(el("div", "cwhy", "Either people can't get through any more, or the step has to be done another way now. The agent has to put one of them right.")); }
+      var st = el("div", "strip");
+      odd.forEach(function (s) {
+        var two = s.how !== "new" && s.how !== "missed", x = el("div", "jstep" + (two ? " two" : "") + (s.how === "stops" ? " stops" : "")), say = el("div", "jt"); add(say, el("b", null, String(s.n)), document.createTextNode(s.say)); x.appendChild(say);
+        var ver = "?v=" + encodeURIComponent(s.print || s.say), pic = function (f, label) { return add(el("div"), el("div", "ba-l", label), f ? jpic("/before-after/" + encodeURIComponent(f) + ver, s.say + ", " + label.toLowerCase(), s.how === "changed" ? s.box : null) : el("div", "jnone", s.how === "missed" ? "Not reached now" : "No picture")); };
+        x.appendChild(two ? add(el("div", "jpair"), pic(s.before, "Before"), pic(s.after, s.how === "stops" ? "Stops here" : "After")) : s.how === "missed" ? pic(null, "After") : pic(s.after, "New"));
+        if (s.gone.length + s.came.length && s.how !== "stops") { var ws = el("div", "jwords"); s.gone.slice(0, 2).forEach(function (l) { add(ws, el("del", null, cut(l)), document.createTextNode(" ")); }); s.came.slice(0, 2).forEach(function (l) { add(ws, el("ins", null, cut(l)), document.createTextNode(" ")); }); x.appendChild(ws); }
+        if (s.under) x.appendChild(el("div", "cwhy", "The same difference as " + s.under + ": answered there"));
+        else if (s.how === "changed" || s.how === "new" || s.how === "removed") x.appendChild(el("div", "cwhy", "Answered below"));
+        st.appendChild(x);
+      });
+      c.appendChild(st);
+      var same = j.steps.length - odd.length; if (same) c.appendChild(el("div", "cwhy", many(same, "other step") + (same === 1 ? " looks" : " look") + " the same"));
+      w.appendChild(c);
+    });
+  }
 
   // ---------------------------------------------------------------- import an existing project (#72)
   var impStep = null, IMP = null, qsel = 0;
@@ -1321,6 +1407,12 @@ main{flex:1;min-height:0;display:flex}
         items.forEach(function (i) { d.appendChild(shown(i)); });
         return d;
       }
+      var jMoved = S.journeys.filter(function (j) { return j.stops || j.steps.some(function (s) { return s.how !== "same"; }); }).sort(function (a, b) { return (b.stops && b.stops.now ? 1 : 0) - (a.stops && a.stops.now ? 1 : 0); });
+      if (jMoved.length) {
+        var jst = jMoved.filter(function (j) { return j.stops && j.stops.now; }).length;
+        section(jst ? (jst === 1 ? "A journey can't be finished now" : jst + " journeys can't be finished now") : "Journeys this changes", "What people do from start to finish, clicked through before and after.", jst ? "red" : null, "journeys");
+        journeyChanges(w, jMoved);
+      }
       if (v.broken.length) {
         var kind = function (b) { return b.retested ? 1 : b.fresh ? 2 : 0; };
         v.broken.slice().sort(function (x, y) { return kind(x) - kind(y); }).forEach(function (b, n, all) {
@@ -1484,7 +1576,9 @@ main{flex:1;min-height:0;display:flex}
       if (S.unread.length || lost.length) { section("Couldn't be compared"); lost.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", "ep", u.endpoint)), el("div", "muted", "Its code changed. " + u.why))); }); S.unread.forEach(function (u) { w.appendChild(add(el("div", "chg"), add(el("div", "chg-h"), el("b", null, u.called || u.screen)), el("div", "muted", u.what))); }); }
       if (v.todos.length) { section("Sent back, to put right", "It stays here until the code shows it's done. What you decided is under What you decided.", null, "todo"); v.todos.forEach(function (x) { w.appendChild(todoRow(x)); }); }
       if (v.code.rest.length) w.appendChild(codeDrop("rest", "Changed code that no rule here is about (" + many(v.code.rest.length, "file") + ")", v.code, v.code.rest, "As far as it can be read, no screen or endpoint of the rules on this page runs it, and no test that proves them is in it."));
-      if (S.same.length) w.appendChild(el("div", "folded", (S.items.length || S.unread.length ? "" : "All ") + S.same.length + " screen" + (S.same.length === 1 ? " looks" : "s look") + " the same" + (S.opened ? " when opened" : "") + ": " + S.same.join(", ") + "." + (S.leftOut ? " " + S.leftOut : "") + (S.opened ? " Anything that only shows after a click or a tap wasn't looked at." : "")));
+      var jSame = S.journeys.filter(function (j) { return !j.stops && !j.steps.some(function (s) { return s.how !== "same"; }); });
+      if (jSame.length) w.appendChild(el("div", "folded", many(jSame.length, "journey") + (jSame.length === 1 ? " looks" : " look") + " the same at every step: " + jSame.map(function (j) { return j.name; }).join(", ") + "."));
+      if (S.same.length) w.appendChild(el("div", "folded", (S.items.length || S.unread.length ? "" : "All ") + S.same.length + " screen" + (S.same.length === 1 ? " looks" : "s look") + " the same" + (S.opened ? " when opened" : "") + ": " + S.same.join(", ") + "." + (S.leftOut ? " " + S.leftOut : "") + (S.opened ? (S.journeys.length ? " Anything else that shows after a click or a tap wasn't looked at." : " Anything that only shows after a click or a tap wasn't looked at.") : "")));
       if (A.state === "old") w.appendChild(el("p", "live", "Reading what the API answers"));
       else if (v.apiLine) w.appendChild(el("div", "folded", v.apiLine));
       if (S.only) w.appendChild(el("p", "muted", "Only " + S.only.join(", ") + " was looked at."));
@@ -1545,10 +1639,12 @@ main{flex:1;min-height:0;display:flex}
     // code but no requirements yet: import it (#72)
     if (h === "" && !D.reqs.length && !D.track) h = "import";
     $("nav-new").hidden = !D.draft && !fresh; $("nav-new").className = h === "new" ? "on" : "";
+    $("nav-journeys").hidden = !D.journeys; $("nav-journeys").className = h === "journeys" ? "on" : ""; $("jcount").textContent = D.journeys && D.journeys.open ? String(D.journeys.open) : "";
     $("nav-import").hidden = !!D.track || fresh || !!D.draft; $("nav-import").className = h === "import" ? "on" : "";
     if (h !== "import") impStep = null;
     if (h === "new") newProject();
     else if (h === "import") importPage();
+    else if (h === "journeys") journeysPage();
     else if (h === "build") buildTrack();
     else if (h.indexOf("accept/") === 0) changePage();
     else if (h === "change") changePage();

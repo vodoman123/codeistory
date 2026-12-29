@@ -90,6 +90,9 @@ Commands:
                                    what a change does to the screens: runs the app as it was and as it is now, in
                                    copies, and makes a side-by-side picture of each screen that looks different
                                    ("compare" in codeistory.shots.json says how to run it)
+  journeys [name]... [--read]      what people do from start to finish, clicked through twice in a copy with a picture of each
+                                   step, for a person to say it's right ("journeys" in codeistory.shots.json). With none
+                                   yet: what the project has to make them from. --read runs nothing
   change                           what this branch changes in words, screens and the API, who asked for each, what still
                                    needs a person's answer (given on the page: cis serve, then This change)
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
@@ -811,6 +814,17 @@ export async function main(argv: string[]): Promise<number> {
       if (values.json) printJson(r);
       else print(`\n${renderBeforeAfter(r)}`);
       return 0;
+    }
+    case "journeys": {
+      const J = await import("./journeyrun.ts");
+      await initParsers();
+      await (await import("./indexer.ts")).build(repo, {}); // a project just met has no index yet
+      const db = connect(repo);
+      if (J.journeysView(repo, db).journeys.length && !values.read) await J.runJourneys(repo, db, { names: rest, app: values.app, say: (s) => process.stderr.write(s + "\n") });
+      const v = J.journeysView(repo, db);
+      if (values.json) printJson(v);
+      else print(J.renderJourneys(repo, v));
+      return v.wrong || v.journeys.some((j) => j.steps.some((s) => s.stopped)) ? 1 : 0;
     }
     case "change": {
       const { changeView, renderChange } = await import("./change.ts");
