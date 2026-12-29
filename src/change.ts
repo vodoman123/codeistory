@@ -49,6 +49,29 @@ export interface ChangeView {
   apiLine: string;
   decided: { req: string; title: string; question: string; answer: string | null; by: string; at: string; rules: string[]; says: string[]; todo: Todo | null }[]; // what a person said to what was left open: here, or still to build
   todos: Todo[]; // what was sent back and isn't done, and its tickets
+  settle: Settle[]; // what has to be settled before it goes out
+}
+/** Something to settle before it goes out, and the part of the page it's in. */
+export interface Settle {
+  what: string;
+  at: "broken" | "retested" | "fresh" | "meet" | "decided" | "first" | "stored" | null;
+}
+
+/** Only what's known to be wrong, unfinished or marked by its builder: that nobody has agreed yet isn't one of them. */
+export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "sentBack" | "leftOpen" | "stored">): Settle[] {
+  const n = (k: number, one: string, more: string) => (k === 1 ? one : more.replace("#", String(k)));
+  const rules = (some: ChangeView["broken"]) => some.reduce((a, b) => a + Math.max(b.ids.length, 1), 0);
+  const kinds: [number, string, string, Settle["at"]][] = [
+    [rules(v.broken.filter((b) => !b.fresh && !b.retested)), "A rule agreed before doesn't hold now", "# rules agreed before don't hold now", "broken"],
+    [rules(v.broken.filter((b) => b.retested)), "An agreed rule's test was changed: does the new test still check it?", "# agreed rules' tests were changed: do the new tests still check them?", "retested"],
+    [rules(v.broken.filter((b) => b.fresh && !b.retested)), "A new rule doesn't work yet", "# new rules don't work yet", "fresh"],
+    [v.tried.filter((t) => t.status === "fail").length, "A test that tries the features together fails", "# tests that try the features together fail", "meet"],
+    [v.decided.filter((x) => x.todo && !x.todo.done).length, "Something you decided isn't built yet", "# things you decided aren't built yet", "decided"],
+    [v.sentBack, "Something you sent back isn't put right yet", "# things you sent back aren't put right yet", null],
+    [v.leftOpen.filter((x) => x.first).length, "A question to decide: whoever built it says it would hurt people who already use it", "# questions to decide: whoever built it says these would hurt people who already use it", "first"],
+    [v.stored.some((x) => x.existing) ? 1 : 0, "It changes data that's already stored: was it tried on a copy of the real data?", "", "stored"],
+  ];
+  return kinds.filter(([k]) => k > 0).map(([k, one, more, at]) => ({ what: n(k, one, more), at }));
 }
 
 /** Which tickets asked for this branch: named in its branch name or commits (a closing word for `#7`), or behind a requirement it changes. Never guessed. */
@@ -123,7 +146,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
       return x && (!before.includes(`- ${line}`) || (todo && !todo.done)) ? [{ req: r.id, title: r.title, ...x, says: x.rules.flatMap((k) => { const [rid, cid] = k.includes("/") ? k.split("/") : [r.id, k]; return d.reqs.find((q) => q.id === rid)?.criteria.find((c) => c.id === cid)?.text ?? []; }), todo }] : [];
     });
   });
-  return {
+  const view = {
     base: { ref, branch },
     open: d.change?.open ?? 0,
     openBefore: words.filter((w) => !w.agreed && !w.sentBack && !w.changed.length && !w.removed.length && !w.about.length).length,
@@ -147,6 +170,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     decided,
     todos: work.filter((t) => !t.decided).filter((t) => !t.done || (t.about && ![...screens.items, ...api.items].some((i) => i.subject === t.about!.subject))),
   };
+  return { ...view, settle: toSettle(view) };
 }
 
 /** Straight on the main branch: note what the answers were about, and once nothing is open, compare the next change with this. */
@@ -233,6 +257,7 @@ const diffed = (words: { t: string; op: string }[]) => words.map((x) => (x.op ==
 
 export function renderChange(v: ChangeView): string {
   const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer${v.openBefore ? `, ${v.openBefore} about words already on ${v.base.ref}` : ""}` : "nothing waiting for an answer"}${v.decided.some((x) => x.todo && !x.todo.done) ? `; ${v.decided.filter((x) => x.todo && !x.todo.done).length} decided and not built yet` : ""}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
+  out.push("", v.settle.length ? "To settle before it goes out" : "Nothing here is marked as having to be settled before it goes out", ...v.settle.map((x) => `  ! ${x.what}`));
   const screen = (i: ScreenItem) => {
     return [`  ${mark(i.state)} ${named(i)}  ${i.what}; ${said(i)}`, ...(i.dataOnly ? [ONLY_DATA] : [...saysNow(i), ...(i.dataCame.length ? [`Now says, with the new demo data: ${i.dataCame.slice(0, 6).map((x) => `“${x}”`).join(", ")}${i.dataCame.length > 6 ? ` and ${i.dataCame.length - 6} more` : ""}`] : [])]).map((l) => `      ${l}`)].join("\n");
   };
