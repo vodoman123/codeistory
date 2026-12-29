@@ -83,7 +83,30 @@ test("asks: two features that reword one requirement: it's shown under the one t
   commit("both");
   const g = group()!;
   assert.deepEqual(g.asks, [
-    { title: "The cart adds up", reqs: ["R-101"], also: [] },
-    { title: "The cart can be emptied", reqs: ["R-104"], also: [{ req: "R-101", criteria: ["A4"] }] },
+    { title: "The cart adds up", rules: ["R-101/A2", "R-101/A3"], reqs: ["R-101"], also: [] },
+    { title: "The cart can be emptied", rules: ["R-101/A4", "R-104/title", "R-104/outcome", "R-104/A1"], reqs: ["R-104"], also: [{ req: "R-101", criteria: ["A4"] }] },
   ]);
+});
+
+test("asks: a branch merged again, or work that goes on with its rules, keeps what the ask was called", async () => {
+  const { s, main, commit, group } = await start();
+  s.git("checkout", "-qb", "save-cart", main);
+  s.write("reqs/R-103-save.md", req("R-103", "Saving", ["A cart can be saved"]));
+  s.write("src/c.js", "export const c = 1;\n");
+  commit("A cart can be saved for later");
+  s.git("checkout", "-qb", "sale", main);
+  s.write("reqs/R-102-sale.md", req("R-102", "Sales", ["A sale takes five off"]));
+  s.write("src/b.js", "export const b = 1;\n");
+  commit("Prices can go on sale");
+  s.git("checkout", "-qb", "both", main);
+  for (const b of ["save-cart", "sale"]) s.git("merge", "-q", "--no-ff", "--no-edit", b);
+  s.git("checkout", "-qb", "save-more");
+  for (const n of [2, 3]) {
+    s.write("reqs/R-103-save.md", req("R-103", "Saving", ["A cart can be saved, and named" + (n === 3 ? " twice" : ""), "It says when"]));
+    s.write("src/c.js", `export const c = ${n};\n`);
+    commit(`more of it ${n}`);
+  }
+  s.git("checkout", "-q", "both");
+  s.git("merge", "-q", "--no-ff", "--no-edit", "save-more");
+  assert.deepEqual(group()!.asks.map((a) => a.title), ["A cart can be saved for later", "Prices can go on sale"]);
 });

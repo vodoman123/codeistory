@@ -146,6 +146,8 @@ In a repo that uses tickets, the page also says which one asked: a ticket named 
 
 - **Agreed, and doesn't hold now.** Criteria that fail, and flows that are gone. Each says which test shows it, what that test
   stopped at, and whether the test, or only what it shares with other tests, was changed so that it passes.
+- **Agreed, and its test was changed.** The test as it is now passes, and the main branch's version of it fails. A person
+  says whether the new one still checks what was agreed, by agreeing again.
 - **Nobody asked for this.** Screens that look different and endpoints that answer differently, with no requirement
   behind them whose words changed: either none covers it, or the one that does reads as it did. When several things were asked
   for, such endpoints are under **For an engineer**, and the list at the top says how many.

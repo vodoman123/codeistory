@@ -155,3 +155,29 @@ module.exports = app;
   commit("and done");
   assert.equal(settledByTests((await found())[0]), true, "through a helper too");
 });
+
+test("shared: work built on top of the other, and merged after, isn't said to be built without it; what it goes on with counts as trying both", async () => {
+  const { s, main, commit, found } = await start();
+  const feature = (branch: string, from: string, id: string, rule: string, code: string, test = "") => {
+    s.git("checkout", "-qb", branch, from);
+    s.write(`reqs/${id}-x.md`, REQ(id, id, rule));
+    s.write("src/price.js", code);
+    if (test) s.write("test/more.test.js", `import { test } from "node:test";\nimport { price } from "../src/price.js";\ntest("${test}", () => { price({ price: 1, name: "a" }); });\n`);
+    commit(branch);
+  };
+  feature("tax", main, "R-101", "A price includes tax", PRICE("base * 0.2", "0"));
+  feature("sale", main, "R-102", "A sale takes five off", PRICE("0", "5"));
+  s.git("checkout", "-qb", "both", main);
+  for (const b of ["tax", "sale"]) s.git("merge", "-q", "--no-ff", "--no-edit", b);
+  feature("round", "both", "R-103", "A name is cut at nine letters", PRICE("base * 0.2", "5").replace("item.name.trim()", "item.name.trim().slice(0, 9)"));
+  s.git("checkout", "-q", "both");
+  s.git("merge", "-q", "--no-ff", "--no-edit", "round");
+  const says = async () => (await found()).map((x) => [x.sides.map((a) => a[0].id).join("+"), x.since === null]);
+  assert.deepEqual(await says(), [["R-101+R-102", false], ["R-101+R-103", true], ["R-102+R-103", true]]);
+  assert.deepEqual((await found())[0].since, []);
+  feature("tax-more", "both", "R-101", "A price includes tax, except on Sundays", PRICE("base * 0.25", "5").replace("item.name.trim()", "item.name.trim().slice(0, 9)"), "no tax on Sundays");
+  s.git("checkout", "-q", "both");
+  s.git("merge", "-q", "--no-ff", "--no-edit", "tax-more");
+  const [x] = await found();
+  assert.deepEqual([x.since, x.tests], [["test/more.test.js"], []], "it reaches both, and is a test of its own rule");
+});

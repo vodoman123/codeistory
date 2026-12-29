@@ -41,7 +41,9 @@ reqs_verify_work), `reqs verdict --record <file>` (verdicts). `cis <command> --h
    may be empty: check there's something in it first.
    Don't edit or remove a test for a criterion whose words aren't changing: the main branch's version is run as well,
    and has to pass: `cis reqs verify --base` runs it. If it can't, the words are what should change, and that's the
-   person's decision. For a criterion whose words did change, the test has to change too: until it does, a pass is about
+   person's decision. One exception: something the person decided puts new text where an old test matches the exact words,
+   and the criterion still holds. Change only that match, leave the words alone, and tell the user which decision made you:
+   the page asks them to agree to that test. For a criterion whose words did change, the test has to change too: until it does, a pass is about
    the old words and doesn't count.
 3. List every screen and endpoint you add for the requirement under `flows:` in its file (`screen /cancel`,
    `POST /api/cancel`), as `entries` names them. Without that, the page says nobody asked for them. When the repo has a

@@ -23,6 +23,13 @@ export interface Shared {
 }
 /** The requirements a side rewords, the most reworded first. */
 export type SharedSide = { id: string; criteria: string[] }[];
+interface Piece {
+  commits: Set<string>;
+  from: string;
+  to: string;
+  order: number;
+  merged: boolean;
+}
 interface Side {
   commits: Set<string>;
   reqs: Map<string, string[]>;
@@ -31,6 +38,7 @@ interface Side {
   order: number; // when it came in
   merged: boolean;
   merge?: string; // the merge that brought it in
+  pieces: Piece[]; // a branch merged again, or work that goes on with its rules, adds one
 }
 
 const MOST_COMMITS = 200;
@@ -54,9 +62,12 @@ function sidesOf(repo: string, base: string): { sides: Side[]; line: string[] } 
   const line = lines(gitlog.git(repo, ["rev-list", "--first-parent", "--reverse", "--parents", `${base}..HEAD`], false)).map((l) => l.split(" "));
   if (line.length > MOST_COMMITS) return { sides: [], line: [] };
   const sides: Side[] = [];
-  const join = (s: Side, same: (a: Side) => boolean) => {
+  const join = (given: Omit<Side, "pieces">, same: (a: Side) => boolean) => {
+    const { commits, from, to, order, merged } = given;
+    const s: Side = { ...given, commits: new Set(commits), pieces: [{ commits, from, to, order, merged }] };
     const old = sides.find(same);
     if (!old) return void sides.push(s);
+    old.pieces.push(...s.pieces);
     for (const c of s.commits) old.commits.add(c);
     for (const [id, ids] of s.reqs) old.reqs.set(id, [...new Set([...(old.reqs.get(id) ?? []), ...ids])]);
     Object.assign(old, { to: s.to, order: s.order });
@@ -74,14 +85,14 @@ function sidesOf(repo: string, base: string): { sides: Side[]; line: string[] } 
     // written after a merge, it may be what puts the two together: not a side then
     const firstMerge = line.findIndex((l) => l.length > 2);
     const mine = apart.filter((c) => firstMerge < 0 || place.get(c.sha)! < firstMerge);
-    if (mine.length) sides.push({ commits: new Set(mine.map((c) => c.sha)), reqs: firstMerge < 0 ? reqs : new Map([...reqs].filter(([id]) => mine.some((c) => c.reqs.has(id)))), from: mine[0].parent, to: mine.at(-1)!.sha, order: place.get(mine.at(-1)!.sha)!, merged: true });
+    if (mine.length) join({ commits: new Set(mine.map((c) => c.sha)), reqs: firstMerge < 0 ? reqs : new Map([...reqs].filter(([id]) => mine.some((c) => c.reqs.has(id)))), from: mine[0].parent, to: mine.at(-1)!.sha, order: place.get(mine.at(-1)!.sha)!, merged: true }, () => false);
   }
   for (const [sha, first, ...others] of line.filter((l) => l.length > 2)) for (const p of others) {
     const from = gitlog.mergeBase(repo, first, p);
     // the main branch brought up to date isn't a feature of this one
     const commits = lines(gitlog.git(repo, ["rev-list", p, `^${first}`, `^${base}`], false));
     if (!from || !commits.length) continue;
-    const s: Side = { commits: new Set(commits), reqs: reworded(repo, from, p), from, to: p, order: place.get(sha)!, merged: true, merge: sha };
+    const s = { commits: new Set(commits), reqs: reworded(repo, from, p), from, to: p, order: place.get(sha)!, merged: true, merge: sha };
     // the same branch merged again: it goes on with the same rules
     join(s, (o) => o.merged && [...s.reqs].some(([id, ids]) => ids.some((k) => o.reqs.get(id)?.includes(k))));
   }
@@ -128,18 +139,30 @@ function look(repo: string, db: DB, base: string): Shared[] {
   const said = (s: Side): SharedSide => [...s.reqs].map(([id, criteria]) => ({ id, criteria })).sort((a, b) => b.criteria.length - a.criteria.length);
   const out: Shared[] = [];
   /** What each commit on this branch changed, a merge beside where it was merged. */
-  const changed = gitlog.git(repo, ["-c", "core.quotePath=false", "log", "--first-parent", "-m", "--name-only", "--no-renames", "--format=%x00%H", `${base}..HEAD`], false).split("\0").slice(1).map((c) => lines(c)).map(([sha, ...files]) => ({ sha, files: files.filter((f) => tests.has(f)) }));
+  const changed = gitlog.git(repo, ["-c", "core.quotePath=false", "log", "--first-parent", "-m", "--name-only", "--no-renames", "--format=%x00%H %P", `${base}..HEAD`], false).split("\0").slice(1).map((c) => lines(c)).map(([shas, ...files]) => ({ sha: shas.split(" ")[0], tip: shas.split(" ")[2] ?? "", files: files.filter((f) => tests.has(f)) }));
   sides.forEach((a, i) => sides.slice(i + 1).forEach((b) => {
     const fns = found.filter((f) => f.by.includes(a) && f.by.includes(b));
     if (!fns.length) return;
     let since: string[] | null = null;
     let named: Shared["tests"] = [];
     let newTest = (_path: string, _line: number) => false;
-    if (a.merged && b.merged) {
-      const after = new Set(line.slice(Math.max(a.order, b.order)).filter((c) => !sides.some((s) => s.commits.has(c))));
-      const wrote = new Map([...new Set(changed.filter((c) => after.has(c.sha)).flatMap((c) => c.files))].map((t) => [t, gitlog.git(repo, ["blame", "-s", "-l", `^${base}`, "--", t], false).split("\n").map((l) => after.has(l.slice(0, 40)) && A_TEST.test(l))]));
+    // which parts of the two were written without the other's code, of those that changed what they share
+    const here = new Set(fns.map((f) => f.path));
+    const did = (p: Piece) => lines(gitlog.git(repo, ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", p.from, p.to], false)).some((f) => here.has(f));
+    const saw = (p: Piece, o: Piece) => gitlog.mergeBase(repo, p.from, o.to) === o.to;
+    const apart = a.pieces.filter(did).flatMap((p) => b.pieces.filter(did).flatMap((q) => (p.merged && q.merged && !saw(p, q) && !saw(q, p) ? [Math.max(p.order, q.order)] : [])));
+    if (apart.length) {
+      const met = Math.max(...apart);
+      const own = new Set(sides.flatMap((s) => s.pieces.flatMap((p) => [...p.commits])));
+      const after = new Set(line.slice(met).filter((c) => !own.has(c)));
+      const joined = new Set(after);
+      // one that goes on with its own rules, with the other's code there: what its tests reach counts too
+      for (const [x, y] of [[a, b], [b, a]]) for (const p of x.pieces.slice(1)) if (y.pieces.some((q) => saw(p, q))) for (const c of p.commits) after.add(c);
+      const wrote = new Map([...new Set(changed.filter((c) => after.has(c.sha) || after.has(c.tip)).flatMap((c) => c.files))].map((t) => [t, gitlog.git(repo, ["blame", "-s", "-l", `^${base}`, "--", t], false).split("\n").map((l) => after.has(l.slice(0, 40)) && A_TEST.test(l))]));
       since = [...wrote].filter(([, ls]) => ls.some(Boolean)).map(([t]) => t).sort();
-      named = [...wrote].flatMap(([path, ls]) => readLines(repo, path).flatMap((t, i) => {
+      // listed by name: those in files begun to try them together, not each test of the rules it went on with
+      const together = new Set(changed.filter((c) => joined.has(c.sha) && !own.has(c.tip)).flatMap((c) => c.files));
+      named = [...wrote].filter(([path]) => together.has(path)).flatMap(([path, ls]) => readLines(repo, path).flatMap((t, i) => {
         const name = ls[i] ? /\b(?:it|test)(?:\.\w+)?\s*\(\s*(["'`])(.+?)\1\s*,/.exec(t)?.[2] : null;
         return name ? [{ path, name }] : [];
       }));
@@ -165,7 +188,7 @@ function hunksIn(repo: string, s: Side, path: string, short: string): boolean {
 export function sharedSays(x: Shared): string {
   const n = x.fns.length;
   const how = `Both changed ${n === 1 ? "the same piece of code" : `the same ${n} pieces of code`}`;
-  if (!x.since) return `${how}, one after the other.`;
+  if (!x.since) return `${how}, one after the other: whoever built the second had the first there.`;
   const missed = notTried(x);
   const where = x.since.join(", ");
   return `${how}, and each was built without the other. ${!x.since.length ? "No test has been written since they were put together." : missed.length ? `Tests were written since they were put together, in ${where}, but none was found that tries ${missed.join(", ")}.` : `Tests were written since they were put together, in ${where}.`}`;
@@ -203,7 +226,7 @@ function titleOf(repo: string, s: Side): string {
   const said = s.merge ? gitlog.git(repo, ["show", "-s", "--format=%B", s.merge], false).trim() : "";
   const [subject, ...body] = said.split("\n").map((l) => l.trim()).filter(Boolean);
   if (/^Merge pull request #\d+/.test(subject ?? "") && body.length) return body[0];
-  const subjects = [...s.commits].filter((c) => lines(gitlog.git(repo, ["show", "--format=", "--name-only", c], false)).some((f) => !f.startsWith(`${REQS_DIR}/`))).map((c) => gitlog.git(repo, ["show", "-s", "--format=%s", c], false).trim());
+  const subjects = [...(s.merge ? s.pieces[0].commits : s.commits)].filter((c) => lines(gitlog.git(repo, ["show", "--format=", "--name-only", c], false)).some((f) => !f.startsWith(`${REQS_DIR}/`))).map((c) => gitlog.git(repo, ["show", "-s", "--format=%s", c], false).trim());
   if (subjects.length === 1) return subjects[0].replace(/\s*\(#\d+\)$/, "");
   const branch = /^Merge (?:remote-tracking )?branch '([^']+)'/.exec(subject ?? "")?.[1] ?? /^Merge pull request #\d+ from [^/\s]+\/(\S+)/.exec(subject ?? "")?.[1];
   const words = branch?.split("/").pop()!.replace(/[-_]+/g, " ").trim();
