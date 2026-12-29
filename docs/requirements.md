@@ -141,6 +141,11 @@ below them.
 Then comes a line for each changed requirement: how many rules are new, reworded or removed, how many screens, the first
 of its new rules, and whether its words wait for an answer. Those that do come first, then the ones that changed most.
 
+Nobody has to read code here, and whoever wants to can: under each requirement, **See the code** is closed until it's opened. It has
+the changed lines that requirement's screens and endpoints run and the tests that prove it, with what it shares with other
+rules on the page folded apart. **Changed code that no rule here is about** has the rest, such as styles and settings, so every
+changed line is somewhere. What runs is read from the code: a call that's put together while the app runs can't be seen.
+
 When several things were asked for (branches put together, or commits that each bring their own words and code), the page is
 laid out by those instead. Each gets one section: what it left open for you, its new rules, whichever requirements they're in,
 and the screens it changed. Then **How they meet**: the tests written since they were put together, whether they pass, and the code

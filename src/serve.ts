@@ -123,6 +123,13 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           db.close();
         }
       }
+      if (req.method === "GET" && url.pathname === "/api/change/code") {
+        // one changed file's lines, when somebody opens them
+        const C = await import("./code.ts");
+        const { baseOf } = await import("./basetests.ts");
+        const parts = C.partsOf(repo, baseOf(repo).sha, url.searchParams.get("key") ?? "", url.searchParams.get("path") ?? "");
+        return parts ? send(res, 200, "application/json", JSON.stringify(parts)) : send(res, 409, "application/json", JSON.stringify({ error: "The code changed since you opened the page: reload it." }));
+      }
       const hv = /^\/api\/history\/(R-\d+)$/.exec(url.pathname);
       if (req.method === "GET" && hv) {
         // who agreed to what, and when (#73)
