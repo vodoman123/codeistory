@@ -31,6 +31,7 @@ export interface ChangeView {
   base: { ref: string; branch: string | null };
   open: number; // what still needs an answer
   openBefore: number; // of those, requirements this branch doesn't reword: their words are as they were
+  openOlder: number; // and requirements whose new part is agreed, with older rules nobody agreed to
   as: string; // the name answers are saved under
   sentBack: number; // answered "not this", and not put right yet
   /** The tickets this branch names, or its changed requirements came from. null: this repo doesn't use any. */
@@ -58,24 +59,25 @@ export interface ChangeView {
 /** Something to settle before it goes out, and the part of the page it's in. */
 export interface Settle {
   what: string;
-  at: "broken" | "retested" | "fresh" | "meet" | "decided" | "first" | "stored" | null;
+  at: "broken" | "retested" | "fresh" | "meet" | "decided" | "first" | "stored" | "todo";
+  who: "you" | "builder"; // a person's to answer, or work that isn't finished
 }
 
 /** Only what's known to be wrong, unfinished or marked by its builder: that nobody has agreed yet isn't one of them. */
 export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "sentBack" | "leftOpen" | "stored">): Settle[] {
   const n = (k: number, one: string, more: string) => (k === 1 ? one : more.replace("#", String(k)));
   const rules = (some: ChangeView["broken"]) => some.reduce((a, b) => a + Math.max(b.ids.length, 1), 0);
-  const kinds: [number, string, string, Settle["at"]][] = [
-    [rules(v.broken.filter((b) => !b.fresh && !b.retested)), "A rule agreed before doesn't hold now", "# rules agreed before don't hold now", "broken"],
-    [rules(v.broken.filter((b) => b.retested)), "An agreed rule's test was changed: does the new test still check it?", "# agreed rules' tests were changed: do the new tests still check them?", "retested"],
-    [rules(v.broken.filter((b) => b.fresh && !b.retested)), "A new rule doesn't work yet", "# new rules don't work yet", "fresh"],
-    [v.tried.filter((t) => t.status === "fail").length, "A test that tries the features together fails", "# tests that try the features together fail", "meet"],
-    [v.decided.filter((x) => x.todo && !x.todo.done).length, "Something you decided isn't built yet", "# things you decided aren't built yet", "decided"],
-    [v.sentBack, "Something you sent back isn't put right yet", "# things you sent back aren't put right yet", null],
-    [v.leftOpen.filter((x) => x.first).length, "A question to decide: whoever built it says it would hurt people who already use it", "# questions to decide: whoever built it says these would hurt people who already use it", "first"],
-    [v.stored.some((x) => x.existing) ? 1 : 0, "It changes data that's already stored: was it tried on a copy of the real data?", "", "stored"],
+  const kinds: [Settle["who"], number, string, string, Settle["at"]][] = [
+    ["you", rules(v.broken.filter((b) => b.retested)), "An agreed rule's test was changed: does the new test still check it?", "# agreed rules' tests were changed: do the new tests still check them?", "retested"],
+    ["you", v.leftOpen.filter((x) => x.first).length, "A question to decide: whoever built it says it would hurt people who already use it", "# questions to decide: whoever built it says these would hurt people who already use it", "first"],
+    ["you", v.stored.some((x) => x.existing) ? 1 : 0, "It changes data that's already stored: was it tried on a copy of the real data?", "", "stored"],
+    ["builder", rules(v.broken.filter((b) => !b.fresh && !b.retested)), "A rule agreed before doesn't hold now", "# rules agreed before don't hold now", "broken"],
+    ["builder", rules(v.broken.filter((b) => b.fresh && !b.retested)), "A new rule doesn't work yet", "# new rules don't work yet", "fresh"],
+    ["builder", v.tried.filter((t) => t.status === "fail").length, "A test that tries the features together fails", "# tests that try the features together fail", "meet"],
+    ["builder", v.decided.filter((x) => x.todo && !x.todo.done).length, "Something you decided isn't built yet", "# things you decided aren't built yet", "decided"],
+    ["builder", v.sentBack, "Something you sent back isn't put right yet", "# things you sent back aren't put right yet", "todo"],
   ];
-  return kinds.filter(([k]) => k > 0).map(([k, one, more, at]) => ({ what: n(k, one, more), at }));
+  return kinds.filter(([, k]) => k > 0).map(([who, k, one, more, at]) => ({ what: n(k, one, more), at, who }));
 }
 
 /** Which tickets asked for this branch: named in its branch name or commits (a closing word for `#7`), or behind a requirement it changes. Never guessed. */
@@ -182,6 +184,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     base: { ref, branch },
     open: d.change?.open ?? 0,
     openBefore: words.filter((w) => !w.agreed && !w.sentBack && !w.changed.length && !w.removed.length && !w.about.length).length,
+    openOlder: words.filter((w) => !w.agreed && !w.sentBack && w.newAgreed).length,
     as: who(repo),
     sentBack: d.change?.sentBack ?? 0,
     tickets: await askedIn(repo, db, d),
@@ -289,7 +292,8 @@ const diffed = (words: { t: string; op: string }[]) => words.map((x) => (x.op ==
 
 export function renderChange(v: ChangeView): string {
   const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer${v.openBefore ? `, ${v.openBefore} about words already on ${v.base.ref}` : ""}` : "nothing waiting for an answer"}${v.decided.some((x) => x.todo && !x.todo.done) ? `; ${v.decided.filter((x) => x.todo && !x.todo.done).length} decided and not built yet` : ""}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
-  out.push("", v.settle.length ? "To settle before it goes out" : "Nothing here is marked as having to be settled before it goes out", ...v.settle.map((x) => `  ! ${x.what}`));
+  for (const [who, title] of [["you", "For you to settle before it goes out"], ["builder", "Not finished yet, for whoever builds it"]] as const) if (v.settle.some((x) => x.who === who)) out.push("", title, ...v.settle.filter((x) => x.who === who).map((x) => `  ! ${x.what}`));
+  if (!v.settle.length) out.push("", "Nothing here is marked as having to be settled before it goes out");
   const screen = (i: ScreenItem) => {
     return [`  ${mark(i.state)} ${named(i)}  ${i.what}; ${said(i)}`, ...(i.dataOnly ? [ONLY_DATA] : [...saysNow(i), ...(i.dataCame.length ? [`Now says, with the new demo data: ${i.dataCame.slice(0, 6).map((x) => `“${x}”`).join(", ")}${i.dataCame.length > 6 ? ` and ${i.dataCame.length - 6} more` : ""}`] : [])]).map((l) => `      ${l}`)].join("\n");
   };
@@ -319,7 +323,7 @@ export function renderChange(v: ChangeView): string {
   if (v.meet.length) out.push("", "New here, and no test was found that tries the second after the first", ...v.meet.flatMap((m) => [`  ! ${m.reqs.map((r) => `${r.id} ${r.title}`).join(", then ")}`, `      ${m.first}, then ${m.then}, which reads what the first saves (${m.table}, ${m.at})`]));
   if (v.values.length) out.push("", "Values that changed in the code (they may not show on a screen)", ...v.values.flatMap((x) => [`  · ${valueLine(x)}  ${x.path}:${x.at}`, ...(x.used ? [`      used by ${x.used}`] : [])]));
   for (const w of v.words) {
-    out.push("", `${w.req.id} ${w.req.title}  (${w.agreed ? `words agreed` : w.sentBack ? `sent back: ${w.sentBack.note}` : "words waiting for an answer"}; ${provedText(w.req)})`);
+    out.push("", `${w.req.id} ${w.req.title}  (${w.agreed ? `words agreed` : w.newAgreed && !w.sentBack ? `what's new here is agreed; ${w.waiting.length} from before waiting` : w.sentBack ? `sent back: ${w.sentBack.note}` : "words waiting for an answer"}; ${provedText(w.req)})`);
     for (const t of w.twice) out.push(`  ! ${t}`);
     for (const e of w.elsewhere) out.push(`  ! ${e.line}`, ...e.changes.filter((c) => c.clash).map((c) => `      ${c.id} there: ${c.now ?? "(removed)"}`));
     for (const c of [...w.about.map((a) => ({ ...a, kind: "changed" })), ...w.changed]) out.push(`  ${c.id}${c.kind === "added" ? " (new)" : ""}: ${diffed(c.words)}`);

@@ -197,11 +197,11 @@ export function loadAgreed(repo: string): Map<string, Agreed> {
   return out;
 }
 
-/** A person agrees to a requirement as it's written. Nothing is written when it says nothing new. `was`: the words agreed before there were records. */
-export function agree(repo: string, r: Req, flows: string[], tests: Record<string, string> = {}, was: Record<string, string> = {}): string | null {
+/** A person agrees to a requirement as it's written, or to only some of its words. Nothing is written when it says nothing new. `was`: the words agreed before there were records. */
+export function agree(repo: string, r: Req, flows: string[], tests: Record<string, string> = {}, was: Record<string, string> = {}, only?: string[]): string | null {
   const now = loadAgreed(repo).get(r.id);
   const words = wordsOf(r);
-  const keys = differing(now?.words ?? {}, words);
+  const keys = differing(now?.words ?? {}, words).filter((k) => !only || only.includes(k));
   if (now && !keys.length && now.flows.join("\n") === flows.join("\n") && Object.entries(tests).every(([k, v]) => now.tests[k] === v)) return null;
   const a: Agreement = {
     kind: "requirement",

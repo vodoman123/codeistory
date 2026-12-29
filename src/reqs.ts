@@ -783,7 +783,7 @@ export function reqAt(repo: string, sha: string, path: string): Req | null {
 
 // ---------------------------------------------------------------- confirm, change, reject
 
-export function setStatus(repo: string, db: DB, id: string, status: Status): Req {
+export function setStatus(repo: string, db: DB, id: string, status: Status, only?: string[]): Req {
   const r = loadReqs(repo).find((x) => x.id === id);
   if (!r) throw new UserError(`no requirement ${id} in ${REQS_DIR}/`);
   r.status = status;
@@ -802,7 +802,7 @@ export function setStatus(repo: string, db: DB, id: string, status: Status): Req
     const failed = new Set((loadBaseResults(repo, base)?.results ?? []).filter((x) => x.outcome === "fail").map((x) => `${x.key} ${x.file} ${x.name} ${x.body}`));
     const tests = Object.fromEntries(changedTests(repo, db, base, [r], new Map()).filter((t) => t.how !== "same" || failed.has(`${t.key} ${t.file} ${t.name} ${t.body}`)).map((t) => [t.key.split("/")[1], t.now]));
     const old = reqAt(repo, base.sha, r.path);
-    agree(repo, r, [...new Set(found.map((f) => f.name))], tests, old?.status === "confirmed" ? wordsOf(old) : {});
+    agree(repo, r, [...new Set(found.map((f) => f.name))], tests, old?.status === "confirmed" ? wordsOf(old) : {}, only);
     r.confirmed = { date: new Date().toISOString().slice(0, 10), hash: createHash("sha1").update(infos.map((i) => i.hash).join(",")).digest("hex").slice(0, 16) };
   }
   saveReq(repo, r);

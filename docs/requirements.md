@@ -127,9 +127,10 @@ on the pull request is what says who agreed.
 
 **This change** in `cis serve` (`cis change` in the terminal, the `change` tool for an agent) lists what a branch does:
 
-It opens with what to settle before the change goes out: agreed rules that don't hold now, agreed rules whose test was
-changed, new rules that don't work yet, things sent back or decided that aren't built, questions the builder marked as urgent,
-and changes to data that's already stored. That nobody has agreed to something yet isn't on that list: it's counted below it.
+It opens with what a person has to settle before the change goes out: agreed rules whose test was changed, questions the
+builder marked as urgent, and changes to data that's already stored. Apart from those, what isn't finished: rules that don't
+hold, things sent back or decided that aren't built. That nobody has agreed to something yet is on neither list: it's counted
+below them.
 
 Then comes a line for each changed requirement: how many rules are new, reworded or removed, how many screens, the first
 of its new rules, and whether its words wait for an answer. Those that do come first, then the ones that changed most.
@@ -140,6 +141,9 @@ and the screens it changed. Then **How they meet**: the tests written since they
 more than one of them changed. Each is called by its pull request's title, or its commit's first line, or its branch.
 Which rule, question and named state of a screen belongs to which is read from the branch or commit that had it first; squashed
 together, they read as one.
+
+Agree on a requirement covers what's new here. Rules that were on the main branch before, and that nobody agreed to, are folded
+beside it with a button of their own.
 
 Requirements this branch doesn't change, but that nobody has agreed to, are folded at the end and counted by themselves.
 Screens where exactly the same words changed are shown once, with the others a click away, and so are screens that barely
