@@ -127,9 +127,10 @@ on the pull request is what says who agreed.
 
 **This change** in `cis serve` (`cis change` in the terminal, the `change` tool for an agent) lists what a branch does:
 
-It opens with what to settle before the change goes out: agreed rules that don't hold now, agreed rules whose test was
-changed, new rules that don't work yet, things sent back or decided that aren't built, questions the builder marked as urgent,
-and changes to data that's already stored. That nobody has agreed to something yet isn't on that list: it's counted below it.
+It opens with what a person has to settle before the change goes out: agreed rules whose test was changed, questions the
+builder marked as urgent, and changes to data that's already stored. Apart from those, what isn't finished: rules that don't
+hold, things sent back or decided that aren't built. That nobody has agreed to something yet is on neither list: it's counted
+below them.
 
 Then comes a line for each changed requirement: how many rules are new, reworded or removed, how many screens, the first
 of its new rules, and whether its words wait for an answer. Those that do come first, then the ones that changed most.

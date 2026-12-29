@@ -2,8 +2,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as R from "../src/reqs.ts";
-import { page } from "./helpers/screens.ts";
 import { change } from "./helpers/screens.ts";
 import { noBrowser, open } from "./helpers/browser.ts";
 
@@ -63,11 +64,39 @@ test("page: Agree covers what's new; rules from before that nobody agreed to hav
     await p.wait("the answer", '/You\'ve agreed to what\'s new here/.test(document.querySelector(".change").innerText)');
     assert.deepEqual(await words(), [[false, true, ["A8"]]]);
     const v = await s.view();
-    assert.deepEqual([v.open, v.openBefore], [1, 1], "only the one from before waits");
+    assert.deepEqual([v.open, v.openBefore, v.openOlder], [1, 0, 1], "only the one from before waits");
+    assert.match(await p.text(".settle"), /older rules in 1 requirement/);
     await p.click("summary", "1 rule already on main that nobody has agreed to");
     await p.click("button", "Agree to this rule from before");
     await p.wait("the older one", '!/from before/.test(document.querySelector(".change").innerText)');
     assert.deepEqual(await words(), [[true, true, []]]);
+  } finally {
+    await p.close();
+  }
+});
+
+test("page: what you send back or decide is the builder's to finish, and never reads as yours to settle", { skip: noBrowser() }, async () => {
+  const s = await change();
+  s.edit(s.REQ, "answers 403", "answers 403 now");
+  s.write(s.REQ, `${readFileSync(join(s.dir, s.REQ), "utf8").trimEnd()}\n\n## Left open\n\n- Should it ask first?\n`);
+  s.edit("pages/remove.tsx", "<p>", "<p>New. ");
+  await s.index();
+  s.shoot({ "/remove": [10, 90] });
+  const p = await open(s.dir, "#change");
+  try {
+    await p.wait("the page", READY);
+    assert.match(await p.text(".settle"), /^Nothing here is marked as having to be settled/);
+    const fill = (near: string, words: string) => p.run(`(() => { const i = [...document.querySelectorAll("input.note")].find((x) => x.closest(".answer").parentElement.innerText.includes(${JSON.stringify(near)})); i.value = ${JSON.stringify(words)}; i.dispatchEvent(new Event("input")); i.closest(".answer").querySelector("button:not(.primary)").click(); })()`);
+    await fill("Should it ask first?", "Yes, ask first");
+    await p.wait("the decision", '/Something you decided isn\'t built yet/.test(document.querySelector(".settle").innerText)');
+    assert.match(await p.text(".settle"), /^Nothing here is left for you to settle before it goes out Not finished yet, for whoever builds it Something you decided/);
+    assert.match(await p.text(".banner"), /Something you decided about this isn't built yet, so these rules may still change/);
+    await p.run('document.querySelector(".chg[data-screen]").scrollIntoView()');
+    await p.run(`(() => { const c = document.querySelector(".chg[data-screen]"); c.querySelector("input.note").value = "Too wordy"; c.querySelector("input.note").dispatchEvent(new Event("input")); [...c.querySelectorAll("button")].find((b) => b.innerText === "Not this").click(); })()`);
+    await p.wait("the refusal", '/Something you sent back isn\'t put right yet/.test(document.querySelector(".settle").innerText)');
+    await p.click(".settle .link", "Something you sent back");
+    assert.ok(await p.run('(() => { const y = document.querySelector(\'[data-at="todo"]\').getBoundingClientRect().top; return y >= 0 && y < innerHeight; })()'), "it goes where it's listed");
+    assert.match(await p.text(".banner"), /You sent back \/remove, which these rules are about/);
   } finally {
     await p.close();
   }

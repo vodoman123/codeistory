@@ -195,10 +195,10 @@ test("change: what to settle before it goes out is what's wrong, unfinished or m
   const rule = (ids: string[], more = {}) => ({ req: "R-001", title: "Cart", why: "", because: [], ids, fresh: false, retested: false, unagreed: null, ...more });
   const open = (first: boolean) => ({ req: "R-001", title: "Cart", text: "x", says: "x", first });
   assert.deepEqual(toSettle({ ...none, broken: [rule(["A1", "A2"]), rule([]), rule(["A3"], { retested: true }), rule(["A4"], { fresh: true })], leftOpen: [open(true), open(false)], tried: [{ name: "a", status: "pass" }, { name: "b", status: null }] }), [
-    { what: "3 rules agreed before don't hold now", at: "broken" },
-    { what: "An agreed rule's test was changed: does the new test still check it?", at: "retested" },
-    { what: "A new rule doesn't work yet", at: "fresh" },
-    { what: "A question to decide: whoever built it says it would hurt people who already use it", at: "first" },
+    { what: "An agreed rule's test was changed: does the new test still check it?", at: "retested", who: "you" },
+    { what: "A question to decide: whoever built it says it would hurt people who already use it", at: "first", who: "you" },
+    { what: "3 rules agreed before don't hold now", at: "broken", who: "builder" },
+    { what: "A new rule doesn't work yet", at: "fresh", who: "builder" },
   ]);
-  assert.deepEqual(toSettle({ ...none, sentBack: 2, tried: [{ name: "a", status: "fail" }] }).map((x) => x.at), ["meet", null]);
+  assert.deepEqual(toSettle({ ...none, sentBack: 2, tried: [{ name: "a", status: "fail" }] }).map((x) => [x.at, x.who]), [["meet", "builder"], ["todo", "builder"]]);
 });
