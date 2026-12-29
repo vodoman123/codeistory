@@ -29,8 +29,10 @@ import { keptPicture, loadScreenAnswers, print } from "./agreed.ts";
 import type { CardRange } from "./card.ts";
 import * as gitlog from "./gitlog.ts";
 import { build } from "./indexer.ts";
+import { onlyDemo, outside } from "./demodata.ts";
+import { inBrowser, journeysOf, routesOf, stepName, walk, type Journey, type StepAt, type StepTaken } from "./journeys.ts";
 import { isTestPath } from "./parse.ts";
-import { copyRepo, relink, run, tail } from "./noticed.ts";
+import { cloneFolder, copyRepo, relink, run, tail } from "./noticed.ts";
 import { difference, readPng, sideBySide, writePng, type Box } from "./png.ts";
 import { loadPlaywright, missingEnv, shotName, CONFIG_FILE, STATE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
 import { connect, UserError } from "./store.ts";
@@ -55,6 +57,8 @@ export interface Compared {
   gone?: string[]; // what the screen said before and doesn't now, line by line
   came?: string[]; // and the other way round
   held?: { same: boolean; came: string[]; gone: string[] }; // the new version with the demo data as it was: looks as it did before, or what's different then
+  step?: StepAt & { before: "done" | "stopped" | "missed" | null }; // of a journey: how it went, now and before
+  words?: string[]; // what a step's page says now
   like?: string; // the last answered picture, when this one differs only in what moves by itself
 }
 export interface BeforeAfter {
@@ -81,6 +85,7 @@ export interface Taken {
   words?: string[]; // what it says
   wordsAgain?: string[];
   held?: { file: string; words?: string[] }; // the new version, with the demo data as it was
+  step?: StepAt; // of a journey, rather than a screen that was opened
 }
 
 /** The lines on one screen and not on the other, leaving out what differs each time a screen is opened. */
@@ -112,7 +117,7 @@ export function appFiles(repo: string, base: string): Record<string, string> {
   );
 }
 
-const freePort = () =>
+export const freePort = () =>
   new Promise<number>((ok, bad) => {
     const s = createServer();
     s.on("error", bad);
@@ -123,9 +128,9 @@ const freePort = () =>
   });
 
 /** Start the app, and wait until it answers. */
-async function start(command: string, cwd: string, port: number, seconds: number): Promise<{ stop: () => Promise<void> }> {
+export async function start(command: string, cwd: string, port: number, seconds: number, env: Record<string, string> = {}): Promise<{ stop: () => Promise<void> }> {
   const win = process.platform === "win32";
-  const child = spawn(command.replaceAll("{port}", String(port)), { cwd, shell: true, detached: !win, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PORT: String(port), BROWSER: "none", NODE_TEST_CONTEXT: undefined } });
+  const child = spawn(command.replaceAll("{port}", String(port)), { cwd, shell: true, detached: !win, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v.replaceAll("{port}", String(port))])), PORT: String(port), BROWSER: "none", NODE_TEST_CONTEXT: undefined } });
   let output = "";
   let gone = false;
   const keep = (b: Buffer) => (output = (output + b).slice(-50_000));
@@ -169,7 +174,7 @@ function checkout(repo: string, sha: string, dir: string, notes: string[]): { st
   const roots = new Set(["", ...files.filter((f) => /(^|\/)package\.json$/.test(f)).map((f) => f.slice(0, -"package.json".length))]);
   for (const r of roots) {
     const modules = join(repo, r, "node_modules");
-    if (existsSync(modules)) cpSync(modules, join(dir, r, "node_modules"), { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+    if (existsSync(modules) && !cloneFolder(modules, join(dir, r, "node_modules"))) cpSync(modules, join(dir, r, "node_modules"), { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
     relink(modules, join(dir, r, "node_modules"));
     for (const l of LOCKS) {
       const [a, b] = [join(repo, r, l), join(dir, r, l)].map((p) => (existsSync(p) ? readFileSync(p, "utf8") : null));
@@ -232,6 +237,50 @@ export function dataFiles(side: string, how: NonNullable<ShotsConfig["compare"]>
   return [...new Set(files)].filter((f) => !f.startsWith("..") && existsSync(join(side, f)) && statSync(join(side, f)).isFile());
 }
 
+/**
+ * Click through the journeys twice, side by side. Each is on a copy and a start of its own: what one leaves behind (an
+ * order, an account) isn't there for the other.
+ */
+export async function twice(browser: any, from: string, cfg: ShotsConfig, all: [string, Journey][], routeOf: (path: string) => string | null, opts: { wait?: number; say?: (s: string) => void }): Promise<{ looks: StepTaken[][]; stopped: string[] }> {
+  const how = cfg.compare!;
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cis-walk-")));
+  const clear = () => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  process.once("exit", clear);
+  try {
+    const both = await Promise.allSettled([0, 1].map(async (i) => {
+      const side = join(dir, String(i), basename(from));
+      mkdirSync(dirname(side));
+      copyRepo(from, side);
+      const port = await freePort();
+      const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180, how.env);
+      try {
+        const out = mkdtempSync(join(tmpdir(), "cis-walked-"));
+        return { out, ...(await walk(browser, `http://localhost:${port}`, cfg, all, out, process.env, routeOf, i ? undefined : opts.say)) };
+      } finally {
+        await server.stop();
+      }
+    }));
+    const bad = both.find((r) => r.status === "rejected");
+    const done = both.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    // the pictures outlive the copies, for as long as this runs
+    process.once("exit", () => done.forEach((d) => rmSync(d.out, { recursive: true, force: true })));
+    if (bad) throw (bad as PromiseRejectedResult).reason;
+    return { looks: done.map((d) => d.steps), stopped: [...new Set(done.flatMap((d) => d.stopped))] };
+  } finally {
+    process.removeListener("exit", clear);
+    clear();
+  }
+}
+
+/** The app `start` runs: the one that's named, or the only one with screens. */
+export function appIn(db: ReturnType<typeof connect>, cfg: ShotsConfig, asked?: string): string {
+  const withScreens = (db.prepare("SELECT DISTINCT app FROM entries WHERE kind = 'screen'").all() as { app: string }[]).map((r) => r.app);
+  const apps = Object.keys(cfg.apps ?? {});
+  const app = asked ?? cfg.compare?.app ?? (apps.filter((a) => withScreens.includes(a)).length === 1 ? apps.find((a) => withScreens.includes(a))! : withScreens.length === 1 ? withScreens[0] : null);
+  if (!app) throw new UserError(`Which app does "start" run? Set "app" under "compare" to one of: ${(withScreens.length ? withScreens : apps).join(", ") || "(no app here has screens)"}`);
+  return app;
+}
+
 export async function beforeAfter(repo: string, range: CardRange, opts: Options = {}): Promise<BeforeAfter> {
   const at = Date.now();
   const files = range.head ? undefined : appFiles(repo, range.base); // before copying: an edit meanwhile makes them old
@@ -248,6 +297,12 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
     if (wants.length) throw new UserError(wants.join("\n"));
   }
   const notes: string[] = [];
+  const walks = how.start && !opts.screens?.length ? inBrowser(journeysOf(cfg)) : [];
+  if (walks.length) onlyDemo(repo, cfg);
+  else if (how.start) {
+    const out = outside(repo, cfg);
+    if (out.length) notes.push(`The app ran with settings that reach outside this computer (${out.slice(0, 4).map((o) => o.name).join(", ")}${out.length > 4 ? ` and ${out.length - 4} more` : ""}). Its screens were only opened, but anything "start" does first was done with them.`);
+  }
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "cis-before-after-")));
   const interrupted = () => {
     rmSync(dir, { recursive: true, force: true });
@@ -281,6 +336,11 @@ export async function beforeAfter(repo: string, range: CardRange, opts: Options 
       return side;
     };
     const taken = how.start ? await photograph(repo, sides, cfg, opts, notes, say, (a) => (app = a), range.base, held) : await fromTests(sides, how as { run: string; images: string }, say);
+    // pictures the tests save can be a journey's steps: the first one that names it
+    if (!how.start) for (const t of taken.flat()) for (const [journey, j] of journeysOf(cfg)) {
+      const n = t.step ? -1 : j.steps.findIndex((s) => s.picture && s.picture.replace(IMAGE, "") === basename(t.screen));
+      if (n >= 0) t.step = { journey, n: n + 1, say: j.steps[n].say, route: null };
+    }
     say("Comparing…");
     return report(repo, range, taken, how, notes, at, { app, only: opts.screens, files });
   } finally {
@@ -323,8 +383,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
         taken.push([]);
         continue;
       }
-      const app = opts.app ?? how.app ?? (apps.filter((a) => withScreens.includes(a)).length === 1 ? apps.find((a) => withScreens.includes(a))! : withScreens.length === 1 ? withScreens[0] : null);
-      if (!app) throw new UserError(`Which app does "start" run? Set "app" under "compare" to one of: ${(withScreens.length ? withScreens : apps).join(", ") || "(no app here has screens)"}`);
+      const app = appIn(db, cfg, opts.app);
       if (!withScreens.includes(app)) {
         if (!i) {
           notes.push("The app had no screens before this change.");
@@ -335,7 +394,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
       }
       ran((name = app));
       onPort(side, app);
-      const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180);
+      const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180, how.env);
       try {
         // the repo's own Playwright, for the side that may not have it yet
         const take = (signedIn?: Set<string>) => shoot(side, db, app, opts.screens, signedIn);
@@ -359,10 +418,49 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
       db.close();
     }
   }
+  await walked();
   await withOldData();
   const others = apps.filter((a) => a !== (opts.app ?? how.app) && cfg.apps![a]);
   if (others.length > 0 && apps.length > 1) notes.push(`Only one app was run from each version. Anything else it talks to was the same for both.`);
   return taken;
+
+  /** Journeys, on starts of their own: they change the data, and each look has to begin with the same. */
+  async function walked() {
+    const all = opts.screens?.length ? [] : inBrowser(journeysOf(cfg));
+    if (!all.length || !name) return;
+    const was = (() => {
+      try {
+        return JSON.parse(gitlog.showFile(repo, base, CONFIG_FILE) ?? "{}").journeys as Record<string, Journey> | undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    const gone = Object.keys(was ?? {}).filter((n) => !cfg.journeys![n]);
+    if (gone.length) notes.push(`${gone.map((n) => `“${n}”`).join(", ")} ${gone.length === 1 ? "is a journey" : "are journeys"} this change takes out of ${CONFIG_FILE}, so ${gone.length === 1 ? "it wasn't" : "they weren't"} clicked through.`);
+    const { chromium } = await loadPlaywright(repo, opts.playwright ?? process.env.CIS_PLAYWRIGHT);
+    const browser = await chromium.launch();
+    try {
+      for (const [i, side] of sides.entries()) {
+        if (!i && taken[0].some((t) => t.step)) continue; // kept from a moment ago
+        if (!existsSync(join(side, ".codeistory", "index.db"))) continue;
+        // a step that's done another way now is done the old way in the old version
+        const steps = i ? all : all.map(([n, j]): [string, Journey] => [n, was?.[n] ?? j]);
+        const db = connect(side);
+        try {
+          say(i ? "Clicking through the journeys as it is now…" : "Clicking through the journeys as it was…");
+          const { looks, stopped } = await twice(browser, side, cfg, steps, routesOf(db, name), { wait: opts.wait, say });
+          if (i && stopped.length) notes.push(`Stopped on the way out while clicking through: ${stopped.join(", ")}.`);
+          const [first, second] = looks;
+          taken[i].push(...first.map((s, n): Taken => ({ screen: stepName(s.journey, s.say), step: { journey: s.journey, n: s.n, say: s.say, route: s.route, ...(s.stopped ? { stopped: s.stopped } : {}), ...(s.missed ? { missed: true } : {}) }, file: s.file, again: second[n].stopped || second[n].missed ? null : second[n].file, words: s.words, wordsAgain: second[n].words, ...(s.stopped ? {} : second[n].stopped ? { note: `the second time it stopped here: ${second[n].stopped}` } : {}) })));
+          if (!i) keepBefore(repo, key, taken[0]);
+        } finally {
+          db.close();
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  }
 
   /** Demo data that changed makes screens look different too: the new version is run once more with it as it was. */
   async function withOldData() {
@@ -372,7 +470,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
       return was !== null && was !== readFileSync(join(sides[1], f), "utf8");
     });
     const same = (a: string, b: string) => readFileSync(a).equals(readFileSync(b));
-    const differ = after.filter((a) => { const b = before.find((t) => t.screen === a.screen); return a.file && b?.file && !(b.status && b.status >= 400) && existsSync(b.file) && !same(a.file, b.file); });
+    const differ = after.filter((a) => { const b = before.find((t) => t.screen === a.screen); return a.file && !a.step && b?.file && !(b.status && b.status >= 400) && existsSync(b.file) && !same(a.file, b.file); });
     if (!data.length || !differ.length) return;
     say(`Running it once more with the demo data as it was (${data.join(", ")})…`);
     try {
@@ -382,7 +480,7 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
       const db = connect(side);
       try {
         onPort(side, name);
-        const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180);
+        const server = await start(how.start!, join(side, how.cwd ?? ""), port, opts.wait ?? 180, how.env);
         try {
           for (const s of await shoot(side, db, name, [...new Set(differ.map((d) => d.screen.split(STATE)[0]))])) {
             const a = differ.find((d) => d.screen === shotName(s));
@@ -403,12 +501,12 @@ async function photograph(repo: string, sides: string[], cfg: ShotsConfig, opts:
 
 const BEFORE = join(".codeistory", "before-kept");
 const KEEP_MS = 60 * 60_000;
-/** Everything that goes into the pictures of the version before, other than what's in its database. */
+/** Everything that goes into the pictures of the version before, other than what's in its database. The number goes up when pictures are taken another way. */
 function beforeKey(side: string, base: string, cfg: ShotsConfig, opts: Options): string {
   const roots = ["", ...gitlog.git(side, ["ls-files"]).split("\n").filter((f) => /(^|\/)package\.json$/.test(f)).map((f) => dirname(f))];
   const envs = [...new Set(roots)].flatMap((r) => readdirSync(join(side, r)).filter((f) => /^\.env(\.|$)/.test(f)).map((f) => join(r, f))).filter((f) => statSync(join(side, f)).isFile());
   const locks = [...new Set(roots)].flatMap((r) => [join(side, r, "node_modules", ".package-lock.json"), join(side, r, "node_modules", ".modules.yaml"), join(side, r, "node_modules", ".yarn-integrity")]).filter((f) => existsSync(f));
-  return createHash("sha256").update(JSON.stringify([1, base, cfg, opts.app, opts.screens, opts.playwright, new Date().toDateString(), envs.map((f) => [f, print(join(side, f))]), locks.map(print)])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([3, base, cfg, opts.app, opts.screens, opts.playwright, new Date().toDateString(), envs.map((f) => [f, print(join(side, f))]), locks.map(print)])).digest("hex");
 }
 function loadBefore(repo: string, key: string): { at: number; taken: Taken[] } | null {
   try {
@@ -425,7 +523,7 @@ function loadBefore(repo: string, key: string): { at: number; taken: Taken[] } |
 function keepBefore(repo: string, key: string, taken: Taken[]) {
   const dir = join(repo, BEFORE);
   rmSync(dir, { recursive: true, force: true }); // only ever holds what this wrote
-  if (!taken.length || taken.some((t) => t.file === null)) return; // something didn't load: worth another try
+  if (!taken.length || taken.some((t) => t.file === null && !t.step)) return; // something didn't load: worth another try
   mkdirSync(dir, { recursive: true });
   const put = (f: string | null | undefined, name: string) => (f && existsSync(f) ? (cpSync(f, join(dir, name)), name) : null);
   writeFileSync(join(dir, "kept.json"), JSON.stringify({ key, at: Date.now(), taken: taken.map((t, i) => ({ ...t, file: put(t.file, `${i}.png`), again: put(t.again, `${i}.again.png`) })) }));
@@ -483,7 +581,21 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
     // the same file, both times it was looked at: nothing to compare
     const still = (t: Taken | undefined, first: Buffer) => !t?.again || !existsSync(t.again) || readFileSync(t.again).equals(first);
     let [pb, pa] = fa && fb && fa.equals(fb) && still(a, fa) ? [null, null] : [fb, fa].map((f) => (f ? readPng(f) : null));
-    if (errA || errB) {
+    const [stepB, stepA] = [b?.step, a?.step];
+    if (stepA || stepB) {
+      const s = (stepA ?? stepB)!;
+      c.step = { ...s, before: !stepB ? null : stepB.stopped ? "stopped" : stepB.missed ? "missed" : "done" };
+      if (a?.words) c.words = a.words;
+    }
+    const undone = (s?: StepAt) => !!s && !!(s.stopped || s.missed);
+    if (undone(stepA)) {
+      // the picture is of where it stopped, not of the step
+      c.notes.push(stepA!.stopped ? `it stops here${c.step!.before === "done" ? " now, and didn't before" : ""}: ${stepA!.stopped}` : "not reached");
+    } else if (undone(stepB) && a) {
+      c.verdict = "new";
+      c.before = null;
+      [pb] = [null];
+    } else if (errA || errB) {
       // an error page says nothing about the screen, even when both sides show the same one
       for (const [side, status] of [["before", errB], ["after", errA]] as const) if (status) c.notes.push(`${side}: ${screen} answered ${status}`);
       if (errB === 404 && a && !errA) c.verdict = "new";
@@ -523,11 +635,13 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
       c.picture = join(out, `${slug}.png`);
       writeFileSync(c.picture, writePng(sideBySide(pb, pa, c.verdict === "changed" ? c.box : null)));
     }
-    if (c.verdict === "changed" && a?.words && b?.words) [c.gone, c.came] = [linesOnly(b, a), linesOnly(a, b)];
+    if ((c.verdict === "changed" || (c.verdict === "same" && !c.moves)) && a?.words && b?.words) [c.gone, c.came] = [linesOnly(b, a), linesOnly(a, b)];
     if (c.before) c.printBefore = print(c.before);
     if (c.after) c.print = print(c.after);
     return c;
   });
+  const unseen = screens.filter((c) => c.verdict === "same" && c.gone?.length || c.verdict === "same" && c.came?.length);
+  for (const c of unseen) notes.push(`${c.screen} looks the same in the picture, and its words differ: ${saysNow(c).join(". ")}.`);
   const order: Verdict[] = ["changed", "new", "removed", "couldn't compare", "same"];
   screens.sort((x, y) => order.indexOf(x.verdict) - order.indexOf(y.verdict) || (y.share ?? 0) - (x.share ?? 0));
   const res: BeforeAfter = { from: range.base.startsWith(range.baseRef) || range.baseRef.includes(range.base.slice(0, 7)) ? range.baseRef : `${range.baseRef} (${range.base.slice(0, 7)})`, to: range.headRef, opened: !!how.start, screens, page: join(out, "index.html"), notes, seconds: Math.round((Date.now() - at) / 1000), app: of.app ?? null, base: range.base, files: range.head ? null : (of.files ?? appFiles(repo, range.base)), only: of.only?.length ? of.only : null, taken: new Date(at).toISOString() };
@@ -592,7 +706,7 @@ export function renderBeforeAfter(r: BeforeAfter): string {
   if (!shown.length) out.push(`All ${same} screens look the same${opened}.`);
   else if (same) out.push("", `${same} other${same === 1 ? " looks" : "s look"} the same${opened}.`);
   if (movingOf(r).length) out.push(leftOut(movingOf(r)));
-  if (same && r.opened) out.push("Anything that only shows after a click or a tap wasn't looked at.");
+  if (same && r.opened) out.push(`Anything ${r.screens.some((s) => s.step) ? "else that" : "that only"} shows after a click or a tap wasn't looked at.`);
   out.push(...r.notes, "", `All of them side by side: ${r.page}  (${r.seconds}s)`);
   return out.join("\n");
 }

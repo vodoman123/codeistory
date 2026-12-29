@@ -21,6 +21,7 @@ server starts with `npx`, which fetches and builds codeistory from GitHub the fi
 | `/codeistory:review [range]` | reviews a branch from its card: lane, where to look, untested and new branches; findings cite lines |
 | `/codeistory:hunt [app]` | looks for bugs in the riskiest code and reports only what a failing test proves |
 | `/codeistory:reqs [app]` | drafts requirements from the code that exists (citations checked), and judges criteria against code, screenshots and API responses |
+| `/codeistory:journeys` | sets up click-through journeys for an app you already have: picks the few that matter, makes safe demo data, pictures each step for you to say what's right |
 | `/codeistory:before-after [range]` | side-by-side pictures of each screen a change alters. Claude also runs it on its own after a change you could see |
 | `/codeistory:build <id>` | builds a requirement until every acceptance criterion is verified: plan from its flows, change the code, a test per criterion, run, capture, loop |
 

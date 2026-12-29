@@ -95,6 +95,7 @@ export interface AppData {
   /** What this branch changes that a person can see (#change), and how much of it needs an answer. */
   change: { open: number; sentBack: number; unasked: number; screens: import("./screens.ts").Screens["state"]; api: import("./api.ts").Apis["state"] } | null;
   /** A project started from requirements (#67): its journeys in build order, and what to build next. */
+  journeys: { open: number } | null; // clicked through, and how many wait for a person
   track: { name: string; journeys: { name: string; reqs: string[] }[]; next: { id: string; journey: string } | null; sentBack: { id: string; text: string }[]; proved: number; criteria: number; ready: import("./ready.ts").LaunchReady | null } | null;
   /** cis new, before its requirements are confirmed: the description, the draft and its questions. */
   draft: { name: string; description: string; journeys: { name: string; reqs: { key: string; title: string; outcome: string; criteria: { text: string; added?: boolean }[] }[] }[] | null; questions: { id: string; text: string; req: string; choices: { label: string; criterion?: string }[]; answer?: number }[] } | null;
@@ -329,5 +330,5 @@ async function dataOf(repo: string, db: DB, opts: { app?: string }): Promise<App
   const track = j ? { name: j.name, journeys: j.journeys, next: N.nextToBuild(j, states, reqs.filter((r) => r.edited).map((r) => r.id)), sentBack, proved: inTrack.reduce((n, r) => n + r.proved, 0), criteria: inTrack.reduce((n, r) => n + r.of, 0), ready } : null;
   const np = N.loadNew(repo);
   const draft = np && !np.confirmed ? { name: np.name, description: np.description, journeys: np.draft ? N.applied(np) : null, questions: np.draft?.questions ?? [] } : null;
-  return { repo: repo.split("/").pop() ?? repo, reqs, inbox, counts, flows: { total: cov.totals.flows, covered: cov.totals.covered }, change, track, draft };
+  return { repo: repo.split("/").pop() ?? repo, reqs, inbox, counts, flows: { total: cov.totals.flows, covered: cov.totals.covered }, change, track, draft, journeys: (await import("./journeyrun.ts")).journeysCount(repo, db) };
 }

@@ -22,6 +22,7 @@ import { UserError, type DB } from "./store.ts";
 export interface ScreenItem {
   screen: string;
   called: string | null; // "the client's page", when the repo says what people call it
+  route: string; // the screen, whatever state or step this is
   subject: string; // "web /cart": what the answer is about
   verdict: Verdict;
   what: string; // "4.1% of it changed"
@@ -50,6 +51,7 @@ export interface Screens {
   items: ScreenItem[]; // what changed: nobody asked first, then what still needs an answer
   unread: { screen: string; called: string | null; what: string }[]; // couldn't be compared
   same: string[];
+  journeys: JourneyChange[]; // what people do from start to finish, clicked through before and after
   refused: { subject: string; note: string }[]; // asked for, and it still looks as it did then, whether or not this change touches it
   leftOut: string; // which of those have a part that moves by itself, and wasn't compared
   only: string[] | null; // when just some screens were asked for
@@ -57,6 +59,12 @@ export interface Screens {
   notes: string[];
   at: string | null;
   touched: number; // app files this branch changes
+}
+
+export interface JourneyChange {
+  name: string;
+  stops: { say: string; why: string; now: boolean } | null; // where it can't go on; now: it could before
+  steps: { n: number; say: string; how: "same" | "changed" | "new" | "removed" | "stops" | "missed" | "unread"; what: string; before: string | null; after: string | null; print: string | null; subject: string; under: string | null; gone: string[]; came: string[]; box: Compared["box"] }[]; // under: the screen (or earlier step) where the same difference is answered
 }
 
 export type Covers = { id: string; title: string; flows: { name: string; app?: string | null }[]; changed: boolean; here?: boolean; planned: string[] | null };
@@ -113,7 +121,7 @@ export function namesOfScreens(repo: string): Called {
   }
 }
 export function screensOf(repo: string, reqs: Covers[]): Screens {
-  const none: Screens = { state: "none", why: "", items: [], unread: [], same: [], refused: [], leftOut: "", only: null, opened: true, notes: [], at: null, touched: 0 };
+  const none: Screens = { state: "none", why: "", items: [], unread: [], same: [], journeys: [], refused: [], leftOut: "", only: null, opened: true, notes: [], at: null, touched: 0 };
   let how;
   const called = namesOfScreens(repo);
   try {
@@ -135,7 +143,10 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
   const moved = [...new Set([...Object.keys(now), ...Object.keys(res.files)])].find((p) => now[p] !== res.files![p]);
   if (res.base !== base && moved) return { ...none, why: "The pictures here are of an earlier change." };
   const answers = loadScreenAnswers(repo);
+  const under = answeredElsewhere(res.screens);
+  const seen = res.screens.filter((s) => !s.step);
   const items = res.screens
+    .filter((s) => !under.has(s.screen) && !(s.step?.stopped || s.step?.missed))
     .filter((s) => s.verdict === "changed" || s.verdict === "new" || s.verdict === "removed")
     .map((s) => itemOf(res, s, reqs, answers, called));
   const rank = (i: ScreenItem) => (i.state === "open" ? 0 : 4) + (i.dataOnly ? 2 : 0) + (i.asked.length ? 1 : 0);
@@ -143,10 +154,11 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
     state: moved ? "stale" : "ready",
     why: moved ? `Taken before ${moved} changed.` : "",
     items: items.sort((a, b) => rank(a) - rank(b)),
-    unread: res.screens.filter((s) => s.verdict === "couldn't compare").map((s) => ({ screen: s.screen, called: called(s.screen), what: what(s) })),
-    same: res.screens.filter((s) => s.verdict === "same").map((s) => called(s.screen) ?? s.screen),
+    journeys: journeysIn(res, under, called),
+    unread: seen.filter((s) => s.verdict === "couldn't compare").map((s) => ({ screen: s.screen, called: called(s.screen), what: what(s) })),
+    same: seen.filter((s) => s.verdict === "same").map((s) => called(s.screen) ?? s.screen),
     refused: [...answers].flatMap(([subject, a]) => a.asks.filter((x) => !putRight(res, subject, x)).map((x) => ({ subject, note: x.note }))),
-    leftOut: leftOut(res.screens.filter((s) => s.verdict === "same" && s.moves).map((s) => called(s.screen) ?? s.screen)),
+    leftOut: leftOut(seen.filter((s) => s.verdict === "same" && s.moves).map((s) => called(s.screen) ?? s.screen)),
     only: res.only ?? null,
     opened: res.opened,
     notes: res.notes,
@@ -155,8 +167,57 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
   };
 }
 
+/**
+ * A page that changed looks different when it's opened and at each step that comes by it. It's answered once: at the
+ * screen, or at the first step where it shows.
+ */
+function answeredElsewhere(all: Compared[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const lines = (s: Compared) => [...(s.gone ?? []).map((l) => `-${l}`), ...(s.came ?? []).map((l) => `+${l}`)];
+  const steps = all.filter((s) => s.step && !s.step.stopped && !s.step.missed).sort((a, b) => a.step!.journey.localeCompare(b.step!.journey) || a.step!.n - b.step!.n);
+  const open = all.filter((s) => !s.step);
+  for (const s of steps) {
+    const at = (x: Compared) => (x.step ? x.step.route : x.screen.split(STATE)[0]);
+    const same = [...open, ...steps.slice(0, steps.indexOf(s))].find((x) => {
+      if (out.has(x.screen) || x.verdict !== s.verdict || at(x) !== s.step!.route) return false;
+      if (x.print === s.print) return true;
+      const [mine, its] = [lines(s), new Set(lines(x))];
+      return s.verdict === "changed" && (mine.length ? mine.every((l) => its.has(l)) : !its.size);
+    });
+    if (same && (s.verdict === "changed" || s.verdict === "new")) out.set(s.screen, same.screen);
+  }
+  return out;
+}
+
+function journeysIn(res: BeforeAfter, under: Map<string, string>, called: Called): JourneyChange[] {
+  const steps = res.screens.filter((s) => s.step);
+  return [...new Set(steps.map((s) => s.step!.journey))].sort().map((name) => {
+    const mine = steps.filter((s) => s.step!.journey === name).sort((a, b) => a.step!.n - b.step!.n);
+    const stop = mine.find((s) => s.step!.stopped);
+    return {
+      name,
+      stops: stop ? { say: stop.step!.say, why: stop.step!.stopped!, now: stop.step!.before === "done" } : null,
+      steps: mine.map((s) => ({
+        n: s.step!.n,
+        say: s.step!.say,
+        how: s.step!.stopped ? "stops" : s.step!.missed ? "missed" : s.verdict === "couldn't compare" ? "unread" : s.verdict,
+        what: what(s),
+        before: s.before && basename(s.before),
+        after: s.after && basename(s.after),
+        print: s.print ?? null,
+        subject: res.app ? `${res.app} ${s.screen}` : s.screen,
+        under: under.has(s.screen) ? (called(under.get(s.screen)!) ?? under.get(s.screen)!) : null,
+        gone: s.gone ?? [],
+        came: s.came ?? [],
+        box: s.box,
+      })),
+    };
+  });
+}
+
 /** Whether a refused screen was looked at here, and comes out as something else. */
 function putRight(res: BeforeAfter, subject: string, a: Ask): boolean {
+  if (subject.startsWith("journey ")) return false; // a person says so, on the journey's own page
   const s = res.screens.find((x) => (res.app ? `${res.app} ${x.screen}` : x.screen) === subject);
   if (!s) return !res.only; // gone from the app; when only some were asked for, it wasn't looked at
   return s.verdict === "removed" ? a.seen !== null : !!s.print && s.verdict !== "couldn't compare" && a.seen !== s.print && a.seen !== s.like;
@@ -165,7 +226,7 @@ function putRight(res: BeforeAfter, subject: string, a: Ask): boolean {
 function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<string, Answered<ScreenAnswer>>, called: Called): ScreenItem {
   const d = byData(s);
   const subject = res.app ? `${res.app} ${s.screen}` : s.screen;
-  const flow = `screen ${s.screen.split(STATE)[0]}`; // a requirement names the screen, not each state of it
+  const flow = `screen ${s.step ? (s.step.route ?? s.screen) : s.screen.split(STATE)[0]}`; // a requirement names the screen, not each state of it
   const covering = reqs.filter((r) => r.flows.some((f) => f.name === flow));
   const asked = askers(covering, s.verdict === "new", [flow]);
   const print = s.verdict === "removed" ? null : (s.print ?? null);
@@ -175,6 +236,7 @@ function itemOf(res: BeforeAfter, s: Compared, reqs: Covers[], answers: Map<stri
   return {
     screen: s.screen,
     called: called(s.screen),
+    route: flow.slice("screen ".length),
     subject,
     verdict: s.verdict,
     what: what(s),

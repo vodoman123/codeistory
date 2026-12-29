@@ -43,6 +43,7 @@ An agent can't agree for you. And if it changes a test that guards something you
 | You want to | Ask Claude | Or run |
 |---|---|---|
 | See what a change does to the screens | usually does it by itself, or `/codeistory:before-after` | `cis before-after` |
+| Click through what people do, and see where a change breaks it | `/codeistory:journeys` | `cis journeys` |
 | Know where to look in a pull request | `/codeistory:review` | `cis card` |
 | Find bugs, each proved by a failing test | `/codeistory:hunt` | `cis hunt` |
 | See how a feature runs, step by step | "how does checkout work?" | `cis view` |

@@ -353,6 +353,9 @@ The page (`#import`, and what `cis serve` opens on in a repo with code but no re
    tests to add. **Build all with Claude Code** hands them over one requirement at a time, each started when the
    one before is done (a failure or a stop ends the run).
 
+**Then the journeys.** Requirements say what should happen; a journey shows it, clicked through with a picture at each
+step ([docs/screens.md](screens.md#journeys)). `/codeistory:journeys` sets them up for a project that has none.
+
 The questions, one at a time, each with the code it's about and a few choices:
 
 - **Missing check:** an endpoint without the sign-in or permission check its neighbours have, or open to anyone with nothing describing it. Open on purpose, needs a check, or remove it?

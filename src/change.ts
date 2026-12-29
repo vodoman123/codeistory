@@ -71,12 +71,14 @@ export interface Back {
 /** Something to settle before it goes out, and the part of the page it's in. */
 export interface Settle {
   what: string;
-  at: "broken" | "retested" | "fresh" | "meet" | "decided" | "first" | "stored" | "todo";
+  at: "broken" | "retested" | "fresh" | "meet" | "decided" | "first" | "stored" | "todo" | "journeys";
   who: "you" | "builder"; // a person's to answer, or work that isn't finished
 }
 
 /** Only what's known to be wrong, unfinished or marked by its builder: that nobody has agreed yet isn't one of them. */
-export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "sentBack" | "leftOpen" | "stored"> & { todos?: Todo[] }): Settle[] {
+export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "sentBack" | "leftOpen" | "stored"> & { todos?: Todo[]; screens?: Pick<Screens, "journeys" | "state"> }): Settle[] {
+  // old pictures say nothing about the code as it is
+  const stops = v.screens?.state === "ready" ? v.screens.journeys.filter((j) => j.stops?.now) : [];
   const n = (k: number, one: string, more: string) => (k === 1 ? one : more.replace("#", String(k)));
   // which one, when there's one: a count can't be weighed
   const quoted = (some: (string | null | undefined)[]) => (some.length === 1 && some[0] ? `: “${some[0].length > 160 ? `${some[0].slice(0, 160).replace(/\s+\S*$/, "")}…` : some[0]}”` : "");
@@ -85,6 +87,7 @@ export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "s
     ["you", rules(v.broken.filter((b) => b.retested)), "An agreed rule's test was changed: does the new test still check it?", "# agreed rules' tests were changed: do the new tests still check them?", "retested"],
     ["you", v.leftOpen.filter((x) => x.first).length, "A question to decide: whoever built it says it would hurt people who already use it", "# questions to decide: whoever built it says these would hurt people who already use it", "first"],
     ["you", v.stored.some((x) => x.existing) ? 1 : 0, "It changes data that's already stored: was it tried on a copy of the real data?", "", "stored"],
+    ["builder", stops.length, `A journey people could finish before can't be finished now${quoted(stops.map((j) => j.name))}`, "# journeys people could finish before can't be finished now", "journeys"],
     ["builder", rules(v.broken.filter((b) => !b.fresh && !b.retested)), "A rule agreed before doesn't hold now", "# rules agreed before don't hold now", "broken"],
     ["builder", rules(v.broken.filter((b) => b.fresh && !b.retested)), "A new rule doesn't work yet", "# new rules don't work yet", "fresh"],
     ["builder", v.tried.filter((t) => t.status === "fail").length, "A test that tries the features together fails", "# tests that try the features together fail", "meet"],
@@ -244,7 +247,7 @@ function codeBehind(repo: string, db: DB, sha: string, reqs: AppData["reqs"], v:
     return [{ path, start, end: start - 1 + (bodyOf(texts.get(path)!, start, path) ?? " ").split("\n").length }];
   });
   const said = new Map(loadReqs(repo).map((r) => [r.id, r]));
-  const loose = v.screens.items.filter((i) => !i.asked.length).map((i) => ({ subject: i.subject, flow: i.screen.split(" · ")[0] }));
+  const loose = v.screens.items.filter((i) => !i.asked.length).map((i) => ({ subject: i.subject, flow: i.route }));
   return codeOf(repo, db, sha, reqs.filter((r) => said.has(r.id) && r.status !== "rejected").map((r) => ({ id: r.id, title: r.title, shown: shown.has(r.id), req: said.get(r.id)!, tests: proving(r) })), flowsOfRepo(db), loose);
 }
 
@@ -315,7 +318,8 @@ export function screensLine(s: Screens): string {
     ...(s.state === "stale" ? [`The pictures are old. ${s.why} Run cis before-after again.`] : []),
     n && !s.items.length && !s.unread.length ? `All ${n} screens look the same${opened}.` : n ? `${n} other screen${n === 1 ? " looks" : "s look"} the same${opened}.` : "",
     s.leftOut,
-    ...(n && s.opened ? ["Anything that only shows after a click or a tap wasn't looked at."] : []),
+    ...(s.journeys.length ? [`${s.journeys.length} journey${s.journeys.length === 1 ? " was" : "s were"} clicked through before and after.`] : []),
+    ...(n && s.opened ? [`Anything ${s.journeys.length ? "else that" : "that only"} shows after a click or a tap wasn't looked at.`] : []),
     ...(s.only ? [`Only ${s.only.join(", ")} was looked at.`] : []),
   ];
   return parts.filter(Boolean).join(" ");
@@ -377,6 +381,8 @@ export function renderChange(v: ChangeView): string {
   if (v.by) out.push("", "Asked for", ...v.by.asks.map((x) => `  ${x.title}  (${[...x.reqs, ...x.also.map((y) => `${y.criteria.join(", ")} of ${y.req}`)].join(", ")})`));
   for (const [title, some] of [["Agreed, and doesn't hold now", v.broken.filter((b) => !b.fresh && !b.retested)], [RETESTED, v.broken.filter((b) => b.retested)], ["Written here, and doesn't work yet", v.broken.filter((b) => b.fresh && !b.retested)]] as const) if (some.length) out.push("", title, ...some.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`), ...b.tests.flatMap((t) => [`      In the test “${t.name}”:`, ...t.was.map((l) => `        - ${l}`), ...t.now.map((l) => `        + ${l}`)]), ...(b.unagreed ? [`      ${b.unagreed}`] : [])]));
   const loose = v.screens.items.filter((i) => !i.asked.length);
+  const stops = v.screens.journeys.filter((j) => j.stops);
+  if (stops.length) out.push("", "Journeys that can't be finished", ...stops.flatMap((j) => [`  ✗ ${j.name} stops at “${j.stops!.say}”${j.stops!.now ? ", and didn't before" : ""}: ${j.stops!.why}`, ...(j.stops!.now ? ["      If the app is right, change the step in codeistory.shots.json; if people should still get through, it's a bug."] : [])]));
   const refuse = v.api.items.filter((i) => !i.asked.length && i.refuses);
   const looseApi = v.api.items.filter((i) => !i.asked.length && !i.refuses);
   if (loose.length || looseApi.length) out.push("", "Nobody asked for this", ...loose.flatMap((i) => [screen(i), `      ${i.why}`]), ...looseApi.flatMap((i) => [...api(i), `      ${i.why}`]));

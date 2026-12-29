@@ -177,6 +177,21 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         if (!/^[\w.-]+\.(png|jpe?g)$/i.test(name) || !existsSync(p)) return send(res, 404, "text/plain", "not found");
         return send(res, 200, TYPES[extname(p).toLowerCase()] ?? "image/jpeg", readFileSync(p));
       }
+      if (req.method === "GET" && url.pathname === "/api/journeys") {
+        const J = await import("./journeyrun.ts");
+        const db = connect(repo);
+        try {
+          return send(res, 200, "application/json", JSON.stringify(J.journeysView(repo, db)));
+        } finally {
+          db.close();
+        }
+      }
+      if (req.method === "GET" && url.pathname.startsWith("/journeys/")) {
+        const name = decodeURIComponent(url.pathname.slice("/journeys/".length));
+        const p = join(repo, ".codeistory", "journeys", name);
+        if (!/^\d+-\d+\.(png|jpe?g|heic)$/.test(name) || !existsSync(p)) return send(res, 404, "text/plain", "not found");
+        return send(res, 200, TYPES[extname(p)] ?? "image/jpeg", readFileSync(p));
+      }
       if (req.method === "GET" && url.pathname.startsWith("/answered/")) {
         // a screen as it was when a person answered it
         const name = url.pathname.slice("/answered/".length);
@@ -235,6 +250,12 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
               const r = await S.takeShots(repo, db, {});
               return send(res, 200, "application/json", JSON.stringify({ captured: r.shots.length, ok: r.shots.filter((s) => s.ok).length }));
             }
+          }
+          if (url.pathname === "/api/journeys/say") {
+            const J = await import("./journeyrun.ts");
+            const said = J.decideJourney(repo, db, { name: String(b.name ?? ""), run: String(b.run ?? ""), decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined });
+            noteSoon();
+            return send(res, 200, "application/json", JSON.stringify(said));
           }
           if (url.pathname === "/api/change/screen") {
             const S = await import("./screens.ts");

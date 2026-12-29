@@ -22,6 +22,7 @@ cis history parseInvoice                  # every change to one function, oldest
 cis flow serveStatic                      # how a function runs: branches, loops, early exits, calls
 cis view                                  # the codebase as a picture: overview, flows, files; one local HTML page
 cis shots                                 # screenshots of pages and responses of GET routes, from the running app
+cis journeys                              # what people do from start to finish, clicked through with a picture of each step
 cis before-after                          # what a change does to the screens, side by side
 cis change                               # the words, screens and API answers this branch changes, who asked, and what needs an answer
 cis launch                                # a launch readiness review per deployable app, drafted from the code

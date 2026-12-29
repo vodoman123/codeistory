@@ -9,7 +9,7 @@
  * code, such as an installed package or a container), and the untouched copy must pass again at the end.
  */
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -145,6 +145,22 @@ export function run(command: string, cwd: string, timeout: number, env: Record<s
   });
 }
 
+/**
+ * Installed packages, in one go: a Mac's disk can share a whole folder at once, many times sooner than file by file.
+ * Node has no way to ask for it, and the perl every Mac has does. Where it can't be done, nothing is written.
+ */
+export function cloneFolder(from: string, to: string): boolean {
+  if (process.platform !== "darwin" || existsSync(to) || !lstatSync(from).isDirectory()) return false;
+  const CLONEFILEAT = 462;
+  const HERE = -2;
+  try {
+    execFileSync("/usr/bin/perl", ["-e", `exit(syscall(${CLONEFILEAT}, ${HERE}, $ARGV[0], ${HERE}, $ARGV[1], 0) == 0 ? 0 : 1)`, from, to], { stdio: "ignore" });
+    return existsSync(to);
+  } catch {
+    return false;
+  }
+}
+
 /** The repo as it is on disk, to change or run without touching the real one. */
 export function copyRepo(repo: string, copy: string) {
   cpSync(repo, copy, {
@@ -157,6 +173,10 @@ export function copyRepo(repo: string, copy: string) {
       // a build's cache remembers where things were: in a copy it points at nothing
       if (/(^|[\\/])(\.next[\\/]cache|node_modules[\\/]\.cache)$/.test(rel)) return false;
       const st = lstatSync(from);
+      if (rel && basename(rel) === "node_modules" && st.isDirectory() && cloneFolder(from, join(copy, rel))) {
+        rmSync(join(copy, rel, ".cache"), { recursive: true, force: true });
+        return false;
+      }
       // a worktree's .git is a file that points back at the real repo: git commands in the copy would change it
       if (rel.split(sep).at(-1) === ".git" && !st.isDirectory()) return false;
       return st.isFile() || st.isDirectory() || st.isSymbolicLink(); // not sockets or pipes

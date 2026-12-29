@@ -11,7 +11,7 @@
  * unmatched, grouped, with the config line that would map it: codeistory.shots.json `"map": { "<glob>": "<screen>" }`.
  */
 
-import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, join, relative, resolve } from "node:path";
 import { loadConfig, loadShots, saveShots, SHOTS_DIR, type Shot } from "./shots.ts";
@@ -227,8 +227,27 @@ export function importShots(repo: string, db: DB, folders: string[]): ImportResu
     attached.push({ screen: s.label, path: s.path, files: gallery.map((g) => g.name) });
   }
   if (out.length) saveShots(repo, out);
+  // the ones a journey's steps name are kept whichever screen they show, or none
+  const wanted = new Set(Object.values(cfg.journeys ?? {}).flatMap((j) => (j.steps ?? []).map((s) => s.picture)).filter(Boolean));
+  const named: Record<string, string> = loadNamed(repo);
+  for (const f of newest.values()) {
+    const name = [basename(f.path), basename(f.path).replace(IMAGE, "")].find((n) => wanted.has(n));
+    if (!name) continue;
+    named[name] = `tests/${createHash("sha1").update(f.path).digest("hex").slice(0, 8)}-${basename(f.path).replace(/[^\w.-]/g, "_")}`;
+    copyFileSync(f.path, join(repo, SHOTS_DIR, named[name]));
+  }
+  if (Object.keys(named).length) writeFileSync(join(dir, "named.json"), JSON.stringify(named, null, 1));
   const unmatched = [...miss].map(([pattern, g]) => ({ pattern, ...g })).sort((a, b) => b.count - a.count);
   return { files: newest.size, attached: attached.sort((a, b) => a.screen.localeCompare(b.screen)), unmatched, ambiguous, warnings };
+}
+
+/** Pictures a journey's steps name, by that name: a file in .codeistory/shots. */
+export function loadNamed(repo: string): Record<string, string> {
+  try {
+    return JSON.parse(readFileSync(join(repo, SHOTS_DIR, "tests", "named.json"), "utf8"));
+  } catch {
+    return {};
+  }
 }
 
 /** Where the screenshots came from, as a person would say it: a repo path, or ~/… outside the repo. */
