@@ -6,6 +6,8 @@ Pictures of your app, and of what a change does to it.
 
 ## Before and after
 
+![The pricing page before and after a change, side by side, with a red line around what changed](images/before-after.png)
+
 `cis before-after` shows what a change does to the screens. It runs the app as it was (where this branch left the
 default branch) and as it is now, in two copies, photographs every screen the same way, and makes one side-by-side
 picture of each screen that looks different, with a line around what changed. `.codeistory/before-after/index.html`

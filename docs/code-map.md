@@ -6,6 +6,8 @@ How your code runs: pictures, flows, entry points, monorepos and trends.
 
 ## The picture
 
+![The code map: a list of commands on the left, and a flowchart of one of them with its tests and ways to fail](images/code-map.png)
+
 `cis view` writes one self-contained HTML page (`.codeistory/view.html`, no server, nothing fetched) and opens
 it. Pick an app at the top; three views:
 
