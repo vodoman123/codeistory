@@ -256,12 +256,13 @@ export function asksOf(repo: string, base: string): Asks | null {
     asks,
     whose: (path, has) => {
       if (has(at(base, path))) return null;
-      return inOrder.find((i) => has(at(sides[i].to, path))) ?? (sides.every((s) => s.merged) ? "joined" : null);
+      // one built on top of what brought it has it too, and didn't bring it
+      return inOrder.find((i) => sides[i].pieces.some((p) => has(at(p.to, path)) && !has(at(p.from, path)))) ?? (sides.every((s) => s.merged) ? "joined" : null);
     },
     says: (words) => {
       const plain = (t: string) => t.replace(/&apos;|&#39;|’/g, "'").replace(/\s+/g, " ").toLowerCase();
       brought ??= sides.map((s) => plain(
-        [...(s.merged ? [[s.from, s.to]] : [...s.commits].map((c) => [`${c}^`, c]))].map(([a, b]) => gitlog.git(repo, ["diff", "--no-color", "-U0", a, b, "--", ".", `:(exclude)${REQS_DIR}`, ":(exclude)*test*", ":(exclude)*.md"], false).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n")).join("\n")));
+        [...(s.merged ? s.pieces.map((p) => [p.from, p.to]) : [...s.commits].map((c) => [`${c}^`, c]))].map(([a, b]) => gitlog.git(repo, ["diff", "--no-color", "-U0", a, b, "--", ".", `:(exclude)${REQS_DIR}`, ":(exclude)*test*", ":(exclude)*.md"], false).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n")).join("\n")));
       const any = words.map(plain).filter((t) => t.length > 5);
       return brought.flatMap((text, i) => (any.some((t) => text.includes(t)) ? [i] : []));
     },

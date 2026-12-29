@@ -195,6 +195,7 @@ main{flex:1;min-height:0;display:flex}
 .change h2.grp{font-size:18px;margin:40px 0 2px;padding-top:22px;border-top:1px solid var(--line)}
 .change h2.bad{color:var(--red)}
 .change .chg{margin-top:20px}.change .chg.rule{margin-top:14px}.change .chg.rule .link{font-size:12.5px;color:var(--text-3)}.chips[hidden]{display:none}
+.tdiff{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.6;margin:6px 0}.tdiff del,.tdiff ins{display:block;text-decoration:none}
 .settle{margin:18px 0 6px;padding:14px 18px;border:1px solid var(--line);border-radius:10px}.settle ol{margin:8px 0;padding-left:20px;line-height:1.7}.settle .link{text-align:left}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;margin-top:16px}.tile{display:flex;flex-direction:column;gap:3px;text-align:left;padding:0 0 10px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:none;font:inherit;font-size:13px;color:inherit;cursor:pointer}.tile[aria-expanded=true]{outline:2px solid var(--accent)}.tile.done{opacity:.65}.tile b,.tile .cwhy{padding:0 10px}.tpic{display:block;aspect-ratio:1/.62;overflow:hidden;border-bottom:1px solid var(--line);margin-bottom:6px}.tpic img{width:100%;height:100%;object-fit:cover;object-position:top;display:block}
 .short{list-style:none;margin:16px 0 0;padding:0;font-size:14px}.short li{padding:4px 0}
@@ -330,6 +331,12 @@ main{flex:1;min-height:0;display:flex}
   function provedText(r) { return !r.proved && r.of && !r.checked ? "not checked yet: no test results" : r.proved + " of " + r.of + " proved"; }
   // where someone is asked to agree: a passing test says it works as written, not that it's what they want
   function testedText(r) { return !r.proved ? provedText(r) : r.proved === r.of ? (r.of === 1 ? "its rule passes" : "all " + r.of + " rules pass") + " a test" : r.proved + " of " + r.of + " rules pass a test"; }
+  /** The same, naming the rules that don't when they're few: a count alone leaves someone looking for them. */
+  function testedSays(r, ids) {
+    var t = testedText(r), not = r.criteria.filter(function (c) { return c.state !== "done"; }).map(function (c) { return c.id; });
+    if (!r.proved || r.proved === r.of || not.length !== r.of - r.proved || not.length > 4) return t;
+    return t + "; " + not.map(function (id) { return id + (ids.indexOf(id) >= 0 ? ": its test was changed here" : " doesn't yet"); }).join(", ");
+  }
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
   function state(s, why) { var e = el("span", "state st-" + s, s === "progress" && /^not built yet/.test(why || "") ? "Not built" : WORDS[s]); if (why) e.title = why; return e; }
   function toast(t) { var x = $("toast"); x.textContent = t; x.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(function () { x.style.display = "none"; }, 2600); }
@@ -1114,7 +1121,7 @@ main{flex:1;min-height:0;display:flex}
       var settle = el("div", "settle"), rest = [mineN ? mineN + " to agree to" : "", v.leftOpen.length > firstN ? many(v.leftOpen.length - firstN, "question") + " left open" : "", partToo ? partToo + " for an engineer" : "", v.openBefore ? v.openBefore + " from before this branch" : ""].filter(Boolean);
       add(settle, el("b", null, v.settle.length ? "Before it goes out, settle " + (v.settle.length === 1 ? "this" : "these " + v.settle.length) : "Nothing here is marked as having to be settled before it goes out"));
       if (v.settle.length) { var sl = el("ol"); v.settle.forEach(function (x) { var li = el("li"); if (x.at) { var b = el("button", "link", x.what); b.onclick = function () { goTo(x.at); }; li.appendChild(b); } else li.textContent = x.what; sl.appendChild(li); }); settle.appendChild(sl); }
-      if (rest.length) settle.appendChild(el("div", "cwhy", "Also waiting: " + rest.join(", ") + ". " + (v.settle.length ? "None of those is marked as having to come first." : "")));
+      if (rest.length) settle.appendChild(el("div", "cwhy", "Also waiting: " + rest.join(", ") + ". " + "Nobody marked those as having to come first, and this page doesn't stop a release while they wait."));
       w.appendChild(settle);
       if (v.tickets) {
         var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
@@ -1250,7 +1257,12 @@ main{flex:1;min-height:0;display:flex}
         v.broken.slice().sort(function (x, y) { return kind(x) - kind(y); }).forEach(function (b, n, all) {
           if (!n || kind(all[n - 1]) !== kind(b)) section(["Agreed, and doesn't hold now", "Agreed, and its test was changed", "Written here, and doesn't work yet"][kind(b)], b.retested ? "The test as it is now passes. If it still checks what you agreed to, agree again below; if not, send it back." : null, "bad", ["broken", "retested", "fresh"][kind(b)]);
           var a = el("a", null, b.req + " " + b.title); a.href = "#r/" + b.req; 
-          var c = add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why)); b.because.forEach(function (t) { c.appendChild(el("div", "cwhy", t)); }); if (b.unagreed) c.appendChild(el("div", "cwhy", b.unagreed));
+          var c = add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why)); b.because.forEach(function (t) { c.appendChild(el("div", "cwhy", t)); });
+          b.tests.forEach(function (t) {
+            var td = el("details", "cwhy also"), pre = el("pre", "tdiff"); td.appendChild(el("summary", null, "What changed in the test"));
+            t.was.forEach(function (l) { pre.appendChild(el("del", null, l + "\n")); }); t.now.forEach(function (l) { pre.appendChild(el("ins", null, l + "\n")); });
+            c.appendChild(add(td, pre));
+          }); if (b.unagreed) c.appendChild(el("div", "cwhy", b.unagreed));
           var row = el("div", "answer"), what = el("input", "note"), no = el("button", "btn", "Not this"), lk = el("a", "btn ghost", b.retested ? "Read it and agree again" : "It's meant to change"); lk.href = (b.retested ? "#accept/" : "#r/") + b.req; lk.title = "See the requirement: change its words, or agree to the new test";
           what.placeholder = "What's wrong? The agent gets it as its next instruction"; what.value = b.retested ? "" : (b.fresh ? "Doesn't work yet: " : "Agreed before and broken here: ") + b.why; what.setAttribute("aria-label", "What's wrong");
           no.onclick = function () { if (!what.value.trim()) { what.focus(); return; } no.disabled = true; answered(api("/api/reqs/" + b.req + "/sendback", { note: what.value.trim() }), "Sent back to the agent"); };
@@ -1287,8 +1299,9 @@ main{flex:1;min-height:0;display:flex}
       if (oldScreens.length) { section("Changed, under words from before this branch", "What asks for these screens isn't new here, and nobody has agreed to it."); putScreens(oldScreens); }
       function idsOf(f) { return v.broken.filter(f).reduce(function (a, b) { return a.concat(b.ids); }, []); }
       function reqPart(x, items, head) {
-        if (head) { var h = el("h3", "part", x.req.title); h.dataset.at = x.req.id; h.appendChild(el("span", "muted", " " + x.req.id + " · " + (x.req.of ? testedText(x.req) : "New"))); w.appendChild(h); }
-        else section(x.req.id + " " + x.req.title, (x.req.of ? testedText(x.req) : "New") + (x.agreed ? "" : " · its words are waiting for you"), null, x.req.id);
+        var changedTests = idsOf(function (b) { return b.retested && b.req === x.req.id; }), asksFirst = x.agreed ? [] : firsts.filter(function (o) { return o.req === x.req.id; });
+        if (head) { var h = el("h3", "part", x.req.title); h.dataset.at = x.req.id; h.appendChild(el("span", "muted", " " + x.req.id + " · " + (x.req.of ? testedSays(x.req, changedTests) : "New"))); w.appendChild(h); }
+        else section(x.req.id + " " + x.req.title, (x.req.of ? testedSays(x.req, changedTests) : "New") + (x.agreed ? "" : " · its words are waiting for you"), null, x.req.id);
         x.twice.forEach(function (t) { w.appendChild(el("div", "banner", t)); });
         x.elsewhere.forEach(function (e) {
           var bn = el("div", "banner"), tx = el("div", null, e.line); bn.appendChild(tx); bn.style.display = "block";
@@ -1299,7 +1312,8 @@ main{flex:1;min-height:0;display:flex}
           }
           w.appendChild(bn);
         });
-        w.appendChild(wordsCard(x, v.base.ref, idsOf(function (b) { return !b.retested && b.req === x.req.id; }), idsOf(function (b) { return b.retested && b.req === x.req.id; })));
+        asksFirst.forEach(function (o) { w.appendChild(el("div", "banner", "Still to decide, at the top: “" + cut(o.says) + "” The rules here are as it works now. Answer it before you agree to them.")); });
+        w.appendChild(wordsCard(x, v.base.ref, idsOf(function (b) { return !b.retested && b.req === x.req.id; }), changedTests));
         putScreens(items);
       }
       var shownReqs = {};
@@ -1324,6 +1338,7 @@ main{flex:1;min-height:0;display:flex}
           var list = el("ul", "tried"); w.appendChild(list);
           v.tried.forEach(function (t) { list.appendChild(add(el("li"), el("span", null, t.name), el("span", t.status === "fail" ? "bad" : "muted", t.status === "pass" ? " · passes" : t.status === "fail" ? " · fails" : t.status ? " · skipped" : " · not run yet"))); });
         }
+        if (v.notCommitted.length) w.appendChild(el("p", "muted", v.notCommitted.join(", ") + (v.notCommitted.length === 1 ? " has" : " have") + " changes that aren't committed. What's tried together there is counted once they are."));
         openList(joined, "Left open for you", "It works as each one says until you answer.");
         if (v.shared.length) add(w, el("h3", "part", "Code that more than one of them changed"));
       }

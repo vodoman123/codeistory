@@ -3,6 +3,8 @@
  * alters and what its API answers, each with who asked for it, to agree to or send back. What nobody asked for comes first.
  */
 
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as gitlog from "./gitlog.ts";
 import { acceptView, baseOf, type AcceptView, readDecided } from "./accept.ts";
 import { lastResults, loadReqs, twiceNumbered } from "./reqs.ts";
@@ -17,6 +19,7 @@ import { settledByTests, sharedCode, sharedSays, notTried, type Shared } from ".
 import { who } from "./agreed.ts";
 import { setupLine, setupOf, type Setup } from "./basetests.ts";
 import { settle } from "./reviewed.ts";
+import { bodyOf } from "./testbody.ts";
 import { coversOf, screensOf, type ScreenItem, type Screens, namesOfScreens } from "./screens.ts";
 import type { DB } from "./store.ts";
 import { branchTickets } from "./tickets.ts";
@@ -34,7 +37,7 @@ export interface ChangeView {
   tickets: { key: string; title: string | null; url: string | null; reqs: string[] }[] | null;
   words: (AcceptView & { agreed: boolean; twice: string[]; elsewhere: (Elsewhere & { line: string })[] })[]; // elsewhere: other branches that change it too
   built: { id: string; title: string; proved: number; of: number; checked: boolean }[]; // agreed before, and built here: something below is theirs
-  broken: { req: string; title: string; why: string; because: string[]; ids: string[]; fresh: boolean; retested: boolean; unagreed: string | null }[]; // retested: only the main branch's version of a test changed here fails
+  broken: { req: string; title: string; why: string; because: string[]; ids: string[]; fresh: boolean; retested: boolean; tests: TestEdit[]; unagreed: string | null }[]; // retested: only the main branch's version of a test changed here fails
   // unagreed: those whose words now nobody agreed to; what was agreed and doesn't hold now
   screens: Screens;
   api: Apis;
@@ -46,6 +49,7 @@ export interface ChangeView {
   leftOpen: { req: string; title: string; text: string; says: string; first: boolean }[]; // what the builder noticed and didn't decide; first: to settle before it goes out
   by: Grouped | null; // what was asked for, when it's more than one thing
   tried: { name: string; status: string | null }[]; // tests written once the features were put together
+  notCommitted: string[]; // test files with changes nobody committed: what they try together isn't counted
   apiLine: string;
   decided: { req: string; title: string; question: string; answer: string | null; by: string; at: string; rules: string[]; says: string[]; todo: Todo | null }[]; // what a person said to what was left open: here, or still to build
   todos: Todo[]; // what was sent back and isn't done, and its tickets
@@ -108,6 +112,33 @@ function triedTogether(repo: string, shared: Shared[]): ChangeView["tried"] {
   return names.map((t) => ({ name: t.name.replace(/^(?:R-\d+(?:\/A\d+)?[\s:,]*)+/, ""), status: ran.find((r) => r.name === t.name || r.name.endsWith(` ${t.name}`))?.status ?? null }));
 }
 
+/** Which commit a test came with says whether it was written once the features were together, so one that's in no commit can't be counted. */
+function testsNotCommitted(repo: string, db: DB): string[] {
+  const at = (p: string) => (db.prepare("SELECT 1 FROM files WHERE path = ? AND is_test = 1").get(p) ? [p] : []);
+  return gitlog.git(repo, ["-c", "core.quotePath=false", "status", "--porcelain", "--no-renames", "--untracked-files=all"], false).split("\n").filter((l) => l.length > 3 && l[1] !== "D" && l[0] !== "D").flatMap((l) => at(l.slice(3))).sort();
+}
+const notCommittedSays = (some: string[]) => `${some.join(", ")} ${some.length === 1 ? "has changes that aren't" : "have changes that aren't"} committed: what ${some.length === 1 ? "it tries" : "they try"} together is counted once ${some.length === 1 ? "it is" : "they are"}.`;
+
+/** What an edited test said on the main branch, and says now: only the lines that differ. */
+export interface TestEdit {
+  name: string;
+  was: string[];
+  now: string[];
+}
+function testEdits(repo: string, base: string, r: AppData["reqs"][number]): TestEdit[] {
+  const out = new Map<string, TestEdit>();
+  for (const c of r.criteria) if (c.state === "broken" && c.retested) for (const p of c.proof) {
+    const [, path, line] = (p.kind === "test" && p.ok && /^(.+):(\d+)$/.exec(p.at ?? "")) || [];
+    if (p.kind !== "test" || !path || out.has(p.name) || !existsSync(join(repo, path))) continue;
+    const [then, here] = [gitlog.showFile(repo, base, path) ?? "", readFileSync(join(repo, path), "utf8")];
+    const start = then.split("\n").findIndex((l) => l.includes(p.name));
+    const [old, now] = [start < 0 ? null : bodyOf(then, start + 1, path), bodyOf(here, Number(line), path)].map((b) => (b ?? "").split("\n").map((l) => l.trim()).filter(Boolean));
+    if (!old.length || !now.length) continue;
+    out.set(p.name, { name: p.name, was: old.filter((l) => !now.includes(l)), now: now.filter((l) => !old.includes(l)) });
+  }
+  return [...out.values()].filter((t) => t.was.length + t.now.length);
+}
+
 /** An ask made of nothing but what a person decided since: every rule it adds is one an answer names. */
 function withDecided(by: Grouped | null, words: ChangeView["words"], decided: ChangeView["decided"]): Grouped | null {
   if (!by) return null;
@@ -147,6 +178,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     });
   });
   const view = {
+    notCommitted: shared.length ? testsNotCommitted(repo, db) : [],
     base: { ref, branch },
     open: d.change?.open ?? 0,
     openBefore: words.filter((w) => !w.agreed && !w.sentBack && !w.changed.length && !w.removed.length && !w.about.length).length,
@@ -154,7 +186,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     sentBack: d.change?.sentBack ?? 0,
     tickets: await askedIn(repo, db, d),
     words,
-    broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].map((x) => x.replace(/\.$/, "")).join(". ") || r.why, because: r.criteria.filter((c) => c.state === "broken").flatMap((c) => c.because ?? []), ids: r.criteria.filter((c) => c.state === "broken").map((c) => c.id), ...newness(r) })),
+    broken: d.reqs.filter((r) => r.state === "broken").map((r) => ({ req: r.id, title: r.title, why: [...r.criteria.filter((c) => c.state === "broken").map((c) => `${c.id} ${c.text}`), ...r.gone.map((g) => `${g} is gone`)].map((x) => x.replace(/\.$/, "")).join(". ") || r.why, because: r.criteria.filter((c) => c.state === "broken").flatMap((c) => c.because ?? []), ids: r.criteria.filter((c) => c.state === "broken").map((c) => c.id), tests: testEdits(repo, sha, r), ...newness(r) })),
     built: d.reqs.filter((r) => theirs.has(r.id)).map((r) => ({ id: r.id, title: r.title, proved: r.proved, of: r.of, checked: r.checked })),
     screens,
     api: { ...api, items: inWords(api.items, namesOfScreens(repo)) },
@@ -272,7 +304,7 @@ export function renderChange(v: ChangeView): string {
     ...(i.callers.length ? [`      called from ${i.callers.map(where).join(", ")}`] : i.verdict === "new" ? [] : ["      no call to it was found here (one that puts its address together from parts can't be seen)"]),
   ];
   if (v.by) out.push("", "Asked for", ...v.by.asks.map((x) => `  ${x.title}  (${[...x.reqs, ...x.also.map((y) => `${y.criteria.join(", ")} of ${y.req}`)].join(", ")})`));
-  for (const [title, some] of [["Agreed, and doesn't hold now", v.broken.filter((b) => !b.fresh && !b.retested)], [RETESTED, v.broken.filter((b) => b.retested)], ["Written here, and doesn't work yet", v.broken.filter((b) => b.fresh && !b.retested)]] as const) if (some.length) out.push("", title, ...some.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`), ...(b.unagreed ? [`      ${b.unagreed}`] : [])]));
+  for (const [title, some] of [["Agreed, and doesn't hold now", v.broken.filter((b) => !b.fresh && !b.retested)], [RETESTED, v.broken.filter((b) => b.retested)], ["Written here, and doesn't work yet", v.broken.filter((b) => b.fresh && !b.retested)]] as const) if (some.length) out.push("", title, ...some.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`), ...b.tests.flatMap((t) => [`      In the test “${t.name}”:`, ...t.was.map((l) => `        - ${l}`), ...t.now.map((l) => `        + ${l}`)]), ...(b.unagreed ? [`      ${b.unagreed}`] : [])]));
   const loose = v.screens.items.filter((i) => !i.asked.length);
   const refuse = v.api.items.filter((i) => !i.asked.length && i.refuses);
   const looseApi = v.api.items.filter((i) => !i.asked.length && !i.refuses);
@@ -282,6 +314,7 @@ export function renderChange(v: ChangeView): string {
   for (const [title, some] of [["To decide before it goes out", v.leftOpen.filter((x) => x.first)], ["Left open by whoever built it, for a person to decide", v.leftOpen.filter((x) => !x.first)]] as const) if (some.length) out.push("", title, ...some.map((x) => `  ${x.first ? "!" : "?"} ${x.req} ${x.says}`));
   if (v.setup) out.push("", "Tests that pass only with a changed setup", `  ! ${v.setup.line}`, ...v.setup.tests.map((t) => `      ${t.name}${t.said ? `. It stopped at: ${t.said}` : ""}`));
   if (v.tried.length) out.push("", "Tried together, since they were put together", ...v.tried.map((t) => `  ${t.status === "fail" ? "✗" : t.status === "pass" ? "✓" : "?"} ${t.name}${t.status && t.status !== "fail" ? "" : t.status ? "  fails" : "  not run yet"}`));
+  if (v.notCommitted.length) out.push("", notCommittedSays(v.notCommitted));
   if (v.shared.length) out.push("", "Two features changed the same code: what happens when both apply?", ...v.shared.flatMap((x) => [`  ${x.tried || !x.since ? "·" : "!"} ${x.sides.map((s) => s.name).join(" and ")}`, `      ${x.line}`, ...x.fns.map((f) => `      ${f.name}  ${f.at}${f.flows.length ? `  on the way of ${f.flows.slice(0, 4).join(", ")}${f.flows.length > 4 ? ` and ${f.flows.length - 4} more` : ""}` : ""}`)]));
   if (v.meet.length) out.push("", "New here, and no test was found that tries the second after the first", ...v.meet.flatMap((m) => [`  ! ${m.reqs.map((r) => `${r.id} ${r.title}`).join(", then ")}`, `      ${m.first}, then ${m.then}, which reads what the first saves (${m.table}, ${m.at})`]));
   if (v.values.length) out.push("", "Values that changed in the code (they may not show on a screen)", ...v.values.flatMap((x) => [`  · ${valueLine(x)}  ${x.path}:${x.at}`, ...(x.used ? [`      used by ${x.used}`] : [])]));

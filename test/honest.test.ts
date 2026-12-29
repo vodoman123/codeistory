@@ -190,6 +190,7 @@ test("proved: a test edited to fit the code has to pass as the main branch has i
   const said = renderChange(await s.using((db) => changeView(s.dir, db)));
   assert.match(said, /Agreed, and its test was changed: does the new test still check it\?\n  ✗ R-001 A1[^]*It got 200, where 403 was expected/);
   assert.doesNotMatch(said, /doesn't hold now/);
+  assert.match(said, /In the test “[^”]*another person's item answers 403”:\n +- .*403\);\n +\+ .*200\);/, "what the test said, and says now");
   // a person looks, and agrees to the test as it is now
   s.using((db) => R.setStatus(s.dir, db, "R-001", "confirmed"));
   assert.equal(s.a1().state, "verified", s.a1().says);

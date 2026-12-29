@@ -110,6 +110,7 @@ Commands:
   noticed <function|file> --test "<command>" [--limit N]
                                    would a test notice? turns each decision round, in a copy of the repo, and runs
                                    the tests: the ones that still pass aren't checking it
+                                   (if they run a built app, build it in the command: "npm run build && npm test")
   siblings [class]                 classes of a kind side by side: which one handles what, and what each leaves out
   tickets sync                     link changes to their PRs, issues and tracker keys (GitHub via gh or GITHUB_TOKEN)
   why <function|commit>            why a function's changes happened (a reason trail), or why one commit did
