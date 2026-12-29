@@ -31,6 +31,7 @@ interface Side {
   order: number; // when it came in
   merged: boolean;
   merge?: string; // the merge that brought it in
+  first?: Set<string>; // its commits before the same branch was merged again: what it's called by
 }
 
 const MOST_COMMITS = 200;
@@ -57,6 +58,7 @@ function sidesOf(repo: string, base: string): { sides: Side[]; line: string[] } 
   const join = (s: Side, same: (a: Side) => boolean) => {
     const old = sides.find(same);
     if (!old) return void sides.push(s);
+    old.first ??= new Set(old.commits);
     for (const c of s.commits) old.commits.add(c);
     for (const [id, ids] of s.reqs) old.reqs.set(id, [...new Set([...(old.reqs.get(id) ?? []), ...ids])]);
     Object.assign(old, { to: s.to, order: s.order });
@@ -203,7 +205,7 @@ function titleOf(repo: string, s: Side): string {
   const said = s.merge ? gitlog.git(repo, ["show", "-s", "--format=%B", s.merge], false).trim() : "";
   const [subject, ...body] = said.split("\n").map((l) => l.trim()).filter(Boolean);
   if (/^Merge pull request #\d+/.test(subject ?? "") && body.length) return body[0];
-  const subjects = [...s.commits].filter((c) => lines(gitlog.git(repo, ["show", "--format=", "--name-only", c], false)).some((f) => !f.startsWith(`${REQS_DIR}/`))).map((c) => gitlog.git(repo, ["show", "-s", "--format=%s", c], false).trim());
+  const subjects = [...(s.merge && s.first ? s.first : s.commits)].filter((c) => lines(gitlog.git(repo, ["show", "--format=", "--name-only", c], false)).some((f) => !f.startsWith(`${REQS_DIR}/`))).map((c) => gitlog.git(repo, ["show", "-s", "--format=%s", c], false).trim());
   if (subjects.length === 1) return subjects[0].replace(/\s*\(#\d+\)$/, "");
   const branch = /^Merge (?:remote-tracking )?branch '([^']+)'/.exec(subject ?? "")?.[1] ?? /^Merge pull request #\d+ from [^/\s]+\/(\S+)/.exec(subject ?? "")?.[1];
   const words = branch?.split("/").pop()!.replace(/[-_]+/g, " ").trim();

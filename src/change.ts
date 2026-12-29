@@ -34,7 +34,8 @@ export interface ChangeView {
   tickets: { key: string; title: string | null; url: string | null; reqs: string[] }[] | null;
   words: (AcceptView & { agreed: boolean; twice: string[]; elsewhere: (Elsewhere & { line: string })[] })[]; // elsewhere: other branches that change it too
   built: { id: string; title: string; proved: number; of: number; checked: boolean }[]; // agreed before, and built here: something below is theirs
-  broken: { req: string; title: string; why: string; because: string[]; ids: string[]; fresh: boolean; unagreed: string | null }[]; // unagreed: those whose words now nobody agreed to; what was agreed and doesn't hold now
+  broken: { req: string; title: string; why: string; because: string[]; ids: string[]; fresh: boolean; retested: boolean; unagreed: string | null }[]; // retested: only the main branch's version of a test changed here fails
+  // unagreed: those whose words now nobody agreed to; what was agreed and doesn't hold now
   screens: Screens;
   api: Apis;
   values: (ChangedValue & { used: string })[]; // numbers and switches that changed in the code: whose words didn't change first
@@ -84,6 +85,7 @@ function triedTogether(repo: string, shared: Shared[]): ChangeView["tried"] {
   return names.map((t) => ({ name: t.name.replace(/^(?:R-\d+(?:\/A\d+)?[\s:,]*)+/, ""), status: ran.find((r) => r.name === t.name || r.name.endsWith(` ${t.name}`))?.status ?? null }));
 }
 
+const RETESTED = "Agreed, and its test was changed: does the new test still check it?";
 export const changeView = (repo: string, db: DB, data?: AppData): Promise<ChangeView> => gitlog.oneLook(() => viewOf(repo, db, data));
 async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView> {
   const d = data ?? (await appData(repo, db));
@@ -100,7 +102,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
   const newness = (r: AppData["reqs"][number]) => {
     const added = new Set(words.find((w) => w.req.id === r.id)?.changed.filter((c) => c.kind === "added").map((c) => c.id));
     const bad = r.criteria.filter((c) => c.state === "broken").map((c) => c.id);
-    return { fresh: bad.length > 0 && !r.gone.length && bad.every((id) => added.has(id)), unagreed: [unagreedSays(bad.filter((id) => r.unagreed.includes(id) && !added.has(id))), newSays(bad.filter((id) => added.has(id)))].filter(Boolean).join(" ") || null };
+    return { retested: bad.length > 0 && !r.gone.length && r.criteria.every((c) => c.state !== "broken" || c.retested), fresh: bad.length > 0 && !r.gone.length && bad.every((id) => added.has(id)), unagreed: [unagreedSays(bad.filter((id) => r.unagreed.includes(id) && !added.has(id))), newSays(bad.filter((id) => added.has(id)))].filter(Boolean).join(" ") || null };
   };
   const shared = sharedCode(repo, db, sha);
   const work = todos(repo, db);
@@ -236,7 +238,7 @@ export function renderChange(v: ChangeView): string {
     ...(i.callers.length ? [`      called from ${i.callers.map(where).join(", ")}`] : i.verdict === "new" ? [] : ["      no call to it was found here (one that puts its address together from parts can't be seen)"]),
   ];
   if (v.by) out.push("", "Asked for", ...v.by.asks.map((x) => `  ${x.title}  (${[...x.reqs, ...x.also.map((y) => `${y.criteria.join(", ")} of ${y.req}`)].join(", ")})`));
-  for (const [title, some] of [["Agreed, and doesn't hold now", v.broken.filter((b) => !b.fresh)], ["Written here, and doesn't work yet", v.broken.filter((b) => b.fresh)]] as const) if (some.length) out.push("", title, ...some.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`), ...(b.unagreed ? [`      ${b.unagreed}`] : [])]));
+  for (const [title, some] of [["Agreed, and doesn't hold now", v.broken.filter((b) => !b.fresh && !b.retested)], [RETESTED, v.broken.filter((b) => b.retested)], ["Written here, and doesn't work yet", v.broken.filter((b) => b.fresh && !b.retested)]] as const) if (some.length) out.push("", title, ...some.flatMap((b) => [`  ✗ ${b.req} ${b.why}`, ...b.because.map((x) => `      ${x}`), ...(b.unagreed ? [`      ${b.unagreed}`] : [])]));
   const loose = v.screens.items.filter((i) => !i.asked.length);
   const refuse = v.api.items.filter((i) => !i.asked.length && i.refuses);
   const looseApi = v.api.items.filter((i) => !i.asked.length && !i.refuses);

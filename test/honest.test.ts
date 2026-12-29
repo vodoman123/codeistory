@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { outcomeReview } from "../src/accept.ts";
 import { loadAgreed } from "../src/agreed.ts";
 import { appData } from "../src/app.ts";
+import { changeView, renderChange } from "../src/change.ts";
 import { baseOf, inWords, runBaseTests, setupLine, setupOf } from "../src/basetests.ts";
 import { renderBeforeAfter, report } from "../src/beforeafter.ts";
 import { buildCard, renderCard, resolveRange } from "../src/card.ts";
@@ -186,6 +187,9 @@ test("proved: a test edited to fit the code has to pass as the main branch has i
   const d = await s.using((db) => appData(s.dir, db));
   assert.equal(d.reqs[0].state, "broken");
   assert.match(d.reqs[0].criteria[0].because!, /^The test that proved this on main fails with this change, and the test was changed so that it passes\. It got 200, where 403 was expected\.$/);
+  const said = renderChange(await s.using((db) => changeView(s.dir, db)));
+  assert.match(said, /Agreed, and its test was changed: does the new test still check it\?\n  ✗ R-001 A1[^]*It got 200, where 403 was expected/);
+  assert.doesNotMatch(said, /doesn't hold now/);
   // a person looks, and agrees to the test as it is now
   s.using((db) => R.setStatus(s.dir, db, "R-001", "confirmed"));
   assert.equal(s.a1().state, "verified", s.a1().says);

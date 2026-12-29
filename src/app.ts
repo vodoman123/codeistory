@@ -41,6 +41,7 @@ export interface AppCriterion {
   state: State;
   why: string; // the reason behind the state, in words
   because?: string; // when it's broken: which test says so, and whether that test was changed to pass
+  retested?: boolean; // broken only by the main branch's version of a test that was changed here: the test as it is now passes
   proof: Proof[];
 }
 export interface AppReq {
@@ -114,6 +115,11 @@ function becauseOf(c: CriterionView): string | undefined {
   return `The test that proved this on ${ref} fails with this change${!now ? "" : bad.setup ? ". The test itself reads the same: what it shares with other tests was changed" : ", and the test was changed so that it passes"}.${said}`;
 }
 
+const onlyOld = (c: CriterionView): boolean => {
+  const bad = c.evidence.filter((e) => e.ok === false);
+  return bad.length > 0 && bad.every((e) => e.old && !e.setup) && c.evidence.some((e) => e.kind === "test" && !e.old && e.ok);
+};
+
 const lower = (s: string) => s.replace(/\.$/, "").replace(/^./, (x) => x.toLowerCase());
 
 function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion {
@@ -158,7 +164,7 @@ function criterionOf(r: ReqView, c: CriterionView, shots: Shot[]): AppCriterion 
     why = r.gone.length ? `${r.gone.join(", ")} is gone` : blocked ? blocked.text : modelOnly ? "a model's reading says it holds; nothing codeistory ran proves it yet" : stale ? "re-checking: the code changed since the test last ran" : reworded ? "reworded: its test hasn't run since" : c.verify === "test" ? "no test proves it yet" : c.verify === "screen" && shots.some((x) => x.source === "tests") ? "UI-test screenshots to judge: a model's reading (/codeistory:reqs) or yours" : c.verify === "screen" || c.verify === "api" ? "nothing captured from the running app yet" : "not checked yet";
   }
   const because = state === "broken" ? becauseOf(c) : undefined;
-  return { id: c.id, text: c.text, verify: c.verify, state, why, ...(because ? { because } : {}), proof };
+  return { id: c.id, text: c.text, verify: c.verify, state, why, ...(because ? { because } : {}), ...(state === "broken" && onlyOld(c) ? { retested: true } : {}), proof };
 }
 
 function reqOf(r: ReqView, shots: Shot[], sentBack: string | null = null): AppReq {
