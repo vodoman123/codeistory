@@ -181,7 +181,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     notCommitted: shared.length ? testsNotCommitted(repo, db) : [],
     base: { ref, branch },
     open: d.change?.open ?? 0,
-    openBefore: words.filter((w) => !w.agreed && !w.sentBack && !w.changed.length && !w.removed.length && !w.about.length).length,
+    openBefore: words.filter((w) => !w.agreed && !w.sentBack && (w.newAgreed || (!w.changed.length && !w.removed.length && !w.about.length))).length,
     as: who(repo),
     sentBack: d.change?.sentBack ?? 0,
     tickets: await askedIn(repo, db, d),
@@ -319,7 +319,7 @@ export function renderChange(v: ChangeView): string {
   if (v.meet.length) out.push("", "New here, and no test was found that tries the second after the first", ...v.meet.flatMap((m) => [`  ! ${m.reqs.map((r) => `${r.id} ${r.title}`).join(", then ")}`, `      ${m.first}, then ${m.then}, which reads what the first saves (${m.table}, ${m.at})`]));
   if (v.values.length) out.push("", "Values that changed in the code (they may not show on a screen)", ...v.values.flatMap((x) => [`  · ${valueLine(x)}  ${x.path}:${x.at}`, ...(x.used ? [`      used by ${x.used}`] : [])]));
   for (const w of v.words) {
-    out.push("", `${w.req.id} ${w.req.title}  (${w.agreed ? `words agreed` : w.sentBack ? `sent back: ${w.sentBack.note}` : "words waiting for an answer"}; ${provedText(w.req)})`);
+    out.push("", `${w.req.id} ${w.req.title}  (${w.agreed ? `words agreed` : w.newAgreed && !w.sentBack ? `what's new here is agreed; ${w.waiting.length} from before waiting` : w.sentBack ? `sent back: ${w.sentBack.note}` : "words waiting for an answer"}; ${provedText(w.req)})`);
     for (const t of w.twice) out.push(`  ! ${t}`);
     for (const e of w.elsewhere) out.push(`  ! ${e.line}`, ...e.changes.filter((c) => c.clash).map((c) => `      ${c.id} there: ${c.now ?? "(removed)"}`));
     for (const c of [...w.about.map((a) => ({ ...a, kind: "changed" })), ...w.changed]) out.push(`  ${c.id}${c.kind === "added" ? " (new)" : ""}: ${diffed(c.words)}`);

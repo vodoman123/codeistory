@@ -78,6 +78,7 @@ export interface AcceptView {
   about: { id: "Title" | "Outcome"; words: Word[] }[]; // when those changed
   removed: { id: string; text: string }[];
   unchanged: AppCriterion[];
+  newAgreed: boolean; // what's new here is agreed to; what was there before can still wait
   waiting: { id: string; words: Word[] }[]; // the same as on the base, where nobody agreed to them either: against what was last agreed
   sentBack: { at: string; note: string } | null;
 }
@@ -114,7 +115,7 @@ export async function acceptView(repo: string, db: DB, id: string, data?: { reqs
   const shown = new Set([...changed, ...removed, ...about].map((x) => x.id.toLowerCase()));
   const last = loadAgreed(repo).get(id)?.words ?? {}, words = wordsOf(req as unknown as Req);
   const waiting = req.unagreed.filter((k) => !shown.has(k.toLowerCase())).map((k) => ({ id: k === "title" ? "Title" : k === "outcome" ? "Outcome" : k, words: wordDiff(last[k] ?? "", words[k] ?? "") }));
-  return { req, base, about, changed, removed, unchanged: unchanged.filter((c) => !waiting.some((x) => x.id === c.id)), waiting, sentBack: sentBackOf(repo, db, id, req.hash) };
+  return { req, base, about, changed, removed, unchanged: unchanged.filter((c) => !waiting.some((x) => x.id === c.id)), waiting, newAgreed: shown.size > 0 && !!req.agreedBy && !req.unagreed.some((k) => shown.has(k.toLowerCase())), sentBack: sentBackOf(repo, db, id, req.hash) };
 }
 
 interface Sent {
@@ -201,7 +202,9 @@ export function askAgain(repo: string, id: string, question: string) {
 }
 
 /** `seen`: the words the person was looking at, so that agreeing is never to others. */
-export function accept(repo: string, db: DB, id: string, seen?: Pick<Req, "title" | "outcome"> & { criteria: { id: string; text: string }[] }) {
+/** `only`: the words agreed to, by criterion, "title" or "outcome"; the others go on waiting. */
+export function accept(repo: string, db: DB, id: string, seen?: Pick<Req, "title" | "outcome"> & { criteria: { id: string; text: string }[] }, only?: unknown) {
+  if (only !== undefined && !(Array.isArray(only) && only.length && only.every((k) => typeof k === "string"))) throw new UserError("only: the criteria agreed to");
   const r = loadReqs(repo).find((x) => x.id === id);
   if (seen && r && differing(wordsOf(seen as Req), wordsOf(r)).length) throw new UserError(`${id}'s words changed since you opened the page: reload it and read them again.`);
 
@@ -209,7 +212,7 @@ export function accept(repo: string, db: DB, id: string, seen?: Pick<Req, "title
   delete all[id];
   mkdirSync(join(repo, ".codeistory"), { recursive: true });
   writeFileSync(join(repo, SENT_FILE), JSON.stringify(all, null, 1));
-  return setStatus(repo, db, id, "confirmed");
+  return setStatus(repo, db, id, "confirmed", only as string[] | undefined);
 }
 
 // ---------------------------------------------------------------- outcome review on the PR (#70)

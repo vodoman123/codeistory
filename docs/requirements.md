@@ -141,6 +141,9 @@ more than one of them changed. Each is called by its pull request's title, or it
 Which rule, question and named state of a screen belongs to which is read from the branch or commit that had it first; squashed
 together, they read as one.
 
+Agree on a requirement covers what's new here. Rules that were on the main branch before, and that nobody agreed to, are folded
+beside it with a button of their own.
+
 Requirements this branch doesn't change, but that nobody has agreed to, are folded at the end and counted by themselves.
 Screens where exactly the same words changed are shown once, with the others a click away, and so are screens that barely
 changed; one answer can cover them all. More than two screens are shown small: open one to see it before and after, and to

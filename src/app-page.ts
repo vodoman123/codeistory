@@ -1066,6 +1066,8 @@ main{flex:1;min-height:0;display:flex}
   /** One requirement's words, before and after, with the proof there is. */
   function wordsCard(v, ref, broken, retested) {
     var r = v.req, w = el("div");
+    // only what the button is about: the rest goes on waiting
+    function agreeTo(ids) { return api("/api/reqs/" + r.id + "/accept", { only: ids ? ids.map(function (k) { return k === "Title" || k === "Outcome" ? k.toLowerCase() : k; }) : undefined, seen: { title: r.title, outcome: r.outcome, criteria: r.criteria.map(function (c) { return { id: c.id, text: c.text }; }) } }); }
     if (broken && broken.length) w.appendChild(el("p", "bad", broken.join(", ") + (broken.length === 1 ? " doesn't" : " don't") + " hold now: see the top of the page."));
     if (retested && retested.length) w.appendChild(el("p", "muted", retested.join(", ") + (retested.length === 1 ? "'s test was" : "' tests were") + " changed here: see the top of the page. Agree covers the new test too."));
     v.about.forEach(function (c) { w.appendChild(diffLine(c.id, c.words.length === 1 && c.words[0].op === "+" ? "New" : "Changed", c.words)); });
@@ -1091,15 +1093,21 @@ main{flex:1;min-height:0;display:flex}
       if (v.changed.length + v.removed.length + v.about.length) { box = el("details", "cwhy also"); box.appendChild(el("summary", null, many0 + " already on " + ref + " that nobody has agreed to")); w.appendChild(box); }
       else w.appendChild(el("p", "muted", "Not changed here: already on " + ref + ", and nobody has agreed to it as it is now."));
       v.waiting.forEach(function (c) { box.appendChild(diffLine(c.id, "Not agreed yet", c.words)); });
+      if (box !== w && r.of) {
+        var olds = el("button", "btn", v.waiting.length === 1 ? "Agree to this rule from before" : "Agree to these " + v.waiting.length + " from before");
+        olds.onclick = function () { olds.disabled = true; answered(agreeTo(v.waiting.map(function (c) { return c.id; })), "Agreed to " + many0 + " from before").then(null, function () { olds.disabled = false; }); };
+        box.appendChild(add(el("div", "answer"), olds));
+      }
     }
     if (!v.changed.length && !v.removed.length && !v.about.length && !v.waiting.length) w.appendChild(el("p", "muted", "Its words are the same as on " + ref + "."));
     else if (v.unchanged.length) w.appendChild(el("p", "muted", v.unchanged.map(function (c) { return c.id; }).join(", ") + " unchanged"));
-    var st = v.agreed ? "agreed" : v.sentBack ? "sent back" : "open";
+    // a test changed since is a reason to be asked again
+    var again = retested && retested.length, st = v.agreed && !again ? "agreed" : v.sentBack ? "sent back" : v.newAgreed && !again ? "agreed" : "open";
     if (v.sentBack) w.appendChild(el("div", "saidwas", "“" + v.sentBack.note + "”"));
     if (!r.of) { var none = el("p", "muted", "It doesn't say what it must do yet: "), go = el("a", null, "add a criterion"); go.href = "#r/" + r.id; w.appendChild(add(none, go, document.createTextNode(" to agree to it."))); return w; }
     var newN = v.changed.length + v.removed.length + v.about.length;
-    if (st === "open" && v.waiting.length && newN) w.appendChild(el("p", "muted", "Agree covers what's new here and the " + (v.waiting.length === 1 ? "rule" : v.waiting.length + " rules") + " from before, folded above."));
-    w.appendChild(answerRow("r " + r.id, st, v.agreed && r.agreedBy ? r.agreedBy.by + " on " + r.agreedBy.at.slice(0, 10) : "", function () { return answered(api("/api/reqs/" + r.id + "/accept", { seen: { title: r.title, outcome: r.outcome, criteria: r.criteria.map(function (c) { return { id: c.id, text: c.text }; }) } }), "Agreed to " + r.id); }, function (note) { return answered(api("/api/reqs/" + r.id + "/sendback", { note: note }), "Sent back to the agent"); }));
+    if (v.waiting.length && newN) w.appendChild(el("p", "muted", (st === "agreed" ? "You've agreed to what's new here. " : "Agree covers what's new here. ") + (v.waiting.length === 1 ? "The rule from before is folded above, with a button of its own." : "The " + v.waiting.length + " rules from before are folded above, with a button of their own.")));
+    w.appendChild(answerRow("r " + r.id, st, (v.agreed || v.newAgreed) && r.agreedBy ? r.agreedBy.by + " on " + r.agreedBy.at.slice(0, 10) : "", function () { return answered(agreeTo(newN && v.waiting.length ? v.changed.concat(v.removed, v.about).map(function (c) { return c.id; }) : null), "Agreed to " + r.id); }, function (note) { return answered(api("/api/reqs/" + r.id + "/sendback", { note: note }), "Sent back to the agent"); }));
     return w;
   }
   var changeAt = 0; // only the newest request draws
@@ -1158,7 +1166,7 @@ main{flex:1;min-height:0;display:flex}
       } else if (told.length + v.built.length > 1) {
         told.forEach(function (x) {
           var n = function (k) { return x.changed.filter(function (c) { return c.kind === k; }).length; }, sc = screensOf(x.req.id);
-          sayRules(jump(x.req.title, [n("added") ? many(n("added"), "new rule") : "", n("changed") ? many(n("changed"), "rule") + " reworded" : "", x.removed.length ? many(x.removed.length, "rule") + " removed" : "", sc ? many(sc, "screen") : "", x.agreed ? "words agreed" : x.sentBack ? "sent back" : "words waiting for you"].filter(Boolean).join(" · "), x.req.id), x.changed.filter(function (c) { return c.kind === "added"; }));
+          sayRules(jump(x.req.title, [n("added") ? many(n("added"), "new rule") : "", n("changed") ? many(n("changed"), "rule") + " reworded" : "", x.removed.length ? many(x.removed.length, "rule") + " removed" : "", sc ? many(sc, "screen") : "", x.agreed || x.newAgreed ? "words agreed" : x.sentBack ? "sent back" : "words waiting for you"].filter(Boolean).join(" · "), x.req.id), x.changed.filter(function (c) { return c.kind === "added"; }));
         });
       }
       if (short.childNodes.length) {
@@ -1299,9 +1307,9 @@ main{flex:1;min-height:0;display:flex}
       if (oldScreens.length) { section("Changed, under words from before this branch", "What asks for these screens isn't new here, and nobody has agreed to it."); putScreens(oldScreens); }
       function idsOf(f) { return v.broken.filter(f).reduce(function (a, b) { return a.concat(b.ids); }, []); }
       function reqPart(x, items, head) {
-        var changedTests = idsOf(function (b) { return b.retested && b.req === x.req.id; }), asksFirst = x.agreed ? [] : firsts.filter(function (o) { return o.req === x.req.id; });
+        var changedTests = idsOf(function (b) { return b.retested && b.req === x.req.id; }), asksFirst = x.agreed || x.newAgreed ? [] : firsts.filter(function (o) { return o.req === x.req.id; });
         if (head) { var h = el("h3", "part", x.req.title); h.dataset.at = x.req.id; h.appendChild(el("span", "muted", " " + x.req.id + " · " + (x.req.of ? testedSays(x.req, changedTests) : "New"))); w.appendChild(h); }
-        else section(x.req.id + " " + x.req.title, (x.req.of ? testedSays(x.req, changedTests) : "New") + (x.agreed ? "" : " · its words are waiting for you"), null, x.req.id);
+        else section(x.req.id + " " + x.req.title, (x.req.of ? testedSays(x.req, changedTests) : "New") + (x.agreed || x.newAgreed ? "" : " · its words are waiting for you"), null, x.req.id);
         x.twice.forEach(function (t) { w.appendChild(el("div", "banner", t)); });
         x.elsewhere.forEach(function (e) {
           var bn = el("div", "banner"), tx = el("div", null, e.line); bn.appendChild(tx); bn.style.display = "block";
