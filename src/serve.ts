@@ -170,6 +170,13 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         if (!/^[\w.-]+\.(png|jpe?g)$/i.test(name) || !existsSync(p)) return send(res, 404, "text/plain", "not found");
         return send(res, 200, TYPES[extname(p).toLowerCase()] ?? "image/jpeg", readFileSync(p));
       }
+      if (req.method === "GET" && url.pathname.startsWith("/answered/")) {
+        // a screen as it was when a person answered it
+        const name = url.pathname.slice("/answered/".length);
+        const p = join(repo, ".codeistory", "answered", name);
+        if (!/^[0-9a-f]+\.(png|jpe?g)$/i.test(name) || !existsSync(p)) return send(res, 404, "text/plain", "not found");
+        return send(res, 200, TYPES[extname(p).toLowerCase()] ?? "image/jpeg", readFileSync(p));
+      }
       if (req.method === "GET" && url.pathname === "/api/questions") {
         // the import flow's clarify step: open questions, and the work earlier answers created
         const Q = await import("./questions.ts");

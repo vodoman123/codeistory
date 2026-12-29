@@ -154,6 +154,8 @@ export function copyRepo(repo: string, copy: string) {
     filter: (from) => {
       const rel = from.slice(repo.length + 1);
       if (rel === ".codeistory") return false;
+      // a build's cache remembers where things were: in a copy it points at nothing
+      if (/(^|[\\/])(\.next[\\/]cache|node_modules[\\/]\.cache)$/.test(rel)) return false;
       const st = lstatSync(from);
       // a worktree's .git is a file that points back at the real repo: git commands in the copy would change it
       if (rel.split(sep).at(-1) === ".git" && !st.isDirectory()) return false;

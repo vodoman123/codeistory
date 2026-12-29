@@ -145,6 +145,8 @@ function sh(cmd: string, cwd: string): Promise<{ code: number; out: string }> {
   });
 }
 
+const lastSaid = (out: string) => out.trim().split("\n").map((l) => l.trim()).filter((l) => l && !/^at /.test(l)).slice(-3).join(" ").slice(0, 300);
+
 /** Run these tests (file + name), suite by suite, and read their results. */
 export async function runTests(repo: string, db: DB, tests: { file: string; name: string }[]): Promise<{ ran: number; note: string | null; results: TestResult[] }> {
   if (!tests.length) return { ran: 0, note: null, results: [] };
@@ -168,12 +170,19 @@ export async function runTests(repo: string, db: DB, tests: { file: string; name
     const gradleTests = mine.map((t) => `--tests ${q(`*${t.name.replace(/`/g, "")}`)}`).join(" ");
     const fill = (c: string) => c.replace(/\{files\}/g, files.map(q).join(" ")).replace(/\{names\}/g, q(joined)).replace(/\{junit\}/g, q(junit)).replace(/\{xcresult\}/g, q(xcresult)).replace(/\{only-testing\}/g, onlyTesting).replace(/\{gradle-tests\}/g, gradleTests);
     const cwd = join(repo, s.cwd);
-    if (s.before) await sh(fill(s.before), cwd);
+    rmSync(junit, { force: true }); // an old report would be read as this run's
+    const first = s.before ? await sh(fill(s.before), cwd) : null;
+    if (first?.code) {
+      // tests run on what an earlier build left would say nothing about this code
+      notes.push(`"before" in ${TESTS_FILE} failed (exit ${first.code}), so no test was run: ${lastSaid(first.out)}`);
+      if (s.after) await sh(fill(s.after), cwd);
+      continue;
+    }
     const r = await sh(fill(s.run), cwd);
     if (s.after) await sh(fill(s.after), cwd);
     const report = existsSync(junit) ? junit : existsSync(xcresult) ? xcresult : null;
     if (!report) {
-      notes.push(`${s.kind} in ${s.root} wrote no report (exit ${r.code}): ${r.out.trim().split("\n").slice(-2).join(" ").slice(0, 200)}`);
+      notes.push(`${s.kind} in ${s.root} wrote no report (exit ${r.code}): ${lastSaid(r.out)}`);
       continue;
     }
     results.push(...readJunit(repo, [report], db));

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { renderChange } from "../src/change.ts";
 import * as R from "../src/reqs.ts";
 import { change } from "./helpers/screens.ts";
 import { noBrowser, open } from "./helpers/browser.ts";
@@ -97,6 +98,87 @@ test("page: what you send back or decide is the builder's to finish, and never r
     await p.click(".settle .link", "Something you sent back");
     assert.ok(await p.run('(() => { const y = document.querySelector(\'[data-at="todo"]\').getBoundingClientRect().top; return y >= 0 && y < innerHeight; })()'), "it goes where it's listed");
     assert.match(await p.text(".banner"), /You sent back \/remove, which these rules are about/);
+  } finally {
+    await p.close();
+  }
+});
+
+test("page: what you sent back comes first once it's different, beside how it was, with one button that says it's right", { skip: noBrowser() }, async () => {
+  const s = await change();
+  s.edit(s.REQ, "answers 403", "answers 403 now");
+  s.edit("pages/remove.tsx", "<p>", "<p>New. ");
+  await s.index();
+  s.shoot({ "/remove": [null, 90] });
+  await s.decide("/remove", "sent back", "Say why");
+  assert.deepEqual((await s.view()).back, [], "nothing came back yet");
+  s.edit("pages/remove.tsx", "New. ", "Because. ");
+  await s.index();
+  s.shoot({ "/remove": [null, 160] });
+  const v = await s.view();
+  assert.deepEqual(v.back.map((b) => [b.kind, b.name, b.asked, !!b.picture]), [["screen", "/remove", ["Say why"], true]]);
+  assert.match(renderChange(v), /Back to check, by whoever answered it before\n {2}\? \/remove .* sent it back, and it's different now\n {6}asked for: “Say why”/);
+  const p = await open(s.dir, "#change");
+  try {
+    await p.wait("the page", READY);
+    assert.match(await p.text(".settle"), /^Back for you to check \/remove .* sent it back, and it's different now\. “Say why” Nothing else here is marked/);
+    await p.click(".settle .link", "/remove");
+    assert.match(await p.text(".chg[data-screen]"), /When you answered Now/);
+    assert.ok(await p.run('[...document.querySelectorAll(".chg[data-screen] img")].length === 2'));
+    await p.wait("both pictures", '[...document.querySelectorAll(".chg[data-screen] img")].every((i) => i.complete && i.naturalWidth > 0)');
+    await p.click(".chg[data-screen] button", "Yes, it's right now");
+    await p.wait("the answer", '!/Back for you/.test(document.querySelector(".settle").innerText)');
+    const after = await s.view();
+    assert.deepEqual([after.screens.items[0].state, after.screens.items[0].asks, after.todos.filter((t) => !t.done), after.back], ["agreed", [], [], []]);
+  } finally {
+    await p.close();
+  }
+});
+
+test("page: agreeing while what you asked for is still to do says so, and keeps it on the list", { skip: noBrowser() }, async () => {
+  const s = await change();
+  s.edit(s.REQ, "answers 403", "answers 403 now");
+  s.edit("pages/remove.tsx", "<p>", "<p>New. ");
+  await s.index();
+  s.shoot({ "/remove": [10, 90] });
+  await s.decide("/remove", "sent back", "Say why");
+  s.edit("pages/remove.tsx", "New. ", "Because. ");
+  await s.index();
+  s.shoot({ "/remove": [10, 160] });
+  const p = await open(s.dir, "#change");
+  try {
+    await p.wait("the page", READY);
+    await p.click(".chg[data-screen] button", "Agree, but that's still to do");
+    await p.wait("the answer", '/Still to do: “Say why”/.test(document.querySelector(".chg[data-screen]").innerText)');
+    assert.deepEqual((await s.view()).screens.items.map((i) => [i.state, i.asks]), [["agreed", ["Say why"]]]);
+  } finally {
+    await p.close();
+  }
+});
+
+test("page: rules that came after you agreed to the rest are told apart, and shown against what you agreed to", { skip: noBrowser() }, async () => {
+  const s = await change();
+  s.edit(s.REQ, "answers 403", "answers 403 now");
+  await s.index();
+  s.using((db) => R.setStatus(s.dir, db, "R-001", "confirmed"));
+  assert.deepEqual((await s.view()).back, []);
+  s.edit(s.REQ, "answers 403 now", "answers 403 at once");
+  s.edit(s.REQ, "\n- **A1**", "\n- **A9** Deleting twice answers 404.\n  - verify: test\n- **A1**");
+  await s.index();
+  // the one that was agreed is shown against what was agreed, not against the main branch
+  const twice = (await s.view()).words[0].since;
+  assert.deepEqual(twice.map((x) => [x.id, x.reworded]), [["A9", false], ["A1", true]]);
+  assert.deepEqual(twice[1].words.filter((x) => x.op !== "=").map((x) => x.op + x.t.trim()), ["-now", "+at once"]);
+  s.edit(s.REQ, "answers 403 at once", "answers 403 now");
+  await s.index();
+  const v = await s.view();
+  assert.deepEqual(v.words[0].since.map((x) => [x.id, x.reworded]), [["A9", false]]);
+  assert.deepEqual(v.back.map((b) => [b.kind, b.at, b.why]), [["words", "R-001", "New or reworded since it was agreed: A9"]]);
+  const p = await open(s.dir, "#change");
+  try {
+    await p.wait("the page", READY);
+    assert.match(await p.text(".change"), /You agreed to these rules before\. What's new or reworded since then: A9\. The rest is as you agreed to it\./);
+    assert.match(await p.text(".chg.rule .tag2"), /New since you agreed/);
+    assert.match(await p.text(".chg.rule .tag2"), /Agreed before/);
   } finally {
     await p.close();
   }

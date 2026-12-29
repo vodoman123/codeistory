@@ -382,3 +382,22 @@ test("proved: what a failed test said is put in plain words, or left out", () =>
   assert.equal(inWords("Expected values to be strictly equal: 200 !== 403"), "It got 200, where 403 was expected.");
   for (const said of ["Expected values to be strictly deep-equal:+ actual - expected  [-   4,    0,+   0  ]", "The input did not match the regular expression /^a+(b|c)\\d/. Input:''", "boom", undefined]) assert.equal(inWords(said), null);
 });
+
+test("proved: when the build before the tests fails, no test is run on what's left of an older one, and what was known is kept", async () => {
+  const s = await shop();
+  s.git("checkout", "-qb", "x");
+  s.edit("test/items.test.js", "403);", "403); // same");
+  s.edit("test/items.test.js", '"bob", "ann-1"', '"eve", "ann-1"');
+  await s.index();
+  s.run();
+  s.read();
+  assert.deepEqual([(await mainTests(s)).passed, s.a1().state], [1, "verified"]);
+  const kept = readFileSync(join(s.dir, ".codeistory/base-results.json"), "utf8");
+  const suites = JSON.parse(readFileSync(join(s.dir, "codeistory.tests.json"), "utf8"));
+  suites.suites[0].before = "echo Module not found: react && exit 3";
+  s.write("codeistory.tests.json", JSON.stringify(suites));
+  const r = await mainTests(s);
+  assert.equal(r.ran, 0);
+  assert.match(r.note!, /"before" in codeistory\.tests\.json failed \(exit 3\), so no test was run: Module not found: react/);
+  assert.equal(readFileSync(join(s.dir, ".codeistory/base-results.json"), "utf8"), kept);
+});

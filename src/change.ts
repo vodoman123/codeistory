@@ -16,7 +16,7 @@ import { todos, type Todo } from "./questions.ts";
 import { meetings, type Meeting } from "./meet.ts";
 import { grouped, type Grouped } from "./asks.ts";
 import { settledByTests, sharedCode, sharedSays, notTried, type Shared } from "./shared.ts";
-import { who } from "./agreed.ts";
+import { answeredSince, who } from "./agreed.ts";
 import { setupLine, setupOf, type Setup } from "./basetests.ts";
 import { settle } from "./reviewed.ts";
 import { bodyOf } from "./testbody.ts";
@@ -55,6 +55,16 @@ export interface ChangeView {
   decided: { req: string; title: string; question: string; answer: string | null; by: string; at: string; rules: string[]; says: string[]; todo: Todo | null }[]; // what a person said to what was left open: here, or still to build
   todos: Todo[]; // what was sent back and isn't done, and its tickets
   settle: Settle[]; // what has to be settled before it goes out
+  back: Back[]; // answered before, and different since: to look at first
+}
+/** Something a person answered on this branch that came back changed, so it's theirs to look at again. */
+export interface Back {
+  kind: "screen" | "api" | "words";
+  at: string; // a screen's or an endpoint's subject, or a requirement's id
+  name: string;
+  why: string;
+  asked: string[]; // what they had asked for, in their words
+  picture: string | null; // how it looked when they answered, on the machine they answered on
 }
 /** Something to settle before it goes out, and the part of the page it's in. */
 export interface Settle {
@@ -64,8 +74,10 @@ export interface Settle {
 }
 
 /** Only what's known to be wrong, unfinished or marked by its builder: that nobody has agreed yet isn't one of them. */
-export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "sentBack" | "leftOpen" | "stored">): Settle[] {
+export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "sentBack" | "leftOpen" | "stored"> & { todos?: Todo[] }): Settle[] {
   const n = (k: number, one: string, more: string) => (k === 1 ? one : more.replace("#", String(k)));
+  // which one, when there's one: a count can't be weighed
+  const quoted = (some: (string | null | undefined)[]) => (some.length === 1 && some[0] ? `: “${some[0].length > 160 ? `${some[0].slice(0, 160).replace(/\s+\S*$/, "")}…` : some[0]}”` : "");
   const rules = (some: ChangeView["broken"]) => some.reduce((a, b) => a + Math.max(b.ids.length, 1), 0);
   const kinds: [Settle["who"], number, string, string, Settle["at"]][] = [
     ["you", rules(v.broken.filter((b) => b.retested)), "An agreed rule's test was changed: does the new test still check it?", "# agreed rules' tests were changed: do the new tests still check them?", "retested"],
@@ -74,8 +86,8 @@ export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "s
     ["builder", rules(v.broken.filter((b) => !b.fresh && !b.retested)), "A rule agreed before doesn't hold now", "# rules agreed before don't hold now", "broken"],
     ["builder", rules(v.broken.filter((b) => b.fresh && !b.retested)), "A new rule doesn't work yet", "# new rules don't work yet", "fresh"],
     ["builder", v.tried.filter((t) => t.status === "fail").length, "A test that tries the features together fails", "# tests that try the features together fail", "meet"],
-    ["builder", v.decided.filter((x) => x.todo && !x.todo.done).length, "Something you decided isn't built yet", "# things you decided aren't built yet", "decided"],
-    ["builder", v.sentBack, "Something you sent back isn't put right yet", "# things you sent back aren't put right yet", "todo"],
+    ["builder", v.decided.filter((x) => x.todo && !x.todo.done).length, `Something you decided isn't built yet${quoted(v.decided.filter((x) => x.todo && !x.todo.done).map((x) => x.answer))}`, "# things you decided aren't built yet", "decided"],
+    ["builder", v.sentBack, `Something you sent back isn't put right yet${quoted((v.todos ?? []).filter((t) => !t.done).map((t) => t.text))}`, "# things you sent back aren't put right yet", "todo"],
   ];
   return kinds.filter(([, k]) => k > 0).map(([who, k, one, more, at]) => ({ what: n(k, one, more), at, who }));
 }
@@ -205,7 +217,26 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     decided,
     todos: work.filter((t) => !t.decided).filter((t) => !t.done || (t.about && ![...screens.items, ...api.items].some((i) => i.subject === t.about!.subject))),
   };
-  return { ...view, settle: toSettle(view) };
+  return { ...view, settle: toSettle(view), back: comeBack(repo, sha, view) };
+}
+
+/** What a person answered on this branch and isn't as it was then: what they asked for first, then what they had agreed to. */
+function comeBack(repo: string, sha: string, v: Pick<ChangeView, "screens" | "api" | "words" | "decided">): Back[] {
+  const said = answeredSince(repo, sha);
+  const one = (kind: "screen" | "api", i: { subject: string; state: string; asks: string[] }, name: string): Back[] => {
+    const was = said.get(`${kind} ${i.subject}`);
+    if (i.state !== "open" || !was || (was.decision === "sent back" && !i.asks.length)) return [];
+    const picture = kind === "screen" && was.after ? [".png", ".jpg", ".jpeg"].map((x) => was.after + x).find((f) => existsSync(join(repo, ".codeistory", "answered", f))) ?? null : null;
+    return [{ kind, at: i.subject, name, why: was.decision === "sent back" ? `${was.by} sent it back, and it's different now` : `${was.by} agreed to it, and it changed since`, asked: i.asks, picture }];
+  };
+  const words = v.words.filter((w) => !w.agreed && !w.newAgreed && !w.sentBack).flatMap((w): Back[] => {
+    const built = v.decided.filter((x) => x.req === w.req.id && x.answer && x.todo?.done);
+    if (!built.length && !w.since.length) return [];
+    const ids = w.since.map((x) => x.id).join(", ");
+    return [{ kind: "words", at: w.req.id, name: `${w.req.id} ${w.req.title}`, why: [built.length ? "what was decided is built" : "", ids ? `new or reworded since it was agreed: ${ids}` : ""].filter(Boolean).join("; ").replace(/^./, (c) => c.toUpperCase()), asked: built.map((x) => x.answer!), picture: null }];
+  });
+  const all = [...(v.screens.state === "ready" ? v.screens.items.flatMap((i) => one("screen", i, i.called ?? i.screen)) : []), ...v.api.items.flatMap((i) => one("api", i, i.endpoint)), ...words];
+  return all.sort((a, b) => Number(!a.asked.length) - Number(!b.asked.length));
 }
 
 /** Straight on the main branch: note what the answers were about, and once nothing is open, compare the next change with this. */
@@ -293,7 +324,8 @@ const diffed = (words: { t: string; op: string }[]) => words.map((x) => (x.op ==
 export function renderChange(v: ChangeView): string {
   const out = [`${v.base.branch && v.base.ref.startsWith(`${v.base.branch} as of`) ? `What changed on ${v.base.branch} since ${v.base.ref.replace(`${v.base.branch} as of `, "")}` : `What this branch changes, compared with ${v.base.ref}`}: ${v.open ? `${v.open} to answer${v.openBefore ? `, ${v.openBefore} about words already on ${v.base.ref}` : ""}` : "nothing waiting for an answer"}${v.decided.some((x) => x.todo && !x.todo.done) ? `; ${v.decided.filter((x) => x.todo && !x.todo.done).length} decided and not built yet` : ""}${v.sentBack ? `; ${v.sentBack} sent back, for the agent to put right` : v.todos.length ? `; ${v.todos.length} still to put right from before (under To do)` : ""}${v.screens.state === "stale" ? "; the pictures are old" : ""}`, ...(v.tickets ? [ticketsLine(v)] : [])];
   for (const [who, title] of [["you", "For you to settle before it goes out"], ["builder", "Not finished yet, for whoever builds it"]] as const) if (v.settle.some((x) => x.who === who)) out.push("", title, ...v.settle.filter((x) => x.who === who).map((x) => `  ! ${x.what}`));
-  if (!v.settle.length) out.push("", "Nothing here is marked as having to be settled before it goes out");
+  if (v.back.length) out.push("", "Back to check, by whoever answered it before", ...v.back.flatMap((b) => [`  ? ${b.name}  ${b.why}`, ...b.asked.map((t) => `      asked for: “${t}”`)]));
+  if (!v.settle.length) out.push("", `Nothing ${v.back.length ? "else " : ""}here is marked as having to be settled before it goes out`);
   const screen = (i: ScreenItem) => {
     return [`  ${mark(i.state)} ${named(i)}  ${i.what}; ${said(i)}`, ...(i.dataOnly ? [ONLY_DATA] : [...saysNow(i), ...(i.dataCame.length ? [`Now says, with the new demo data: ${i.dataCame.slice(0, 6).map((x) => `“${x}”`).join(", ")}${i.dataCame.length > 6 ? ` and ${i.dataCame.length - 6} more` : ""}`] : [])]).map((l) => `      ${l}`)].join("\n");
   };
