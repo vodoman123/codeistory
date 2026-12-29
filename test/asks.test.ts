@@ -83,8 +83,8 @@ test("asks: two features that reword one requirement: it's shown under the one t
   commit("both");
   const g = group()!;
   assert.deepEqual(g.asks, [
-    { title: "The cart adds up", reqs: ["R-101"], also: [] },
-    { title: "The cart can be emptied", reqs: ["R-104"], also: [{ req: "R-101", criteria: ["A4"] }] },
+    { title: "The cart adds up", rules: ["R-101/A2", "R-101/A3"], reqs: ["R-101"], also: [] },
+    { title: "The cart can be emptied", rules: ["R-101/A4", "R-104/title", "R-104/outcome", "R-104/A1"], reqs: ["R-104"], also: [{ req: "R-101", criteria: ["A4"] }] },
   ]);
 });
 

@@ -47,7 +47,7 @@ export interface ChangeView {
   by: Grouped | null; // what was asked for, when it's more than one thing
   tried: { name: string; status: string | null }[]; // tests written once the features were put together
   apiLine: string;
-  decided: { req: string; title: string; question: string; answer: string | null; by: string; at: string; rules: string[]; todo: Todo | null }[]; // what a person said to what was left open: here, or still to build
+  decided: { req: string; title: string; question: string; answer: string | null; by: string; at: string; rules: string[]; says: string[]; todo: Todo | null }[]; // what a person said to what was left open: here, or still to build
   todos: Todo[]; // what was sent back and isn't done, and its tickets
 }
 
@@ -85,6 +85,15 @@ function triedTogether(repo: string, shared: Shared[]): ChangeView["tried"] {
   return names.map((t) => ({ name: t.name.replace(/^(?:R-\d+(?:\/A\d+)?[\s:,]*)+/, ""), status: ran.find((r) => r.name === t.name || r.name.endsWith(` ${t.name}`))?.status ?? null }));
 }
 
+/** An ask made of nothing but what a person decided since: every rule it adds is one an answer names. */
+function withDecided(by: Grouped | null, words: ChangeView["words"], decided: ChangeView["decided"]): Grouped | null {
+  if (!by) return null;
+  const named = new Set(decided.flatMap((d) => d.rules.map((k) => (k.includes("/") ? k : `${d.req}/${k}`))));
+  return { ...by, asks: by.asks.map((a) => {
+    const added = [...a.rules].filter((k) => { const [id, c] = k.split("/"); return words.find((w) => w.req.id === id)?.changed.some((x) => x.id === c && x.kind === "added"); });
+    return { ...a, decided: added.length > 0 && added.every((k) => named.has(k)) };
+  }) };
+}
 const RETESTED = "Agreed, and its test was changed: does the new test still check it?";
 export const changeView = (repo: string, db: DB, data?: AppData): Promise<ChangeView> => gitlog.oneLook(() => viewOf(repo, db, data));
 async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView> {
@@ -111,7 +120,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     return r.decided!.flatMap((line) => {
       const x = readDecided(line);
       const todo = (x?.answer && work.find((t) => t.req === r.id && t.decided?.question === x.question)) || null;
-      return x && (!before.includes(`- ${line}`) || (todo && !todo.done)) ? [{ req: r.id, title: r.title, ...x, todo }] : [];
+      return x && (!before.includes(`- ${line}`) || (todo && !todo.done)) ? [{ req: r.id, title: r.title, ...x, says: x.rules.flatMap((k) => { const [rid, cid] = k.includes("/") ? k.split("/") : [r.id, k]; return d.reqs.find((q) => q.id === rid)?.criteria.find((c) => c.id === cid)?.text ?? []; }), todo }] : [];
     });
   });
   return {
@@ -132,7 +141,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     setup: ((s) => s && { ...s, line: setupLine(s, ref) })(setupOf(repo, db, baseOf(repo))),
     shared: shared.map((x) => ({ ...x, sides: x.sides.map((s, i) => ({ id: s[0].id, name: `${x.names[i]} (${s.map((r) => r.id).join(", ")})` })), line: sharedSays(x), tried: settledByTests(x), missed: notTried(x) })),
     meet: meetings(repo, db, api.items.filter((i) => i.verdict === "new").map((i) => ({ endpoint: i.endpoint, reqs: d.reqs.filter((r) => i.names.some((n) => r.flows.some((f) => f.name === n))).map((r) => r.id) }))).map((m) => ({ ...m, reqs: m.reqs.map((id) => ({ id, title: d.reqs.find((r) => r.id === id)?.title ?? "" })) })),
-    by: grouped(repo, sha, d.reqs.filter(inChange), screens.items),
+    by: withDecided(grouped(repo, sha, d.reqs.filter(inChange), screens.items), words, decided),
     tried: triedTogether(repo, shared),
     apiLine: apiLine(api),
     decided,
@@ -248,7 +257,7 @@ export function renderChange(v: ChangeView): string {
   for (const [title, some] of [["To decide before it goes out", v.leftOpen.filter((x) => x.first)], ["Left open by whoever built it, for a person to decide", v.leftOpen.filter((x) => !x.first)]] as const) if (some.length) out.push("", title, ...some.map((x) => `  ${x.first ? "!" : "?"} ${x.req} ${x.says}`));
   if (v.setup) out.push("", "Tests that pass only with a changed setup", `  ! ${v.setup.line}`, ...v.setup.tests.map((t) => `      ${t.name}${t.said ? `. It stopped at: ${t.said}` : ""}`));
   if (v.tried.length) out.push("", "Tried together, since they were put together", ...v.tried.map((t) => `  ${t.status === "fail" ? "✗" : t.status === "pass" ? "✓" : "?"} ${t.name}${t.status && t.status !== "fail" ? "" : t.status ? "  fails" : "  not run yet"}`));
-  if (v.shared.length) out.push("", "Two features changed the same code: what happens when both apply?", ...v.shared.flatMap((x) => [`  ${x.tried ? "·" : "!"} ${x.sides.map((s) => s.name).join(" and ")}`, `      ${x.line}`, ...x.fns.map((f) => `      ${f.name}  ${f.at}${f.flows.length ? `  on the way of ${f.flows.slice(0, 4).join(", ")}${f.flows.length > 4 ? ` and ${f.flows.length - 4} more` : ""}` : ""}`)]));
+  if (v.shared.length) out.push("", "Two features changed the same code: what happens when both apply?", ...v.shared.flatMap((x) => [`  ${x.tried || !x.since ? "·" : "!"} ${x.sides.map((s) => s.name).join(" and ")}`, `      ${x.line}`, ...x.fns.map((f) => `      ${f.name}  ${f.at}${f.flows.length ? `  on the way of ${f.flows.slice(0, 4).join(", ")}${f.flows.length > 4 ? ` and ${f.flows.length - 4} more` : ""}` : ""}`)]));
   if (v.meet.length) out.push("", "New here, and no test was found that tries the second after the first", ...v.meet.flatMap((m) => [`  ! ${m.reqs.map((r) => `${r.id} ${r.title}`).join(", then ")}`, `      ${m.first}, then ${m.then}, which reads what the first saves (${m.table}, ${m.at})`]));
   if (v.values.length) out.push("", "Values that changed in the code (they may not show on a screen)", ...v.values.flatMap((x) => [`  · ${valueLine(x)}  ${x.path}:${x.at}`, ...(x.used ? [`      used by ${x.used}`] : [])]));
   for (const w of v.words) {

@@ -10,6 +10,8 @@ import { asksOf } from "./shared.ts";
 export interface Ask {
   title: string;
   reqs: string[]; // the requirements shown under it: the ones it rewords more than the others do
+  rules: string[]; // every criterion it rewords or adds: "R-001/A2"
+  decided?: boolean; // made only of what a person decided since
   also: { req: string; criteria: string[] }[]; // what it rewords in one that's shown under another
 }
 export interface Grouped {
@@ -31,6 +33,7 @@ export function grouped(repo: string, base: string, reqs: { id: string; file: st
   }
   const asks = found.asks.map((a, i) => ({
     title: a.title,
+    rules: a.reqs.flatMap((r) => r.criteria.map((c) => `${r.id}/${c}`)),
     reqs: a.reqs.filter((r) => home.get(r.id) === i).sort((x, y) => y.criteria.length - x.criteria.length).map((r) => r.id),
     also: a.reqs.filter((r) => home.has(r.id) && home.get(r.id) !== i).map((r) => ({ req: r.id, criteria: r.criteria })),
   }));
