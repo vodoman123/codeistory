@@ -25,6 +25,7 @@ cis shots                                 # screenshots of pages and responses o
 cis journeys                              # what people do from start to finish, clicked through with a picture of each step
 cis before-after                          # what a change does to the screens, side by side
 cis change                               # the words, screens and API answers this branch changes, who asked, and what needs an answer
+cis change --explain "free until 48 hours" # the same in a few plain sentences, written by your own Claude Code
 cis launch                                # a launch readiness review per deployable app, drafted from the code
 cis reqs                                  # requirements: flows covered, criteria verified, drift
 cis reqs import                           # two-way sync with the trackers you use (found, no config)

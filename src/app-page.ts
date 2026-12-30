@@ -196,6 +196,7 @@ main{flex:1;min-height:0;display:flex}
 .change h2.bad{color:var(--red)}
 .change .chg{margin-top:20px}.change .chg.rule{margin-top:14px}.change .chg.rule .link{font-size:12.5px;color:var(--text-3)}.chips[hidden]{display:none}
 .code{margin-top:14px}.codefile{margin:12px 0 18px}.codehead{margin-bottom:6px;overflow-wrap:anywhere}.codelines{border-collapse:collapse;width:100%;margin:0 0 8px;border:1px solid var(--line);font:12px/1.6 ui-monospace,Menlo,monospace}.codelines td{padding:0 8px;vertical-align:top}.codelines .ln{color:var(--text-3);text-align:right;width:1%;user-select:none}.codelines .op{width:1%;padding:0;user-select:none}.codelines .src{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}.codelines .came{background:color-mix(in srgb,var(--green) 11%,transparent)}.codelines .went{background:color-mix(in srgb,var(--red) 10%,transparent)}.tdiff{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.6;margin:6px 0}.tdiff del,.tdiff ins{display:block;text-decoration:none;background:none}.tdiff del{color:var(--red)}.tdiff ins{color:var(--green)}
+.inwords{margin:12px 0;padding:14px 18px;border:1px solid var(--line);border-radius:10px;line-height:1.55}.inwords p{margin:8px 0}.inwords ul{margin:8px 0;padding-left:20px}.inwords .warn{color:var(--red)}.inwords label{display:block;margin:2px 0 8px;font-weight:600}.inwords .note{display:block;margin:0;width:100%;resize:vertical}.inwords .send{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:10px}.inwords .send .cwhy{flex:1 1 280px}.inwords summary{cursor:pointer}
 .settle{margin:18px 0 6px;padding:14px 18px;border:1px solid var(--line);border-radius:10px}.settle ol{margin:8px 0;padding-left:20px;line-height:1.7}.settle .link{text-align:left}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;margin-top:16px}.tile{display:flex;flex-direction:column;gap:3px;text-align:left;padding:0 0 10px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:none;font:inherit;font-size:13px;color:inherit;cursor:pointer}.tile[aria-expanded=true]{outline:2px solid var(--accent)}.tile.done{opacity:.65}.tile b,.tile .cwhy{padding:0 10px}.tpic{display:block;aspect-ratio:1/.62;overflow:hidden;border-bottom:1px solid var(--line);margin-bottom:6px}.tpic img{width:100%;height:100%;object-fit:cover;object-position:top;display:block}
 .short{list-style:none;margin:16px 0 0;padding:0;font-size:14px}.short li{padding:4px 0}
@@ -1258,6 +1259,38 @@ main{flex:1;min-height:0;display:flex}
   var changeAt = 0; // only the newest request draws
   var tileAt = {}, tileOpen = {}, lookedAt = {}; // which small pictures are open, and which were opened, as they are now
   var techOpen = false, oldOpen = false; // the folded parts, as they were left
+  var asking = null; // what's typed as asked for, kept while the page is drawn again
+  var wording = false;
+  /** The change in a few plain sentences, written by the person's own Claude Code when they ask for it. */
+  function inWords(v) {
+    var x = v.explained, l = x.last, b = el("div", "inwords"), t = (v.tickets || []).map(function (k) { return k.title; }).filter(Boolean).join("; ");
+    if (l) {
+      b.appendChild(el("b", null, l.old ? "In plain words, before the latest changes" : "In plain words"));
+      var ul = null;
+      (l.old ? "" : l.text).split("\n").forEach(function (s) {
+        s = s.replace(/\*\*/g, "").trim(); if (!s) { ul = null; return; }
+        if (/^[-•] /.test(s)) { if (!ul) { ul = el("ul"); b.appendChild(ul); } ul.appendChild(el("li", null, s.slice(2))); } else { ul = null; b.appendChild(el("p", null, s)); }
+      });
+      if (l.old) b.appendChild(el("p", "muted", "The change is different now, so what was written isn't shown. Write it again to read about the change as it is."));
+      else {
+        if (l.unfound.length) b.appendChild(el("p", "warn", "Check this: it quotes words that weren't in what it was given: “" + l.unfound.join("”, “") + "”."));
+        b.appendChild(el("p", "cwhy", "Written by AI from what's listed on this page. It can be wrong or miss something: what's below is what was found, and your answers go there."));
+      }
+    }
+    var reading = v.api.state === "old"; // the page is drawn again once it's read
+    var d = el(l && !l.old ? "details" : "div", "ask"), i = el("textarea", "note"), go = el("button", "btn sm", wording ? "Writing…" : reading ? "Reading the change…" : l ? "Write it again" : "Say it in plain words");
+    if (d.tagName === "DETAILS") { d.open = wording; d.appendChild(el("summary", "muted", "Write it again")); }
+    if (!x.claude) { if (!l) { b.appendChild(el("span", "muted", "With Claude Code installed, this page can also say the change in plain words.")); return b; } return b; }
+    i.rows = 2; i.id = "asked-for"; i.value = asking !== null ? asking : l ? l.asked : t; i.oninput = function () { asking = i.value; }; i.disabled = wording; go.disabled = wording || reading;
+    var lb = el("label", null, "What did you ask for? In your own words, so it can tell you what you didn't"); lb.htmlFor = i.id;
+    go.onclick = function () {
+      wording = true; i.disabled = go.disabled = true; go.textContent = "Writing…";
+      var done = function () { wording = false; changePage(); };
+      api("/api/change/explain", { asked: i.value }).then(function () { asking = null; done(); }, function (e) { done(); toast(e.message); });
+    };
+    add(d, lb, i, add(el("div", "send"), go, el("span", "cwhy", "Uses your own Claude account. It gets what's found on this page: the words on your screens, your rules, and names from the code. Not your code, pictures or anyone's answers.")));
+    return add(b, d);
+  }
   function changePage() {
     var m = $("main"), was = m.querySelector(".change") ? m.firstChild.scrollTop : 0, mine = ++changeAt;
     if (!m.querySelector(".change")) { m.innerHTML = ""; m.appendChild(add(el("div", "scroll"), add(el("div", "np change"), el("div", "muted", "Reading the change…")))); }
@@ -1286,6 +1319,7 @@ main{flex:1;min-height:0;display:flex}
       if (building.length) settleList("Not finished yet, for whoever builds it", building);
       if (rest.length) settle.appendChild(el("div", "cwhy", "Also waiting: " + rest.join(", ") + ". " + "Nobody marked those as having to come first, and this page doesn't stop a release while they wait."));
       w.appendChild(settle);
+      w.appendChild(inWords(v));
       if (v.tickets) {
         var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named for this change."));
         v.tickets.forEach(function (t, i) {

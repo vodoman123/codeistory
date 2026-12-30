@@ -144,6 +144,24 @@ below them.
 Then comes a line for each changed requirement: how many rules are new, reworded or removed, how many screens, the first
 of its new rules, and whether its words wait for an answer. Those that do come first, then the ones that changed most.
 
+#### The change in plain words
+
+Finding what changed uses no AI. Saying it in a few sentences does, so it only happens when you press **Say it in plain
+words** (or run `cis change --explain "what you asked for"`). Type what you asked for, and the note starts with what changed that
+you didn't ask for. It's one call to your own Claude Code, about 2,000 tokens on a small change.
+
+- **What it gets:** what you typed, and what `cis change` found: words on your screens, your rules, and the names of screens,
+  endpoints and files. **Not** your code, the pictures, or who answered what. It can't open files or run anything.
+- **It only knows what was found.** What shows after a click is found if a [journey](screens.md#journeys) goes there. Without
+  one, neither the page nor the note can tell you.
+- **It can be wrong.** Words it quotes that weren't in what it was given are named under it; the rest isn't checked. Your
+  answers go on what's listed below it.
+- When the change moves on, the note is taken away until you ask for it again. It's kept in `.codeistory/`, which isn't committed.
+
+It needs a recent Claude Code; an old one is told apart and says so.
+
+#### The code
+
 Nobody has to read code here, and whoever wants to can: under each requirement, **See the code** is closed until it's opened. It has
 the changed lines that requirement's screens and endpoints run and the tests that prove it, with what it shares with other
 rules on the page folded apart. **Changed code that no rule here is about** has the rest, such as styles and settings, so every

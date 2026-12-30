@@ -58,6 +58,8 @@ An agent can't agree for you. And if it changes a test that guards something you
 - **It has no server and no AI bill of its own.** The map is a file in your project, and the AI work runs in your own
   Claude Code session.
 - **What a model says is checked.** Every claim has to cite lines, and codeistory checks the citation before keeping it.
+  The one exception is the [plain-words note](docs/requirements.md#the-change-in-plain-words) on a change: it's marked as
+  written by AI, and what it was written from is below it.
 - **Screenshots of web apps need [Playwright](https://playwright.dev)** in your project. Phone and TV apps use the
   pictures their own UI tests save.
 
