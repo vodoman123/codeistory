@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { walkedOf } from "../src/app.ts";
+import { appData, walkedOf } from "../src/app.ts";
 import { beforeAfter } from "../src/beforeafter.ts";
 import { resolveRange } from "../src/card.ts";
 import { changeView, renderChange } from "../src/change.ts";
@@ -15,7 +15,7 @@ import { decideJourney, journeysView, renderJourneys, runJourneys } from "../src
 import { stepName } from "../src/journeys.ts";
 import * as N from "../src/newproject.ts";
 import { initParsers } from "../src/parse.ts";
-import { verdictWork } from "../src/reqs.ts";
+import { readJunit, recordVerdicts, verdictWork } from "../src/reqs.ts";
 import { screensOf } from "../src/screens.ts";
 import { connect } from "../src/store.ts";
 import { noBrowser, open } from "./helpers/browser.ts";
@@ -134,4 +134,43 @@ test("change: a new step is asked about with its journey, not on its own as well
   const of = (n: string) => sc.journeys.find((j) => j.name === n)!.steps.map((x) => [x.say, x.how, x.whole]);
   assert.deepEqual(of("Order a plant").at(-1), ["Place the order", "new", true]);
   assert.ok(!sc.items.some((i) => i.screen === stepName("Order a plant", "Place the order")));
+});
+
+test("a rule about how a screen looks needs its picture checked, as well as a test that passes", async () => {
+  const { r } = agreedFirst();
+  const made = shop();
+  for (const f of readdirSync(made.r)) if (f !== ".git" && f !== ".gitignore") cpSync(join(made.r, f), join(r, f), { recursive: true });
+  const write = (p: string, t: string) => writeFileSync(join(r, p), t);
+  const config = (steps?: object[]) => write("codeistory.shots.json", JSON.stringify({ ...(steps ? { apps: { web: "http://localhost:1" } } : {}), compare: { start: "node cis-shop-server.mjs {port}" }, ...(steps ? { journeys: { "Order a plant": { steps } } } : {}) }));
+  write("shop.test.ts", 'import { test } from "node:test"; import assert from "node:assert";\ntest("R-001/A1 a cart is filled", () => { assert.equal(1 + 1, 2); });\n');
+  const using = async <T>(f: (db: ReturnType<typeof connect>) => T | Promise<T>) => { await build(r, {}); const db = connect(r); try { return await f(db); } finally { db.close(); } };
+  const passes = () => using((db) => { write("junit.xml", '<testsuite><testcase classname="shop" name="R-001/A1 a cart is filled"/></testsuite>'); readJunit(r, [join(r, "junit.xml")], db); });
+  const now = () => using(async (db) => { const q = (await appData(r, db)).reqs[0], c = q.criteria[0]; return [c.state, c.why, q.why]; });
+  const look = (verdict: "pass" | "fail") => using((db) => recordVerdicts(r, db, { verdicts: [{ req: "R-001", criterion: "A1", verdict, reason: "The cart has the plant in it", citations: [] }] }));
+  const waits = () => using((db) => verdictWork(r, db).items.filter((i) => i.req === "R-001").length);
+  const [open_, cart] = ORDER.steps;
+
+  // where no pictures are taken, a test is all there can be
+  config();
+  await passes();
+  assert.equal((await now())[0], "done");
+  config([open_, { ...cart, for: "R-001" }]);
+  assert.deepEqual(await now(), ["progress", "its test passes, and there's no picture of it yet", "built; A1 still needs its picture checked"]);
+  await using((db) => runJourneys(r, db, { wait: 30 }));
+  assert.deepEqual([(await now())[1], await waits()], ["its test passes, and nobody has checked its picture against these words yet", 1]);
+  assert.deepEqual((await look("pass")).errors, []);
+  assert.deepEqual([(await now())[0], await waits()], ["done", 0]);
+  // code that changed and shows the same, or a step put in before it, doesn't ask again
+  write("app/cart/page.tsx", "// tidied\n" + readFileSync(join(r, "app/cart/page.tsx"), "utf8"));
+  config([open_, { say: "Look around", open: "/thanks" }, { say: "Come back", open: "/" }, { ...cart, for: "R-001" }]);
+  await using((db) => runJourneys(r, db, { wait: 30 }));
+  await passes();
+  assert.deepEqual([(await now())[0], await waits()], ["done", 0]);
+  // one that comes out differently does
+  write("app/cart/page.tsx", pageOf("Order now"));
+  await using((db) => runJourneys(r, db, { wait: 30 }));
+  await passes();
+  assert.deepEqual([(await now())[0], await waits()], ["progress", 1]);
+  await look("fail");
+  assert.equal((await now())[0], "broken", "a passing test doesn't outweigh what the picture shows");
 });
