@@ -19,4 +19,5 @@ You are drafting what the product must do, not designing or building it. Use the
    question with AskUserQuestion (its choices as options) and record each with `new_project_answer` - only what
    they chose - then tell them to confirm in the page.
 6. After they confirm, offer to start building: `next_to_build` names the first requirement, and
-   `/codeistory:build <id>` builds it until every criterion is proved.
+   `/codeistory:build <id>` builds it until every criterion is proved. Each journey they agreed to is clicked through as
+   it gets built, with a picture at each step, so tell them that's where they'll see it: `cis serve`, then **Journeys**.

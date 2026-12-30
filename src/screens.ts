@@ -8,6 +8,7 @@
  * "Asked for" is worked out, never guessed: a requirement that covers the screen, and whose words this branch changed.
  */
 
+import { journeysRun } from "./journeyrun.ts";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { loadScreenAnswers, recordScreen, type Answered, type Ask, type ScreenAnswer } from "./agreed.ts";
@@ -64,14 +65,16 @@ export interface Screens {
 export interface JourneyChange {
   name: string;
   stops: { say: string; why: string; now: boolean } | null; // where it can't go on; now: it could before
-  steps: { n: number; say: string; how: "same" | "changed" | "new" | "removed" | "stops" | "missed" | "unread"; what: string; before: string | null; after: string | null; print: string | null; subject: string; under: string | null; gone: string[]; came: string[]; box: Compared["box"] }[]; // under: the screen (or earlier step) where the same difference is answered
+  steps: { n: number; say: string; how: "same" | "changed" | "new" | "removed" | "stops" | "missed" | "unread"; what: string; before: string | null; after: string | null; print: string | null; subject: string; whole: boolean; under: string | null; gone: string[]; came: string[]; box: Compared["box"] }[]; // under: the screen (or earlier step) where the same difference is answered
 }
 
 export type Covers = { id: string; title: string; flows: { name: string; app?: string | null }[]; changed: boolean; here?: boolean; planned: string[] | null };
 /** Who asked for something: a requirement this change rewords, or, for something new, one agreed before that hadn't been built. */
 export function askers(covering: Covers[], isNew: boolean, names: string[]): Covers[] {
   // one reworded here comes before one whose words were already waiting for someone
-  return covering.filter((r) => r.changed || (isNew && !!r.planned && (!r.planned.length || r.planned.some((n) => names.includes(n))))).sort((a, b) => Number(!!b.here) - Number(!!a.here));
+  // one agreed before, that nothing carried out until now, may need something on a screen that was there
+  const firstBuilt = (r: Covers) => !!r.planned && !r.planned.length && r.flows.some((f) => names.includes(f.name));
+  return covering.filter((r) => r.changed || firstBuilt(r) || (isNew && !!r.planned && (!r.planned.length || r.planned.some((n) => names.includes(n))))).sort((a, b) => Number(!!b.here) - Number(!!a.here));
 }
 /** That, in words. */
 export const partOf = (asked: Covers[]) => `${asked.some((r) => r.changed) ? "Part of" : "Built for"} ${asked.map((r) => `${r.id} ${r.title}`).join(", ")}`;
@@ -144,9 +147,12 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
   if (res.base !== base && moved) return { ...none, why: "The pictures here are of an earlier change." };
   const answers = loadScreenAnswers(repo);
   const under = answeredElsewhere(res.screens);
+  // a step that's new is part of a journey nobody has agreed to yet: it's asked about there, whole
+  const ran = journeysRun(repo);
+  const whole = (s: Compared) => !!s.step && s.verdict === "new" && ran.has(s.step.journey);
   const seen = res.screens.filter((s) => !s.step);
   const items = res.screens
-    .filter((s) => !under.has(s.screen) && !(s.step?.stopped || s.step?.missed))
+    .filter((s) => !under.has(s.screen) && !whole(s) && !(s.step?.stopped || s.step?.missed))
     .filter((s) => s.verdict === "changed" || s.verdict === "new" || s.verdict === "removed")
     .map((s) => itemOf(res, s, reqs, answers, called));
   const rank = (i: ScreenItem) => (i.state === "open" ? 0 : 4) + (i.dataOnly ? 2 : 0) + (i.asked.length ? 1 : 0);
@@ -154,7 +160,7 @@ export function screensOf(repo: string, reqs: Covers[]): Screens {
     state: moved ? "stale" : "ready",
     why: moved ? `Taken before ${moved} changed.` : "",
     items: items.sort((a, b) => rank(a) - rank(b)),
-    journeys: journeysIn(res, under, called),
+    journeys: journeysIn(res, under, called, whole),
     unread: seen.filter((s) => s.verdict === "couldn't compare").map((s) => ({ screen: s.screen, called: called(s.screen), what: what(s) })),
     same: seen.filter((s) => s.verdict === "same").map((s) => called(s.screen) ?? s.screen),
     refused: [...answers].flatMap(([subject, a]) => a.asks.filter((x) => !putRight(res, subject, x)).map((x) => ({ subject, note: x.note }))),
@@ -189,7 +195,7 @@ function answeredElsewhere(all: Compared[]): Map<string, string> {
   return out;
 }
 
-function journeysIn(res: BeforeAfter, under: Map<string, string>, called: Called): JourneyChange[] {
+function journeysIn(res: BeforeAfter, under: Map<string, string>, called: Called, whole: (s: Compared) => boolean): JourneyChange[] {
   const steps = res.screens.filter((s) => s.step);
   return [...new Set(steps.map((s) => s.step!.journey))].sort().map((name) => {
     const mine = steps.filter((s) => s.step!.journey === name).sort((a, b) => a.step!.n - b.step!.n);
@@ -206,6 +212,7 @@ function journeysIn(res: BeforeAfter, under: Map<string, string>, called: Called
         after: s.after && basename(s.after),
         print: s.print ?? null,
         subject: res.app ? `${res.app} ${s.screen}` : s.screen,
+        whole: whole(s),
         under: under.has(s.screen) ? (called(under.get(s.screen)!) ?? under.get(s.screen)!) : null,
         gone: s.gone ?? [],
         came: s.came ?? [],

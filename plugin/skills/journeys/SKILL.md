@@ -52,6 +52,9 @@ In `codeistory.shots.json`, under `"journeys"` (every key is in codeistory's doc
 `say` is what a person does, in their words, short: "Pick a fern", not "Click .btn-primary". End where they have what they
 came for, and give that step a `see`. Use `"$NAME"` for a password, never the value.
 
+In a project started with `cis new`, use the names in `reqs/journeys.json`, and say which requirement a step shows:
+`"for": "R-004"`.
+
 You needn't know a page beforehand: write the steps you're sure of and run `cis journeys "Order a plant"`. Where it stops
 it lists what can be pressed there.
 
@@ -59,11 +62,12 @@ it lists what can be pressed there.
 
 Open each one it names (Read tool). Is it the step it says, with believable data, nothing broken, nothing cut off? "Came
 out differently the second time" has to be put right, or later changes can't be told from chance: put the data back in
-`start`, or fix what the server makes up. Something that looks wrong in the app itself isn't yours to hide: tell the user.
+`start`, or fix what the server makes up. If the app looks at what day it is, name one with `"compare": { "today":
+"2027-03-01" }`, or the journey stops working when its dates have passed. Something that looks wrong in the app itself isn't yours to hide: tell the user.
 
 ## 6. Hand it over
 
-Say which journeys there are, which screens none of them reaches (it lists them), and what you left out for safety. Then:
+Adding steps to a journey somebody agreed to asks them again, with the new ones marked. Say which journeys there are, which screens none of them reaches (it lists them), and what you left out for safety. Then:
 `cis serve`, **Journeys**, and say whether each is right. What they send back is on `cis todo` for you.
 
 ## When a change stops a journey

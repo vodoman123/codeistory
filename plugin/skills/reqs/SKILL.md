@@ -52,10 +52,12 @@ ticket's own words. Record with `reqs_link_record`. Draft (below) only for flows
 ## Verify (criteria that need judging)
 
 1. If the repo has tests, run them with a JUnit report (pytest `--junitxml=…`, vitest `--reporter=junit`,
-   jest-junit, playwright `--reporter=junit`) and call `reqs_test_results` with the report. An iOS app's results
+   jest-junit, playwright `--reporter=junit`, `node --test --test-reporter=junit --test-reporter-destination=results.xml` with
+   the test files last) and call `reqs_test_results` with the report. An iOS app's results
    are its `.xcresult` bundle (`xcodebuild test … -resultBundlePath X.xcresult`); an Android or Kotlin app's are
    Gradle's `build/test-results/**/*.xml`: pass those paths the same way.
-2. If criteria verify by `screen` or `api` and the app is running, make sure captures exist (`cis shots`). For a
+2. If criteria verify by `screen` or `api` and the app is running, make sure captures exist (`cis shots`; a journey's step that
+   names the requirement counts too, from `cis journeys`). For a
    native app, the screenshots its UI tests saved are the captures: `cis shots --from <folder or .xcresult>`.
 3. Call `reqs_verify_work`. For each item: for `code`, read the numbered code; for `screen`, open the image
    file and read it; for `api`, read the recorded response. Decide pass or fail only when the evidence shows

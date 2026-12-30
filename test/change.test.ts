@@ -200,5 +200,6 @@ test("change: what to settle before it goes out is what's wrong, unfinished or m
     { what: "3 rules agreed before don't hold now", at: "broken", who: "builder" },
     { what: "A new rule doesn't work yet", at: "fresh", who: "builder" },
   ]);
+  assert.deepEqual(toSettle({ ...none, unseen: [{ id: "R-002", title: "Order" }] }), [{ what: "Something new is in no journey, so there's no picture of anybody using it: R-002 Order", at: "R-002", who: "builder" }]);
   assert.deepEqual(toSettle({ ...none, sentBack: 2, tried: [{ name: "a", status: "fail" }] }).map((x) => [x.at, x.who]), [["meet", "builder"], ["todo", "builder"]]);
 });

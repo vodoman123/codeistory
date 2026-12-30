@@ -42,8 +42,9 @@ export interface JourneyRun {
   sent: string[]; // what a page tried to send to another host, and was stopped
   unwalked: string[]; // screens no journey reaches
 }
-/** What a person's answer is about: the steps, and what each does. */
-const planOf = (j: Journey) => createHash("sha256").update(JSON.stringify(j)).digest("hex").slice(0, 16);
+const short = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 12);
+/** What a person's answer is about: how it's opened, then each step and what it does. In parts, so that a step added later is known from the ones they agreed to. */
+const planOf = (j: Journey) => [short([j.size ?? null, !!j.signedIn]), ...j.steps.map(({ for: _, ...s }) => short(s))].join(".");
 
 export function loadRun(repo: string): JourneyRun | null {
   try {
@@ -167,10 +168,21 @@ export async function runJourneys(repo: string, db: DB, opts: { names?: string[]
   }
 }
 
+/** The journeys `cis journeys` has clicked through as they're written now. */
+export function journeysRun(repo: string): Set<string> {
+  try {
+    const plans = loadRun(repo)?.plans ?? {};
+    return new Set(journeysOf(loadConfig(repo)).filter(([n, j]) => plans[n] === planOf(j)).map(([n]) => n));
+  } catch {
+    return new Set(); // a config that can't be read
+  }
+}
+
 export interface JourneyShown {
   name: string;
   phone: boolean;
-  steps: (StepShown & { from: "browser" | "tests" })[];
+  steps: (StepShown & { from: "browser" | "tests"; added?: true })[]; // added: since a person agreed to the rest
+  gone: number; // steps they agreed to that aren't there now
   ran: boolean; // the pictures are of these steps
   state: "open" | "right" | "sent back";
   by: string | null;
@@ -203,11 +215,17 @@ export function journeysView(repo: string, db: DB): JourneysView {
       const ran = run?.plans[name] === plan;
       const a = answers.get(journeySubject(name));
       const holds = a?.last?.after === plan;
+      // what they agreed to before, against what's there now
+      const [open, ...was] = !holds && a?.last?.decision === "agreed" ? (a.last.after ?? "").split(".") : [];
+      const [opened, ...now] = plan.split(".");
+      const known = was.length > 0 && open === opened;
+      const mark = (n: number) => (known && !was.includes(now[n - 1]) ? { added: true as const } : {});
       const from = j.steps[0].picture ? ("tests" as const) : ("browser" as const);
       return {
         name,
         phone: !!j.size && j.size !== "laptop" && (j.size === "phone" || Number(j.size.split("x")[0]) < 600),
-        steps: ran ? run!.steps.filter((s) => s.journey === name).map((s) => ({ ...s, from })) : j.steps.map((s, i) => ({ journey: name, n: i + 1, say: s.say, route: null, image: null, steady: true, from })),
+        steps: ran ? run!.steps.filter((s) => s.journey === name).map((s) => ({ ...s, from, ...mark(s.n) })) : j.steps.map((s, i) => ({ journey: name, n: i + 1, say: s.say, route: null, image: null, steady: true, from, ...mark(i + 1) })),
+        gone: known ? was.filter((x) => !now.includes(x)).length : 0,
         ran,
         state: !holds ? "open" : a!.last!.decision === "agreed" ? "right" : "sent back",
         by: holds ? a!.last!.by : null,
@@ -297,12 +315,19 @@ export function renderSurvey(s: Survey): string {
   ].join("\n");
 }
 
+/** What's different from the journey they agreed to. */
+export function sinceAgreed(j: JourneyShown): string {
+  const added = j.steps.filter((s) => s.added).map((s) => s.n);
+  const n = (k: number) => `${k} step${k === 1 ? "" : "s"}`;
+  return [added.length ? `step${added.length === 1 ? "" : "s"} ${added.join(", ")} ${added.length === 1 ? "is" : "are"} new or changed since it was agreed` : "", j.gone ? `${n(j.gone)} of what was agreed ${j.gone === 1 ? "isn't" : "aren't"} there now` : ""].filter(Boolean).join("; ");
+}
+
 export function renderJourneys(repo: string, v: JourneysView): string {
   if (v.wrong) return v.wrong;
   if (v.has) return renderSurvey(v.has);
   const out: string[] = [];
   for (const j of v.journeys) {
-    out.push("", `${j.name}  ${!j.ran ? "not run as it's written now" : j.state === "right" ? `right, says ${j.by}` : j.state === "sent back" ? `not right, says ${j.by}` : "waiting for a person to say it's right"}`);
+    out.push("", `${j.name}  ${!j.ran ? "not run as it's written now" : j.state === "right" ? `right, says ${j.by}` : j.state === "sent back" ? `not right, says ${j.by}` : `waiting for a person to say it's right${j.steps.some((s) => s.added) || j.gone ? `: ${sinceAgreed(j)}` : ""}`}`);
     for (const s of j.steps) out.push(`  ${s.stopped ? "✗" : s.missed || !j.ran ? "·" : "✓"} ${s.n}. ${s.say}${s.route ? `  ${s.route}` : ""}${s.stopped ? `\n      stops here: ${s.stopped}${s.offers?.length ? `\n      there is: ${s.offers.map((o) => `“${o}”`).join(", ")}` : ""}` : s.missed ? "  (not reached)" : ""}${s.steady || s.stopped ? "" : "\n      came out differently the second time: something in it moves, or the demo data isn't put back"}${s.nothing ? "\n      looks the same as the step before: check that it did something" : ""}${(s.asked ?? []).map((a) => `\n      asked “${a}”, answered OK`).join("")}${s.image ? `\n      ${join(repo, JOURNEYS_DIR, s.image)}` : ""}`);
     for (const a of j.asks) out.push(`  To put right: ${a}`);
   }

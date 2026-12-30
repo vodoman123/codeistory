@@ -12,8 +12,8 @@ reqs_verify_work), `reqs verdict --record <file>` (verdicts). `cis <command> --h
 ## 1. Understand the outcome
 
 1. Call `index` (fast). With no id given, call `next_to_build`: in a project started with `cis new`, build the
-   requirement it names (the next in journey order), and say so; its `brief` says what's ruled out and what to build
-   with. Keep to it. Then `req` with the id. Read the outcome, every criterion and its state, and the
+   requirement it names (the next in journey order), and say so; its `brief` (`reqs/brief.md`) says what's ruled out and what to build
+   with. Keep to it. What it lists as `unseen` is built and nobody has a picture of it: add its steps (2.6) along with this one. Then `req` with the id. Read the outcome, every criterion and its state, and the
    `flowDetail` of each flow it governs: that's the code you'll change and what else runs through it.
 2. If its notes end with "Sent back on <date>: …", that sentence is the person's verdict on your last build and
    your next instruction: do that first.
@@ -51,11 +51,29 @@ reqs_verify_work), `reqs verdict --record <file>` (verdicts). `cis <command> --h
    (`"screens": { "/cancel": { "name": "Cancel a booking" } }`), and a state for each way the change can look.
 4. For `screen` criteria, keep the page's text and controls matching the criterion's words.
 5. For `metric` criteria, emit the metric the requirement names where the outcome completes.
+6. In a project started with `cis new` (there's a `reqs/journeys.json`), whatever a person can see or do goes into a
+   journey: someone using it from start to finish, a picture at each step. That's what the person looks at to say it's
+   right. How steps are written is in the `journeys` skill.
+   - **The first requirement with a screen** also brings what the journeys run on: a seed script with a few people and
+     things (ordinary names, fixed dates, nothing random, emptying what's there first), on a database of its own that's
+     not the one people use while developing; and `codeistory.shots.json` with `"apps"`, and `"compare"` whose `start`
+     fills it and starts the app: `"npm run seed && npm run dev -- --port {port}"`. Playwright is what clicks. Where
+     `cis journeys` says it's missing, ask before adding it as a dev dependency or downloading its browser; one that's
+     installed in another project will do (`CIS_PLAYWRIGHT=<its folder>`), and is the way when the brief rules out packages.
+   - **Every requirement** adds its steps to the journey it belongs to (its notes and `reqs/journeys.json` say which; use
+     that name), each with `"for": "R-004"`. Continue where the journey ended, so that it still reads as one person's way
+     through. A second journey only for a way through that can't follow on, such as somebody else's side of it.
+   - When the app looks at what day it is (due dates, "in 3 days", nothing in the past), say which day it is while it's
+     clicked through: `"compare": { "today": "2027-03-01" }`, and choose the demo data's dates around it.
+   - Add to the demo data what the new steps need. Don't change what's there: earlier steps would look different.
+   - A `screen` criterion about something that shows only after a click is judged by the picture of its step.
 
 ## 3. Verify, and loop
 
 1. Run the tests with a JUnit report and call `reqs_test_results` with it.
-2. If the app runs locally and screens or API criteria changed, run `cis shots`.
+2. If the app runs locally and screens or API criteria changed, run `cis shots`. Where you wrote steps (2.6), run
+   `cis journeys` and open every picture: is it the step it says, with nothing broken or cut off? A step that stops, or came
+   out differently the second time, is put right before going on.
 3. Call `index`, then `reqs_verify_work`, judge what it returns (see the `reqs` skill), and record verdicts.
 4. Call `req` again. Any criterion `failing`: fix the code (not the test, unless the test was wrong) and loop.
    Any `unverified`: add the missing evidence and loop. Stop after three loops without progress and report
@@ -73,5 +91,5 @@ reqs_verify_work), `reqs verdict --record <file>` (verdicts). `cis <command> --h
    were sent before this change reads the same after it. Write a test for it; where it doesn't, that's such a line. Never settle one yourself by writing it as a criterion. The page asks
    the person, and their answer comes back under `## Decided`.
 7. When every criterion is verified: tell the user, list the evidence per criterion, and ask them to agree
-   to the words, screens and API changes on the page (`cis serve`, then This change), or by running `cis reqs confirm <id>` in their own terminal. Never confirm it
+   to the words, screens and API changes on the page (`cis serve`, then This change; and Journeys, for the steps you added), or by running `cis reqs confirm <id>` in their own terminal. Never confirm it
    yourself, or edit `status:` or `reqs/agreed/`: only a person can agree. Commit the file they add to `reqs/agreed/`.

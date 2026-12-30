@@ -17,7 +17,7 @@ import { meetings, type Meeting } from "./meet.ts";
 import { grouped, type Grouped } from "./asks.ts";
 import { settledByTests, sharedCode, sharedSays, notTried, type Shared } from "./shared.ts";
 import { answeredSince, who } from "./agreed.ts";
-import { codeOf, type CodeOf } from "./code.ts";
+import { codeOf, SETUP_WHY, type CodeOf } from "./code.ts";
 import { setupLine, setupOf, type Setup } from "./basetests.ts";
 import { settle } from "./reviewed.ts";
 import { bodyOf } from "./testbody.ts";
@@ -71,12 +71,12 @@ export interface Back {
 /** Something to settle before it goes out, and the part of the page it's in. */
 export interface Settle {
   what: string;
-  at: "broken" | "retested" | "fresh" | "meet" | "decided" | "first" | "stored" | "todo" | "journeys";
+  at: "broken" | "retested" | "fresh" | "meet" | "decided" | "first" | "stored" | "todo" | "journeys" | `R-${string}`; // a part of the page, or a requirement on it
   who: "you" | "builder"; // a person's to answer, or work that isn't finished
 }
 
 /** Only what's known to be wrong, unfinished or marked by its builder: that nobody has agreed yet isn't one of them. */
-export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "sentBack" | "leftOpen" | "stored"> & { todos?: Todo[]; screens?: Pick<Screens, "journeys" | "state"> }): Settle[] {
+export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "sentBack" | "leftOpen" | "stored"> & { todos?: Todo[]; screens?: Pick<Screens, "journeys" | "state">; unseen?: { id: string; title: string }[] }): Settle[] {
   // old pictures say nothing about the code as it is
   const stops = v.screens?.state === "ready" ? v.screens.journeys.filter((j) => j.stops?.now) : [];
   const n = (k: number, one: string, more: string) => (k === 1 ? one : more.replace("#", String(k)));
@@ -93,6 +93,7 @@ export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "s
     ["builder", v.tried.filter((t) => t.status === "fail").length, "A test that tries the features together fails", "# tests that try the features together fail", "meet"],
     ["builder", v.decided.filter((x) => x.todo && !x.todo.done).length, `Something you decided isn't built yet${quoted(v.decided.filter((x) => x.todo && !x.todo.done).map((x) => x.answer))}`, "# things you decided aren't built yet", "decided"],
     ["builder", v.sentBack, `Something you sent back isn't put right yet${quoted((v.todos ?? []).filter((t) => !t.done).map((t) => t.text))}`, "# things you sent back aren't put right yet", "todo"],
+    ["builder", (v.unseen ?? []).length, `Something new is in no journey, so there's no picture of anybody using it${(v.unseen ?? []).map((x) => `: ${x.id} ${x.title}`).join("")}`, `# new things are in no journey, so there's no picture of anybody using them: ${(v.unseen ?? []).map((x) => `${x.id} ${x.title}`).join(", ")}`, (v.unseen?.[0]?.id ?? "R-") as Settle["at"]],
   ];
   return kinds.filter(([, k]) => k > 0).map(([who, k, one, more, at]) => ({ what: n(k, one, more), at, who }));
 }
@@ -222,7 +223,8 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     api: { ...api, items: inWords(api.items, namesOfScreens(repo)) },
     values: changedValues(repo, db, sha, loadReqs(repo).filter((r) => r.status !== "rejected").map((r) => ({ ...r, changed: covers.some((c) => c.id === r.id && c.changed) }))).sort((a, b) => Number(a.reqs.some((r) => r.changed)) - Number(b.reqs.some((r) => r.changed))).map((x) => ({ ...x, used: x.reqs.length ? usedBy(x) : "" })),
     stored: storedChanges(repo, sha),
-    leftOpen: d.reqs.filter(inChange).flatMap((r) => r.leftOpen.map((text) => ({ req: r.id, title: r.title, text, says: text.replace(BEFORE, "").replace(/^./, (c) => c.toUpperCase()), first: BEFORE.test(text) }))).sort((a, b) => Number(b.first) - Number(a.first)),
+    // of one whose words were agreed before it was built, what was written down while building it
+    leftOpen: d.reqs.filter((r) => inChange(r) || (r.leftOpen.length > 0 && r.status !== "inferred")).flatMap((r) => { const was = inChange(r) ? "" : (gitlog.showFile(repo, sha, r.file) ?? ""); return r.leftOpen.filter((t) => !was.includes(`- ${t}`)).map((text) => ({ r, text })); }).map(({ r, text }) => ({ req: r.id, title: r.title, text, says: text.replace(BEFORE, "").replace(/^./, (c) => c.toUpperCase()), first: BEFORE.test(text) })).sort((a, b) => Number(b.first) - Number(a.first)),
     setup: ((s) => s && { ...s, line: setupLine(s, ref) })(setupOf(repo, db, baseOf(repo))),
     shared: shared.map((x) => ({ ...x, sides: x.sides.map((s, i) => ({ id: s[0].id, name: `${x.names[i]} (${s.map((r) => r.id).join(", ")})` })), line: sharedSays(x), tried: settledByTests(x), missed: notTried(x) })),
     meet: meetings(repo, db, api.items.filter((i) => i.verdict === "new").map((i) => ({ endpoint: i.endpoint, reqs: d.reqs.filter((r) => i.names.some((n) => r.flows.some((f) => f.name === n))).map((r) => r.id) }))).map((m) => ({ ...m, reqs: m.reqs.map((id) => ({ id, title: d.reqs.find((r) => r.id === id)?.title ?? "" })) })),
@@ -232,7 +234,7 @@ async function viewOf(repo: string, db: DB, data?: AppData): Promise<ChangeView>
     decided,
     todos: work.filter((t) => !t.decided).filter((t) => !t.done || (t.about && ![...screens.items, ...api.items].some((i) => i.subject === t.about!.subject))),
   };
-  return { ...view, settle: toSettle(view), back: comeBack(repo, sha, view), code: codeBehind(repo, db, sha, d.reqs, view) };
+  return { ...view, settle: toSettle({ ...view, unseen: d.track?.unseen.filter((u) => words.some((w) => w.req.id === u.id) || theirs.has(u.id)) }), back: comeBack(repo, sha, view), code: codeBehind(repo, db, sha, d.reqs, view) };
 }
 
 /** The changed code behind each requirement on the page, and what none of them is about. */
@@ -319,6 +321,7 @@ export function screensLine(s: Screens): string {
     n && !s.items.length && !s.unread.length ? `All ${n} screens look the same${opened}.` : n ? `${n} other screen${n === 1 ? " looks" : "s look"} the same${opened}.` : "",
     s.leftOut,
     ...(s.journeys.length ? [`${s.journeys.length} journey${s.journeys.length === 1 ? " was" : "s were"} clicked through before and after.`] : []),
+    ...((k) => (k ? [`${k} new step${k === 1 ? "" : "s"}: a person says under Journeys whether ${k === 1 ? "it's" : "they're"} right.`] : []))(s.journeys.flatMap((x) => x.steps).filter((x) => x.whole).length),
     ...(n && s.opened ? [`Anything ${s.journeys.length ? "else that" : "that only"} shows after a click or a tap wasn't looked at.`] : []),
     ...(s.only ? [`Only ${s.only.join(", ")} was looked at.`] : []),
   ];
@@ -414,7 +417,9 @@ export function renderChange(v: ChangeView): string {
   if (build.length) out.push("", "Decided, and not built yet", ...build.flatMap((x) => [`  ○ ${x.req} ${x.question}`, `      ${x.answer}  (${x.by}, ${x.at})${x.rules.length ? `  ${x.rules.join(", ")} should say it, and isn't proved yet` : ""}`]));
   if (built.length) out.push("", "Decided and built", ...built.map((x) => `  ✓ ${x.req} ${x.question} ${x.answer}  → ${x.rules.join(", ")}`));
   if (left.length) out.push("", "Left as it is", ...left.map((x) => `  · ${x.req} ${x.question}  (${x.by}, ${x.at})`));
-  if (v.code.rest.length) out.push("", "Changed code that no rule here is about, as far as it can be read", ...v.code.rest.map((f) => `  · ${f.path} +${f.plus} −${f.minus}${f.why ? `  ${f.why}` : ""}`));
+  const setup = v.code.rest.filter((f) => f.why === SETUP_WHY), stray = v.code.rest.filter((f) => f.why !== SETUP_WHY);
+  if (stray.length) out.push("", "Changed code that no rule here is about, as far as it can be read", ...stray.map((f) => `  · ${f.path} +${f.plus} −${f.minus}${f.why ? `  ${f.why}` : ""}`));
+  if (setup.length) out.push("", `Also changed, how the project is set up, run or tried: ${setup.map((f) => f.path).join(", ")}`);
   if (v.todos.length) out.push("", "To do", ...v.todos.map((t) => `  · ${t.text}  ${t.ticket ? `${t.ticket.key} ${t.ticket.status}` : `[${t.id}]`}`));
   if (v.open) out.push("", `A person answers on the page: cis serve, then This change. Answers are saved under the name git has: ${v.as}.`);
   return out.join("\n");
