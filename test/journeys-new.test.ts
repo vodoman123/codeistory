@@ -28,6 +28,7 @@ process.env.TMPDIR = mkdtempSync(join(tmpdir(), "cis-j-")); // copies left behin
 function agreedFirst() {
   const r = join(mkdtempSync(join(tmpdir(), "cis-j-new-")), "shop");
   mkdirSync(r);
+  execFileSync("git", ["init", "-q", "-b", "main", r]);
   N.initRepo(r);
   const git = (...a: string[]) => execFileSync("git", ["-C", r, ...a], { encoding: "utf8" });
   git("config", "user.name", "Pat");
