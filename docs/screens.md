@@ -180,6 +180,10 @@ back by `start`, or the server makes something up as it goes.
 `"compare": { "today": "2027-03-01" }`. The browser and every Node process `start` runs begin at 10:00 UTC that day, for
 `cis journeys` and `cis before-after`. A server that isn't Node, and a database's own `now()`, still have the real date.
 
+**When one isn't right.** **Not this** needs a sentence saying what's wrong: it goes on `cis todo` for the agent. Once `cis
+journeys` has run again and a step looks different, the journey comes back to be looked at, with that sentence beside it and
+the step marked. The sentence stays until a person says it's right.
+
 **They grow with the app.** Adding or changing a step asks about the journey again, says which steps are new, and leaves
 the rest as you agreed to it. In a project started with `cis new` the journeys are the ones agreed before any code: whoever
 builds a requirement adds its steps, with `for`. A requirement that's built, can be seen, and is in no journey is on the

@@ -253,7 +253,7 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
           }
           if (url.pathname === "/api/journeys/say") {
             const J = await import("./journeyrun.ts");
-            const said = J.decideJourney(repo, db, { name: String(b.name ?? ""), run: String(b.run ?? ""), decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined });
+            const said = J.decideJourney(repo, db, { name: String(b.name ?? ""), run: String(b.run ?? ""), decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined, met: Array.isArray(b.met) ? b.met.map(String) : undefined });
             noteSoon();
             return send(res, 200, "application/json", JSON.stringify(said));
           }
