@@ -118,7 +118,7 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
         try {
           const v = await C.changeView(repo, db);
           if (v.api.state === "old") readApi();
-          return send(res, 200, "application/json", JSON.stringify({ ...v, shooting: C.shooting(repo) }));
+          return send(res, 200, "application/json", JSON.stringify({ ...v, shooting: C.shooting(repo), explained: (await import("./explain.ts")).explained(repo, v) }));
         } finally {
           db.close();
         }
@@ -268,6 +268,12 @@ export async function serve(repo: string, port: number, app?: string, opts: { op
             const said = A.decideApi(repo, db, { subject: String(b.subject ?? ""), print: b.print ?? null, decision: String(b.decision ?? ""), note: b.note ? String(b.note) : undefined, met: Array.isArray(b.met) ? b.met.map(String) : undefined });
             noteSoon();
             return send(res, 200, "application/json", JSON.stringify(said));
+          }
+          if (url.pathname === "/api/change/explain") {
+            // only when a person asks: it sends what was found to their own Claude Code
+            const C = await import("./change.ts");
+            const E = await import("./explain.ts");
+            return send(res, 200, "application/json", JSON.stringify(await E.explain(repo, await C.changeView(repo, db), String(b.asked ?? ""))));
           }
           if (url.pathname === "/api/change/shoot") {
             const C = await import("./change.ts");

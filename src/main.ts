@@ -96,6 +96,8 @@ Commands:
                                    yet: what the project has to make them from. --read runs nothing
   change                           what this branch changes in words, screens and the API, who asked for each, what still
                                    needs a person's answer (given on the page: cis serve, then This change)
+  change --explain "what was asked for"
+                                   the same in a few plain sentences, written by your own Claude Code from what was found
   hunt [--app A] [--limit N]       where bugs are most likely: targets for /codeistory:hunt, with reasons
   docs [path]                      docs that may be stale: doc comments and Markdown older than their code
   docs --backtest                  were doc comments that later got fixed flagged before the fix?
@@ -186,6 +188,7 @@ export async function main(argv: string[]): Promise<number> {
       "dry-run": { type: "boolean", default: false },
       base: { type: "boolean", default: false },
       read: { type: "boolean", default: false },
+      explain: { type: "string" },
       only: { type: "string" },
       "allow-remote": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -838,6 +841,12 @@ export async function main(argv: string[]): Promise<number> {
       await (await import("./api.ts")).refreshApi(repo, connect(repo));
       if (values.read) return 0; // for the page, which reads the API in a process of its own
       const v = await changeView(repo, connect(repo));
+      if (values.explain !== undefined) {
+        const e = await (await import("./explain.ts")).explain(repo, v, values.explain);
+        if (values.json) printJson(e);
+        else print([e.text, "", `Written by AI${e.tokens ? ` (${e.tokens} tokens)` : ""} from what \`cis change\` found. It can be wrong: check it there.`, ...(e.unfound.length ? [`It quotes words that weren't in what it was given: ${e.unfound.map((q) => `“${q}”`).join(", ")}`] : [])].join("\n"));
+        return 0;
+      }
       if (values.json) printJson(v);
       else print(renderChange(v));
       return 0;

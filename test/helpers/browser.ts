@@ -26,7 +26,7 @@ const until = async <T>(what: string, f: () => Promise<T | null | undefined | fa
 };
 
 /** `cis serve` on this repo, and a page open on it. `run` evaluates in the page; an error the page threw fails the test. */
-export async function open(repo: string, hash: string) {
+export async function open(repo: string, hash: string, claude = "false") {
   const bin = chrome();
   if (!bin) throw new Error("no Chrome was found: set CHROME_BIN");
   const port = await new Promise<number>((ok) => {
@@ -36,7 +36,7 @@ export async function open(repo: string, hash: string) {
     });
   });
   const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
-  const app = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", cli, "-C", repo, "serve", "--no-open", "--port", String(port)], { stdio: "ignore", env: { ...process.env, NODE_TEST_CONTEXT: undefined, CIS_CLAUDE: "false" } });
+  const app = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", cli, "-C", repo, "serve", "--no-open", "--port", String(port)], { stdio: "ignore", env: { ...process.env, NODE_TEST_CONTEXT: undefined, CIS_CLAUDE: claude } });
   const profile = mkdtempSync(join(tmpdir(), "cis-chrome-"));
   const web = spawn(bin, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const close = async () => {
