@@ -812,14 +812,15 @@ main{flex:1;min-height:0;display:flex}
       v.journeys.forEach(function (j) {
         var c = el("section", "jrow"), t = el("h2", null, j.name); c.dataset.journey = j.name;
         var stop = j.steps.filter(function (s) { return s.stopped; })[0];
-        var tag = t.appendChild(el("span", "tag2", !j.ran ? "No pictures yet" : stop ? "Can't be finished" : j.state === "right" ? "Right, says " + j.by : j.state === "sent back" ? "Not right, says " + j.by : "Is this right?"));
+        var tag = t.appendChild(el("span", "tag2", !j.ran ? "No pictures yet" : stop ? "Can't be finished" : j.state === "right" ? "Right, says " + j.by : j.state === "sent back" ? "Not right, says " + j.by : j.back ? "Is it right now?" : "Is this right?"));
         c.appendChild(t);
         var more = j.steps.filter(function (s) { return s.added; }).length;
         if (more || j.gone) c.appendChild(el("p", "muted", "You agreed to this journey before. " + (more ? many(more, "step") + (more === 1 ? " is" : " are") + " new or changed, and marked." : "") + (j.gone ? (more ? " " : "") + many(j.gone, "step") + " you agreed to " + (j.gone === 1 ? "isn't" : "aren't") + " there now." : "")));
+        if (j.back) { var nd = j.steps.filter(function (s) { return s.differs; }).length; c.appendChild(el("p", "muted", j.back + " sent this back, and " + many(nd, "step") + (nd === 1 ? " looks" : " look") + " different since.")); }
         if (stop) c.appendChild(add(el("p", "stopnote"), el("b", null, "It stops at “" + stop.say + "”: "), document.createTextNode(stop.stopped + ".")));
         var st = el("div", "strip" + (j.phone ? " phone" : " wide")), cutTo = widest(j.steps.map(function (s) { return s.span; }));
         j.steps.forEach(function (s) {
-          var x = el("div", "jstep" + (s.stopped ? " stops" : "")), say = el("div", "jt"); add(say, el("b", null, String(s.n)), document.createTextNode(s.say)); if (s.added) say.appendChild(el("span", "tag2", "New")).style.marginLeft = "6px"; x.appendChild(say);
+          var x = el("div", "jstep" + (s.stopped ? " stops" : "")), say = el("div", "jt"); add(say, el("b", null, String(s.n)), document.createTextNode(s.say)); if (s.added || s.differs) say.appendChild(el("span", "tag2", s.added ? "New" : "Different now")).style.marginLeft = "6px"; x.appendChild(say);
           x.appendChild(s.image ? jpic("/journeys/" + encodeURIComponent(s.image) + "?v=" + v.run.id, s.say, null, cutTo) : el("div", "jnone", s.missed ? "Not reached" : "No picture"));
           if (!s.steady && !s.stopped) x.appendChild(el("div", "cwhy", "Looks different each time"));
           if (s.nothing) x.appendChild(el("div", "cwhy", "Looks the same as the step before"));
@@ -827,11 +828,11 @@ main{flex:1;min-height:0;display:flex}
           st.appendChild(x);
         });
         c.appendChild(st);
-        j.asks.forEach(function (a) { c.appendChild(el("div", "cwhy", "To put right: “" + a + "”")); });
+        if (!j.ran || j.state !== "open") j.asks.forEach(function (a) { c.appendChild(el("div", "cwhy", "To put right: “" + a + "”")); });
         if (!j.ran) c.appendChild(add(el("div", "cwhy"), document.createTextNode("Its steps changed since it was last clicked through. Run "), el("code", null, "cis journeys"), document.createTextNode(".")));
         else {
-          var say = function (d, done) { return function (note) { return api("/api/journeys/say", { name: j.name, run: v.run.id, decision: d, note: note || undefined }).then(function (r) { toast(done); load(null); tag.textContent = r.state === "right" ? "Right, says " + r.by : "Not right, says " + r.by; return r; }); }; };
-          c.appendChild(answerRow("j " + j.name + v.run.id, j.state === "right" ? "agreed" : j.state, j.by, say("right", "Saved: " + j.name + " is right"), say("wrong", "Sent to the agent"), []));
+          var say = function (d, done) { return function (note, met) { return api("/api/journeys/say", { name: j.name, run: v.run.id, decision: d, note: note || undefined, met: met }).then(function (r) { toast(done); load(null); tag.textContent = r.state === "right" ? "Right, says " + r.by : "Not right, says " + r.by; return r; }); }; };
+          c.appendChild(answerRow("j " + j.name + v.run.id, j.state === "right" ? "agreed" : j.state, j.by, say("right", "Saved: " + j.name + " is right"), say("wrong", "Sent to the agent"), j.asks));
         }
         w.appendChild(c);
       });

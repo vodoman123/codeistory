@@ -11,10 +11,11 @@ import { beforeAfter } from "../src/beforeafter.ts";
 import { resolveRange } from "../src/card.ts";
 import { changeView, renderChange } from "../src/change.ts";
 import { build } from "../src/indexer.ts";
-import { decideJourney, journeysView, renderJourneys, runJourneys } from "../src/journeyrun.ts";
+import { decideJourney, journeysCount, journeysView, renderJourneys, runJourneys } from "../src/journeyrun.ts";
 import { stepName } from "../src/journeys.ts";
 import * as N from "../src/newproject.ts";
 import { initParsers } from "../src/parse.ts";
+import { todos } from "../src/questions.ts";
 import { readJunit, recordVerdicts, verdictWork } from "../src/reqs.ts";
 import { screensOf } from "../src/screens.ts";
 import { connect } from "../src/store.ts";
@@ -173,4 +174,29 @@ test("a rule about how a screen looks needs its picture checked, as well as a te
   assert.deepEqual([(await now())[0], await waits()], ["progress", 1]);
   await look("fail");
   assert.equal((await now())[0], "broken", "a passing test doesn't outweigh what the picture shows");
+});
+
+test("a journey somebody sent back is theirs to look at again once it looks different", async () => {
+  const s = shop();
+  const say = async (decision: string, note?: string, met?: string[]) => s.using((db) => decideJourney(s.r, db, { name: "Order a plant", run: journeysView(s.r, db).run!.id, decision, note, met }));
+  const now = async () => { const j = (await s.view()).journeys[0]; return [j.state, j.back, j.steps.filter((x) => x.differs).map((x) => x.n), j.asks]; };
+  const todo = async () => (await s.using((db) => todos(s.r, db))).map((t) => [t.text.replace(/^.*: /, ""), t.done]);
+  await s.go();
+  await say("wrong", "The button should say Order now");
+  await s.go();
+  assert.deepEqual(await now(), ["sent back", null, [], ["The button should say Order now"]], "the same pictures again: nothing to look at");
+  assert.deepEqual(await todo(), [["The button should say Order now", false]]);
+  s.write({ "app/cart/page.tsx": pageOf("Order it") });
+  await s.go();
+  assert.deepEqual(await now(), ["open", "Pat", [2], ["The button should say Order now"]]);
+  assert.deepEqual(await todo(), [["The button should say Order now", true]]);
+  assert.equal(await s.using((db) => journeysCount(s.r, db)!.open), 1);
+  assert.match(renderJourneys(s.r, await s.view()), /looks different since Pat sent it back \(step 2\): waiting for a person/);
+  // still not it, and something else: both stand, until there's something new to see
+  await say("wrong", "And say what it costs");
+  assert.deepEqual(await now(), ["sent back", null, [], ["The button should say Order now", "And say what it costs"]]);
+  s.write({ "app/cart/page.tsx": pageOf("Order now") });
+  await s.go();
+  await say("right", undefined, ["The button should say Order now"]);
+  assert.deepEqual(await now(), ["right", null, [], ["And say what it costs"]], "fine as it is, and that's still to do");
 });

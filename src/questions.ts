@@ -20,6 +20,7 @@ import { loadApiAnswers, loadScreenAnswers, recordPutRight, type Ask } from "./a
 import { apisOf } from "./api.ts";
 import { loadSent, readDecided, type Decided } from "./accept.ts";
 import { loadWorkTickets, todoId, type WorkTicket } from "./todo-tickets.ts";
+import { journeysView, journeySubject } from "./journeyrun.ts";
 import { coversOf, screensOf, type Covers } from "./screens.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -421,7 +422,7 @@ export function todos(repo: string, db: DB): Todo[] {
   const finish = (ts: Work[]): Todo[] => ts.map((t) => ({ ...t, ticket: tickets.get(t.id) ?? null })).sort((a, b) => Number(a.done) - Number(b.done));
   let seen: Coverage | null = null;
   const covOf = () => (seen ??= coverage(repo, db)); // once for all of it
-  const back = [...answered(repo, covOf), ...wordsBack(repo, covOf), ...screenWork(repo, covOf)];
+  const back = [...answered(repo, covOf), ...wordsBack(repo, covOf), ...screenWork(repo, db, covOf)];
   if (!Object.keys(decided).length) return finish(back);
   const cov = covOf();
   const state = (key?: string) => {
@@ -464,13 +465,14 @@ function wordsBack(repo: string, covOf: () => Coverage): Work[] {
   return Object.entries(loadSent(repo)).flatMap(([req, all]) => all.map((s) => ({ id: todoId("fix", req, s.note), kind: "fix", text: `${req}: ${s.note}`, req, done: s.hash !== now(req), why: "sent back" })));
 }
 /** Screens a person sent back, until they come out differently (src/screens.ts). */
-function screenWork(repo: string, covOf: () => Coverage): Work[] {
+function screenWork(repo: string, db: DB, covOf: () => Coverage): Work[] {
   const asked = (m: ReturnType<typeof loadScreenAnswers> | ReturnType<typeof loadApiAnswers>): Asked[] => [...m].flatMap(([subject, a]) => a.asks.map((x) => ({ subject, ...x })));
   const back = asked(loadScreenAnswers(repo));
   const calls = asked(loadApiAnswers(repo));
   if (!back.length && !calls.length) return [];
   const { covers } = coversOf(repo, covOf().reqs.map((r) => ({ ...r, file: r.path, flows: r.flowsFound })));
-  return [...screensBack(repo, back, covers), ...apiBack(repo, calls, covers)];
+  const ofJourney = (x: Asked) => x.subject.startsWith(journeySubject(""));
+  return [...screensBack(repo, back.filter((x) => !ofJourney(x)), covers), ...journeysBack(repo, db, back.filter(ofJourney)), ...apiBack(repo, calls, covers)];
 }
 type Asked = Ask & { subject: string };
 function apiBack(repo: string, back: Asked[], covers: Covers[]): Work[] {
@@ -478,6 +480,12 @@ function apiBack(repo: string, back: Asked[], covers: Covers[]): Work[] {
   const a = apisOf(repo, covers);
   // done when it's read here as something else than what was refused; one this change doesn't touch is as it was
   return back.map((x) => ({ id: todoId("fix", "api", x.subject, x.note), kind: "fix" as const, text: `${x.subject.split(" ").slice(-2).join(" ")}: ${x.note}`, req: null, done: a.items.some((i) => i.subject === x.subject && i.state !== "sent back" && i.print !== x.seen), why: `${x.by} sent this endpoint's change back`, about: { kind: "api" as const, subject: x.subject, note: x.note } }));
+}
+/** Journeys a person sent back, until they look different: then it's theirs to look at again. */
+function journeysBack(repo: string, db: DB, back: Asked[]): Work[] {
+  if (!back.length) return [];
+  const again = new Set(journeysView(repo, db).journeys.filter((j) => j.back).map((j) => journeySubject(j.name)));
+  return back.map((x) => ({ id: todoId("fix", "screen", x.subject, x.note), kind: "fix" as const, text: `${x.subject}: ${x.note}`, req: null, done: again.has(x.subject), why: `${x.by} sent this journey back`, about: { kind: "screen" as const, subject: x.subject, note: x.note } }));
 }
 function screensBack(repo: string, back: Asked[], covers: Covers[]): Work[] {
   if (!back.length) return [];

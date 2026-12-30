@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
-import { loadScreenAnswers, recordScreen } from "./agreed.ts";
+import { loadScreenAnswers, print, recordScreen } from "./agreed.ts";
 import { appIn, twice } from "./beforeafter.ts";
 import { onlyDemo, outside, outsideLines } from "./demodata.ts";
 import { inBrowser, journeysOf, routesOf, type Journey, type StepAt, type StepTaken } from "./journeys.ts";
@@ -30,6 +30,7 @@ export const journeySubject = (name: string) => SUBJECT + name;
 export interface StepShown extends StepAt {
   image: string | null; // a file in .codeistory/journeys
   steady: boolean; // it came out the same both times
+  print?: string; // what it looked like and said
   span?: [number, number]; // of a wide picture: from where to where it shows anything
   nothing?: true; // it looks just as the step before: did it do anything?
 }
@@ -85,6 +86,15 @@ export async function runJourneys(repo: string, db: DB, opts: { names?: string[]
   const asked = (n: string) => !opts.names?.length || opts.names.includes(n);
   const web = inBrowser(all).filter(([n]) => asked(n));
   const steps: StepShown[] = [];
+  const was = loadRun(repo);
+  // one that comes out as it did last time keeps its fingerprint, though a pixel or two differ
+  const printed = (journey: string, sayIt: string, file: string | null, said: string[], stopped?: string) => {
+    const words = createHash("sha256").update([...said, stopped ?? ""].join("\n")).digest("hex").slice(0, 8);
+    const old = was?.steps.find((s) => s.journey === journey && s.say === sayIt);
+    const kept = old?.image ? join(repo, JOURNEYS_DIR, old.image) : null;
+    if (file && old?.print?.endsWith(`.${words}`) && kept && existsSync(kept) && !differs(kept, file)) return old.print;
+    return `${file ? print(file) : ""}.${words}`;
+  };
   let sent: string[] = [];
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "cis-journeys-")));
   const interrupted = () => {
@@ -123,7 +133,7 @@ export async function runJourneys(repo: string, db: DB, opts: { names?: string[]
         const nothing = !!s.file && !s.stopped && last?.journey === s.journey && !!last.file && s.words.join("\n") === last.words.join("\n") && !differs(last.file, s.file);
         const pic = s.file ? readPng(readFileSync(s.file)) : null;
         const span = pic && filled(pic);
-        steps.push({ ...(span ? { span } : {}), ...(nothing ? { nothing: true as const } : {}), ...(s.asked ? { asked: s.asked } : {}), journey: s.journey, n: s.n, say: s.say, route: s.route, ...(s.stopped || again.stopped ? { stopped: s.stopped ?? `the second time, ${again.stopped}`, offers: s.offers ?? again.offers } : {}), ...(s.missed ? { missed: true as const } : {}), image, steady });
+        steps.push({ print: printed(s.journey, s.say, s.file, s.words, s.stopped), ...(span ? { span } : {}), ...(nothing ? { nothing: true as const } : {}), ...(s.asked ? { asked: s.asked } : {}), journey: s.journey, n: s.n, say: s.say, route: s.route, ...(s.stopped || again.stopped ? { stopped: s.stopped ?? `the second time, ${again.stopped}`, offers: s.offers ?? again.offers } : {}), ...(s.missed ? { missed: true as const } : {}), image, steady });
       });
     }
     const have = fromTests(repo);
@@ -134,11 +144,9 @@ export async function runJourneys(repo: string, db: DB, opts: { names?: string[]
         const there = p && existsSync(p.file) ? p : null;
         const image = there ? `${k + 1}-${i + 1}${extname(there.file).toLowerCase()}` : null;
         if (there) cpSync(there.file, join(pics, image!));
-        steps.push({ journey: name, n: i + 1, say: s.say, route: there?.route ?? null, image, steady: true, ...(there ? {} : { stopped: `no picture called “${s.picture}” has been read in: cis shots --from <the folder or .xcresult the UI tests save in>` }) });
+        steps.push({ journey: name, n: i + 1, say: s.say, route: there?.route ?? null, image, steady: true, ...(there ? { print: printed(name, s.say, there.file, []) } : { stopped: `no picture called “${s.picture}” has been read in: cis shots --from <the folder or .xcresult the UI tests save in>` }) });
       });
     }
-    // the ones not asked for stay as they were last looked at
-    const was = loadRun(repo);
     const plans = Object.fromEntries(all.filter(([n]) => asked(n)).map(([n, j]) => [n, planOf(j)]));
     for (const [k, [name, j]] of all.entries()) {
       if (asked(name) || was?.plans[name] !== planOf(j)) continue;
@@ -184,12 +192,13 @@ export function journeysRun(repo: string): Set<string> {
 export interface JourneyShown {
   name: string;
   phone: boolean;
-  steps: (StepShown & { from: "browser" | "tests"; added?: true })[]; // added: since a person agreed to the rest
+  steps: (StepShown & { from: "browser" | "tests"; added?: true; differs?: true })[]; // added: since a person agreed to the rest; differs: from when it was sent back
   gone: number; // steps they agreed to that aren't there now
   ran: boolean; // the pictures are of these steps
   state: "open" | "right" | "sent back";
   by: string | null;
   at: string | null;
+  back: string | null; // who sent it back, now that it looks different
   asks: string[]; // said to be wrong, and nobody has said it's done
 }
 export interface JourneysView {
@@ -217,7 +226,13 @@ export function journeysView(repo: string, db: DB): JourneysView {
       const plan = planOf(j);
       const ran = run?.plans[name] === plan;
       const a = answers.get(journeySubject(name));
-      const holds = a?.last?.after === plan;
+      const same = a?.last?.after === plan;
+      const mine = ran ? run!.steps.filter((s) => s.journey === name) : [];
+      // sent back, and a step looks different since: they're asked again
+      const saw = same && ran && a!.last!.decision === "sent back" ? a!.last!.saw : null;
+      const differs = mine.map((s, i) => !!saw?.[i] && s.steady && !!s.print && s.print !== saw[i]);
+      const back = differs.includes(true);
+      const holds = same && !back;
       // what they agreed to before, against what's there now
       const [open, ...was] = !holds && a?.last?.decision === "agreed" ? (a.last.after ?? "").split(".") : [];
       const [opened, ...now] = plan.split(".");
@@ -227,12 +242,13 @@ export function journeysView(repo: string, db: DB): JourneysView {
       return {
         name,
         phone: !!j.size && j.size !== "laptop" && (j.size === "phone" || Number(j.size.split("x")[0]) < 600),
-        steps: ran ? run!.steps.filter((s) => s.journey === name).map((s) => ({ ...s, from, ...mark(s.n) })) : j.steps.map((s, i) => ({ journey: name, n: i + 1, say: s.say, route: null, image: null, steady: true, from, ...mark(i + 1) })),
+        steps: ran ? mine.map((s, i) => ({ ...s, from, ...mark(s.n), ...(differs[i] ? { differs: true as const } : {}) })) : j.steps.map((s, i) => ({ journey: name, n: i + 1, say: s.say, route: null, image: null, steady: true, from, ...mark(i + 1) })),
         gone: known ? was.filter((x) => !now.includes(x)).length : 0,
         ran,
         state: !holds ? "open" : a!.last!.decision === "agreed" ? "right" : "sent back",
         by: holds ? a!.last!.by : null,
         at: holds ? a!.last!.at : null,
+        back: back ? a!.last!.by : null,
         asks: (a?.asks ?? []).map((x) => x.note),
       };
     }),
@@ -250,7 +266,7 @@ export function journeysCount(repo: string, db: DB): { open: number } | null {
 }
 
 /** A person says a journey is what the app should do, or what's wrong with it. */
-export function decideJourney(repo: string, db: DB, b: { name: string; run: string; decision: string; note?: string }): JourneyShown {
+export function decideJourney(repo: string, db: DB, b: { name: string; run: string; decision: string; note?: string; met?: string[] }): JourneyShown {
   if (b.decision !== "right" && b.decision !== "wrong") throw new UserError("decision is right or wrong");
   const note = (b.note ?? "").trim();
   if (b.decision === "wrong" && !note) throw new UserError("say what's wrong: it's the agent's next instruction");
@@ -260,7 +276,7 @@ export function decideJourney(repo: string, db: DB, b: { name: string; run: stri
   if (!j || !j.ran || v.run?.id !== b.run) throw new UserError("This journey changed since you opened the page: reload it and look again.");
   const broken = j.steps.find((s) => s.stopped);
   if (b.decision === "right" && broken) throw new UserError(`It stops at “${broken.say}”, so there's no telling whether the rest is right.`);
-  recordScreen(repo, { subject: journeySubject(b.name), for: [], before: null, after: loadRun(repo)!.plans[b.name], decision: b.decision === "right" ? "agreed" : "sent back", ...(note ? { note } : {}), ...(b.decision === "right" ? { met: j.asks } : {}) }, null);
+  recordScreen(repo, { subject: journeySubject(b.name), for: [], before: null, after: loadRun(repo)!.plans[b.name], decision: b.decision === "right" ? "agreed" : "sent back", ...(note ? { note } : {}), met: b.met?.filter((x) => j.asks.includes(x)) ?? (b.decision === "right" ? j.asks : []), saw: j.steps.map((s) => (s.steady ? (s.print ?? null) : null)) }, null);
   return read().journeys.find((x) => x.name === b.name)!;
 }
 
@@ -330,7 +346,7 @@ export function renderJourneys(repo: string, v: JourneysView): string {
   if (v.has) return renderSurvey(v.has);
   const out: string[] = [];
   for (const j of v.journeys) {
-    out.push("", `${j.name}  ${!j.ran ? "not run as it's written now" : j.state === "right" ? `right, says ${j.by}` : j.state === "sent back" ? `not right, says ${j.by}` : `waiting for a person to say it's right${j.steps.some((s) => s.added) || j.gone ? `: ${sinceAgreed(j)}` : ""}`}`);
+    out.push("", `${j.name}  ${!j.ran ? "not run as it's written now" : j.state === "right" ? `right, says ${j.by}` : j.state === "sent back" ? `not right, says ${j.by}` : j.back ? `looks different since ${j.back} sent it back (step${j.steps.filter((s) => s.differs).length === 1 ? "" : "s"} ${j.steps.filter((s) => s.differs).map((s) => s.n).join(", ")}): waiting for a person to say whether it's right now` : `waiting for a person to say it's right${j.steps.some((s) => s.added) || j.gone ? `: ${sinceAgreed(j)}` : ""}`}`);
     for (const s of j.steps) out.push(`  ${s.stopped ? "✗" : s.missed || !j.ran ? "·" : "✓"} ${s.n}. ${s.say}${s.route ? `  ${s.route}` : ""}${s.stopped ? `\n      stops here: ${s.stopped}${s.offers?.length ? `\n      there is: ${s.offers.map((o) => `“${o}”`).join(", ")}` : ""}` : s.missed ? "  (not reached)" : ""}${s.steady || s.stopped ? "" : "\n      came out differently the second time: something in it moves, or the demo data isn't put back"}${s.nothing ? "\n      looks the same as the step before: check that it did something" : ""}${(s.asked ?? []).map((a) => `\n      asked “${a}”, answered OK`).join("")}${s.image ? `\n      ${join(repo, JOURNEYS_DIR, s.image)}` : ""}`);
     for (const a of j.asks) out.push(`  To put right: ${a}`);
   }
