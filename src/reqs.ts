@@ -319,6 +319,8 @@ export interface FlowInfo {
   flow: E2E;
   fns: { path: string; start: number; end: number; tested: boolean }[];
   hash: string;
+  /** The hash as it was made before flows went into React components: what older agreements and verdicts were kept with. */
+  before: () => string;
 }
 export function flowInfo(repo: string, db: DB, e: views.EntryRow, files: Map<string, string[]>, deep = 3): FlowInfo | null {
   const flow = e2eFlowSync(repo, db, e, deep, deep * 40);
@@ -335,9 +337,23 @@ export function flowInfo(repo: string, db: DB, e: views.EntryRow, files: Map<str
     return files.get(p)!;
   };
   // the code the flow runs, as it is now: what a confirmation was made against
-  const h = createHash("sha1");
-  for (const f of [...rd.fns].sort((a, b) => (a.path + a.start).localeCompare(b.path + b.start))) h.update(`${f.path}\n`).update(lines(f.path).slice(f.start - 1, f.end).join("\n"));
-  return { flow, fns: rd.fns, hash: h.digest("hex").slice(0, 16) };
+  const hashOf = (fns: FlowInfo["fns"]) => {
+    const h = createHash("sha1");
+    for (const f of [...fns].sort((a, b) => (a.path + a.start).localeCompare(b.path + b.start))) h.update(`${f.path}\n`).update(lines(f.path).slice(f.start - 1, f.end).join("\n"));
+    return h.digest("hex").slice(0, 16);
+  };
+  const hash = hashOf(rd.fns);
+  let before: string | undefined;
+  return {
+    flow, fns: rd.fns, hash,
+    before: () => (before ??= !flow.followed ? hash : hashOf(readinessOfFlow(db, e2eFlowSync(repo, db, e, deep, deep * 40, false)!, e.kind, globalHandlersCached(repo, db)).fns)),
+  };
+}
+const joined = (hashes: string[]) => createHash("sha1").update(hashes.join(",")).digest("hex").slice(0, 16);
+/** Every function an entry reaches, and the components that only draw: what a rule about it can cite. */
+export function citable(repo: string, db: DB, e: views.EntryRow): { path: string; start: number; end: number }[] {
+  const flow = e2eFlowSync(repo, db, e, 8, 3000);
+  return flow ? [...readinessOfFlow(db, flow, e.kind, globalHandlersCached(repo, db)).fns, ...flow.drawn] : [];
 }
 let handlersMemo: { repo: string; value: ReturnType<typeof globalHandlers> } | null = null;
 function globalHandlersCached(repo: string, db: DB) {
@@ -527,10 +543,10 @@ function shotFingerprint(repo: string, s: Shot | undefined): string {
  * What a verdict was made for: the criterion's words, the flows' code, and the captures. A change to any retires it. One
  * about pictures is about nothing else: code that changed and still gives the same picture doesn't ask for another look.
  */
-function basisOf(r: Req, c: Criterion, infos: FlowInfo[], shots: Shot[], repo: string): string {
+function basisOf(r: Req, c: Criterion, infos: FlowInfo[], shots: Shot[], repo: string, before = false): string {
   return createHash("sha1")
     .update(`${r.id}/${c.id}\n${c.text}\n${c.verify}\n`)
-    .update(c.verify === "screen" && shots.some((s) => s.image) ? "" : infos.map((i) => i.hash).join(","))
+    .update(c.verify === "screen" && shots.some((s) => s.image) ? "" : infos.map((i) => (before ? i.before() : i.hash)).join(","))
     .update(c.verify === "screen" || c.verify === "api" ? shots.map((s) => shotFingerprint(repo, s)).join(",") : "")
     .digest("hex")
     .slice(0, 16);
@@ -554,6 +570,8 @@ export interface ReqView extends Omit<Req, "criteria"> {
   agreedBy: { by: string; at: string } | null;
   drift: boolean; // confirmed, and the flows' code changed since
   hashNow: string;
+  /** Whether a hash is of the code as it is now, also one made before flows went into React components. */
+  isNow: (hash: string) => boolean;
   verified: number;
   failing: number;
   /** Alarms watching what its flows emit (#63): metrics, product events, log lines, with their state in the tool. */
@@ -653,7 +671,8 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
   const views_: ReqView[] = reqs.map((r) => {
     const { found, missing } = matchFlows(r, all);
     const infos = found.map(info).filter((x): x is FlowInfo => !!x);
-    const hashNow = createHash("sha1").update(infos.map((i) => i.hash).join(",")).digest("hex").slice(0, 16);
+    const hashNow = joined(infos.map((i) => i.hash));
+    const isNow = (hash: string) => hash === hashNow || hash === joined(infos.map((i) => i.before()));
     const reqShots = shots.filter((s) => found.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
     const seen = (c: Criterion) => (c.verify === "screen" ? [...reqShots, ...(stepped.get(r.id) ?? [])] : reqShots); // the page as it's opened, and as somebody gets to it
     // everything its flows use, however deep: evidence is out of date when any of it changed
@@ -710,7 +729,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
         else if (ran && !old && ran.outcome === "fail") ev.push({ kind: "test", text: `${its} failed, and the criterion's words haven't changed. If they should, change them; if ${t.how === "same" ? "it's right with the test setup as it is here" : "the new test is right"}, agree to ${r.id} again`, at, ok: false, old: true, ...(t.how === "same" ? { setup: true } : {}), ...(ran.said ? { said: ran.said } : {}) });
         else if (t.how !== "same") ev.push({ kind: "test", text: `${its} ${ran && !old ? "failed to start here: check the new test still checks the same thing, then agree to " + r.id + " again" : `hasn't run: the test was ${t.how === "gone" ? "removed" : "changed"} here (cis reqs verify --base)`}`, at, ok: null, blocks: true, old: true });
       }
-      const v = verdicts.get(r.id, c.id, basisOf(r, c, infos, seen(c), repo)) as { verdict: string; reason: string; citations: string; model: string } | undefined;
+      const v = (verdicts.get(r.id, c.id, basisOf(r, c, infos, seen(c), repo)) ?? verdicts.get(r.id, c.id, basisOf(r, c, infos, seen(c), repo, true))) as { verdict: string; reason: string; citations: string; model: string } | undefined;
       if (v) {
         const cites = JSON.parse(v.citations) as Verdict["citations"];
         ev.push({ kind: "model", text: `${v.verdict === "pass" ? "Holds" : "Doesn't hold"}: ${v.reason}`, at: cites[0] ? `${cites[0].path}:${cites[0].start}` : undefined, ok: v.verdict === "pass" });
@@ -750,8 +769,9 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
       unagreed,
       agreedBy: was ? { by: was.by, at: was.at } : null,
       status: unagreed.length ? "changed" : r.status,
-      drift: !!r.confirmed && r.confirmed.hash !== hashNow && infos.length > 0,
+      drift: !!r.confirmed && infos.length > 0 && !isNow(r.confirmed.hash),
       hashNow,
+      isNow,
       verified: criteria.filter((c) => c.state === "verified").length,
       failing: criteria.filter((c) => c.state === "failing").length,
     };
@@ -827,7 +847,7 @@ export function setStatus(repo: string, db: DB, id: string, status: Status, only
     const tests = Object.fromEntries(changedTests(repo, db, base, [r], new Map()).filter((t) => t.how !== "same" || failed.has(`${t.key} ${t.file} ${t.name} ${t.body}`)).map((t) => [t.key.split("/")[1], t.now]));
     const old = reqAt(repo, base.sha, r.path);
     agree(repo, r, [...new Set(found.map((f) => f.name))], tests, old?.status === "confirmed" ? wordsOf(old) : {}, only);
-    r.confirmed = { date: new Date().toISOString().slice(0, 10), hash: createHash("sha1").update(infos.map((i) => i.hash).join(",")).digest("hex").slice(0, 16) };
+    r.confirmed = { date: new Date().toISOString().slice(0, 10), hash: joined(infos.map((i) => i.hash)) };
   }
   saveReq(repo, r);
   return r;
@@ -952,8 +972,7 @@ export function recordDrafts(repo: string, db: DB, app: string, json: { reqs: { 
     if (!d.criteria?.length) errors.push(`${where}: at least one criterion`);
     const found = flows.filter((f) => (d.flows ?? []).includes(f.name) || (d.flows ?? []).includes(f.label));
     for (const n of d.flows ?? []) if (!flows.some((f) => f.name === n || f.label === n)) errors.push(`${where}: no flow "${n}" in ${a.name}`);
-    const infos = found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x);
-    const fns = infos.flatMap((x) => x.fns);
+    const fns = found.flatMap((f) => citable(repo, db, f.entry));
     for (const [j, c] of (d.criteria ?? []).entries()) {
       if (!c.text?.trim()) errors.push(`${where} criterion ${j + 1}: text`);
       if (c.verify && !VERIFIES.includes(c.verify as Verify)) errors.push(`${where} criterion ${j + 1}: verify is one of ${VERIFIES.join(", ")}`);
@@ -995,7 +1014,7 @@ export function verdictWork(repo: string, db: DB, opts: { app?: string; limit?: 
     const reqShots = shots.filter((s) => found.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
     const seen = (c: Criterion) => (c.verify === "screen" ? [...reqShots, ...(stepped.get(r.id) ?? [])] : reqShots); // the page as it's opened, and as somebody gets to it
     for (const c of r.criteria.filter((c) => c.verify === "code" || c.verify === "screen" || c.verify === "api")) {
-      if (has.get(r.id, c.id, basisOf(r, c, infos, seen(c), repo))) continue;
+      if (has.get(r.id, c.id, basisOf(r, c, infos, seen(c), repo)) || has.get(r.id, c.id, basisOf(r, c, infos, seen(c), repo, true))) continue;
       if ((c.verify === "screen" || c.verify === "api") && !seen(c).some((s) => s.status !== null)) continue; // nothing captured to judge
       items.push({
         req: r.id,
@@ -1034,7 +1053,7 @@ export function recordVerdicts(repo: string, db: DB, json: { verdicts: Verdict[]
     if (!v.reason?.trim()) errors.push(`${where}: a reason`);
     const found = matchFlows(r, all).found;
     const infos = found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x);
-    const fns = infos.flatMap((x) => x.fns);
+    const fns = found.flatMap((f) => citable(repo, db, f.entry));
     if (c.verify === "code" && !v.citations?.length) errors.push(`${where}: a code verdict cites the lines it rests on`);
     for (const ct of v.citations ?? []) {
       if (!fns.some((f) => f.path === ct.path && ct.start >= f.start && ct.end <= f.end)) errors.push(`${where}: ${ct.path}:${ct.start}-${ct.end} isn't inside a function on its flows`);
@@ -1202,7 +1221,7 @@ export function recordLinks(repo: string, db: DB, json: { links: { id: string; f
     }
     const found = all.filter((f) => (l.flows ?? []).includes(f.name) || (l.flows ?? []).includes(f.label));
     for (const n of l.flows ?? []) if (!all.some((f) => f.name === n || f.label === n)) errors.push(`${l.id}: no flow "${n}"`);
-    const fns = found.map((f) => flowInfo(repo, db, f.entry, files)).filter((x): x is FlowInfo => !!x).flatMap((x) => x.fns);
+    const fns = found.flatMap((f) => citable(repo, db, f.entry));
     const before = errors.length;
     for (const c of l.criteria ?? []) {
       if (!r.criteria.some((x) => x.id === c.id)) errors.push(`${l.id}/${c.id}: no such criterion`);

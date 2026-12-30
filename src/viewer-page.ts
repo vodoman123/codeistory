@@ -775,14 +775,14 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     var c;
     if (t.kind === "boundary") { c = el("span", "chip b-" + t.boundary, t.call + "() ⇢ " + t.boundary); c.title = t.pkg || ""; return c; }
     if (t.kind === "package") return el("span", "chip package", t.call + "() → " + t.pkg);
-    if (t.kind === "unknown") { c = el("span", "chip unknown", "?" + t.call + "()"); c.title = "Doesn't resolve: shown, not guessed"; return c; }
-    if (t.state === "repeat") { c = el("span", "chip repeat", "↺ " + t.call + "()"); c.title = "Shown above, or recursion"; return c; }
+    if (t.kind === "unknown") { c = el("span", "chip unknown", "?" + callName(t.call)); c.title = "Doesn't resolve: shown, not guessed"; return c; }
+    if (t.state === "repeat") { c = el("span", "chip repeat", "↺ " + callName(t.call)); c.title = "Shown above, or recursion"; return c; }
     if (t.state === "expanded" && t.flow) {
-      c = el("span", "chip fn", (depth < 1 ? "▾ " : "▸ ") + t.call + "()");
+      c = el("span", "chip fn", (depth < 1 ? "▾ " : "▸ ") + callName(t.call));
       c.title = "Click to show or hide its flow";
       return c;
     }
-    c = el("span", "chip collapsed", "▸ " + t.call + "()"); c.title = "Past the depth: cis flow --depth to open"; return c;
+    c = el("span", "chip collapsed", "▸ " + callName(t.call)); c.title = "Past the depth: cis flow --depth to open"; return c;
   }
   function stepNode(s, depth) {
     var li = el("li", "step"), node = el("div", "node"), subs = [];
@@ -792,7 +792,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
       names.forEach(function (n, i) {
         var t = byCall[n];
         if (i) node.appendChild(el("span", "glyph", joiner || "→"));
-        if (!t) { node.appendChild(el("span", null, n + "()")); return; }
+        if (!t) { node.appendChild(el("span", null, callName(n))); return; }
         var c = chip(t, depth); node.appendChild(c);
         if (t.state === "expanded" && t.flow) subs.push({ chip: c, flow: t.flow, open: depth < 1 });
       });
@@ -1091,7 +1091,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
       var sbox = el("div", "chartwrap");
       sbox.appendChild(drawChart(simple, { code: !!state.slines, title: here.name, startText: here.name, endText: lv.length > 1 ? "Continue" : "Done", onHover: pickBox }, function (t) {
         if (t.detail) { state.sstack = state.sstack.concat([{ name: t.call, nodes: t.detail, prefix: t.npath + ".detail" }]); state.hl = null; state.pick = null; drawFlow(); return; }
-        state.fview = "chart"; state.stack = [{ name: t.call + "()", flow: t.flow }]; state.stackFor = state.app + ":" + state.flow; state.pick = null; drawFlow();
+        state.fview = "chart"; state.stack = [{ name: callName(t.call), flow: t.flow }]; state.stackFor = state.app + ":" + state.flow; state.pick = null; drawFlow();
       }));
       card.appendChild(sbox);
       if (f.chart.hidden && f.chart.hidden.length) {
@@ -1114,7 +1114,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
       var cur = levels[levels.length - 1];
       var box = el("div", "chartwrap");
       box.appendChild(drawChart(cur.flow, { code: state.code, title: levels.length === 1 ? titleOf(f) : cur.name, startText: levels.length === 1 ? titleOf(f) : cur.name, ready: f, path: cur.flow.path, onHover: pickBox }, function (t) {
-        state.stack = state.stack.concat([{ name: t.call + "()", flow: t.flow }]); state.pick = null; drawFlow();
+        state.stack = state.stack.concat([{ name: callName(t.call), flow: t.flow }]); state.pick = null; drawFlow();
       }));
       card.appendChild(box);
     }
@@ -1128,7 +1128,10 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
 
   var NS = "http://www.w3.org/2000/svg";
   function sv(tag, attrs, text) { var e = document.createElementNS(NS, tag); for (var k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; }
+  /** save(), or <Cart> for a component that's shown. */
+  function callName(c) { return c.charAt(0) === "<" ? c : c + "()"; }
   function plainName(call) {
+    if (String(call).charAt(0) === "<") return cap(words(String(call).slice(1, -1)));
     var parts = String(call).split("."), m = parts[parts.length - 1], obj = parts.length > 1 ? parts[parts.length - 2] : "";
     var w = words(m);
     // a bare verb takes its object (prisma.user.create → Create user); a verb with its own noun stands alone
@@ -1159,7 +1162,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     if (s.k === "if") { code = "if " + s.cond; text = plainExpr(s.cond) + "?"; }
     else if (s.k === "switch") { code = "switch " + s.subject; text = "Which " + words(s.subject) + "?"; }
     else if (s.k === "loop") { code = s.head; text = (m = /(?:for|for each)\s*\(?\s*(?:const|let|var)?\s*([\w$]+)\s+(?:of|in)\s+([\w$.]+)/.exec(s.head)) ? "For each " + words(m[1]) + " in " + words(m[2]) : "Repeat: " + s.head; }
-    else if (s.k === "do") { code = s.calls.length ? s.calls.map(function (c) { return c + "()"; }).join(", ") : "sets values"; text = s.calls.length ? s.calls.slice(0, 3).map(plainName).join(", then ").replace(/, then (.)/g, function (a, c) { return ", then " + c.toLowerCase(); }) : "Prepare values"; }
+    else if (s.k === "do") { code = s.calls.length ? s.calls.map(callName).join(", ") : "sets values"; text = s.calls.length ? s.calls.slice(0, 3).map(plainName).join(", then ").replace(/, then (.)/g, function (a, c) { return ", then " + c.toLowerCase(); }) : "Prepare values"; }
     else if (s.k === "return") { code = "return " + s.value; text = handBack(s.value, s.afterCalls); }
     else if (s.k === "throw") { code = "throw " + s.value; m = /\b([45]\d\d)\b/.exec(s.value); var d = /detail\s*=\s*["']([^"']+)/.exec(s.value) || /\(\s*["']([^"']+)/.exec(s.value); text = "Stop" + (m ? " with error " + m[1] : " with an error") + (d ? ": " + d[1] : ""); }
     else if (s.k === "try") { code = "try"; text = "Try the following"; }
@@ -1251,7 +1254,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
     var targets = s.targets || [];
     var bound = targets.filter(function (t) { return t.kind === "boundary"; }).map(function (t) { return t.boundary; });
     var opens = targets.filter(function (t) { return t.state === "expanded" && t.flow; });
-    var tag = bound.length ? "⇢ " + bound.filter(function (b, i) { return bound.indexOf(b) === i; }).join(", ") : opens.length ? "▸ open " + opens.map(function (t) { return t.call + "()"; }).slice(0, 2).join(", ") : null;
+    var tag = bound.length ? "⇢ " + bound.filter(function (b, i) { return bound.indexOf(b) === i; }).join(", ") : opens.length ? "▸ open " + opens.map(function (t) { return callName(t.call); }).slice(0, 2).join(", ") : null;
     if (s.journeyFlow !== undefined) {
       tag = s.journeyFlow >= 0 ? "▸ see how it works" : null;
       opens = s.journeyFlow >= 0 ? [{ call: s.label, journey: s.journeyFlow }] : [];
@@ -1415,7 +1418,7 @@ svg.chart g.n.hl rect, svg.chart g.n.hl polygon { stroke: var(--warn) !important
       }
       var tip = [];
       if (e.step) { var p = plainStep(e.step); tip.push(p.code); tip.push(p.ai ? "Label written by a model (inferred)" : "Label read from the code"); tip.push("line " + e.step.line); }
-      if (e.open) tip.push(e.open.detail ? "Click to see the steps inside" : "Click to open " + e.open.call + "()");
+      if (e.open) tip.push(e.open.detail ? "Click to see the steps inside" : "Click to open " + callName(e.open.call));
       if (tip.length) g.appendChild(sv("title", {}, tip.join("\n")));
       if (ctx.onHover && e.step) g.addEventListener("mouseenter", function () { var prev = g.ownerSVGElement && g.ownerSVGElement.querySelector(".picked"); if (prev) prev.classList.remove("picked"); g.classList.add("picked"); ctx.onHover(e); });
       if (e.open) g.addEventListener("click", function () { onOpen(e.open); });

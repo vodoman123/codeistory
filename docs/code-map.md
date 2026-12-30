@@ -135,6 +135,10 @@ With no coverage report nothing is marked untested; the flow says coverage is un
 handlers (`const onPress = () => …`) show as `defines` and expand like calls, so a screen's flow includes
 what its buttons do. `cis flow <function>` shows the same marks for a single function.
 
+A React screen is followed into its parts (`<Cart />`) as into a call, and each part gets a share of the room, so a big
+first one doesn't hide the rest (`--depth` and `--limit` open more). A part that only draws, or only passes a tap on to
+whoever uses it (a heading, a button), is left out of the flow; a requirement's rule can still cite its lines.
+
 Boundaries come from imports: a call on a database, HTTP, queue or SDK client, or on a module of yours that
 wraps one. Method calls on local objects and calls to a function's own parameters aren't marked unknown;
 they're the noise that would bury the flow. A call on a parameter with a declared type is followed through that type (#7):

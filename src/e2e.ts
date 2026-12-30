@@ -10,6 +10,8 @@
  *   → package    a call into another workspace package: one box, not its code
  *   ⇢ boundary   where the flow leaves the code: database, http, queue, or a third-party SDK
  *   ? unknown    a function call that doesn't resolve, shown rather than guessed (docs/DESIGN.md rule 3)
+ * A React component is followed from where it's shown (`<Cart />`), as a call is. One that only draws (a heading, a
+ * button that passes its tap on) isn't on the flow; its lines are kept in `drawn`, so that a rule can still cite them.
  * Method calls on local objects (`c.header()`, `items.map()`) aren't shown as unknown: they're the noise
  * that would bury the flow. Resolution improves with types (#7); following a flow into another service
  * needs runtime traces (#14).
@@ -18,7 +20,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { appOf, loadWorkspace, type App } from "./apps.ts";
-import { typeHead, flowOf, flowOfModule, renderWith, type Flow, type Step } from "./flow.ts";
+import { callName, typeHead, flowOf, flowOfModule, renderWith, type Flow, type Step } from "./flow.ts";
 import * as gitlog from "./gitlog.ts";
 import { LinkIndex, moduleKey } from "./links.ts";
 import { branchLabels, current } from "./infer.ts";
@@ -67,6 +69,9 @@ export interface E2E {
   collapsed: number;
   unknown: string[];
   boundaries: Boundary[];
+  /** Components on the flow that only draw, and what they call: not shown, and no part of what the flow does. */
+  drawn: { path: string; start: number; end: number }[];
+  followed: boolean; // whether it went into a component, or a handler written in one
   overlay?: Overlay; // not serialised: health marks are computed while rendering
 }
 
@@ -80,9 +85,11 @@ interface Ctx {
   maxDepth: number;
   budget: number; // lines left
   seen: Set<string>;
+  components: boolean; // follow <Cart />
+  drawn: Map<string, { path: string; start: number; end: number }>;
   files: Map<string, string>;
   fnRow: ReturnType<DB["prepare"]>;
-  stats: { shown: number; collapsed: number; unknown: Set<string>; boundaries: Set<Boundary> };
+  stats: { shown: number; collapsed: number; followed: boolean; unknown: Set<string>; boundaries: Set<Boundary> };
 }
 
 const boundaryOf = (spec: string): Boundary | undefined => BOUNDARIES.find(([rx]) => rx.test(spec))?.[1];
@@ -261,6 +268,16 @@ function fnTarget(ctx: Ctx, call: string, fid: string, path: string): Target {
 }
 
 const callsOf = (s: Step): string[] => ("calls" in s ? s.calls : []);
+/** Whether a component does something, shows one that does, or reaches outside the code. */
+const acts = (x: Expanded): boolean => {
+  if (x.actions) return true;
+  const out = (f: Expanded): boolean => {
+    const walk = (steps: Step[]): boolean => steps.some((s) => ((s as Step & { targets?: Target[] }).targets ?? []).some((t) => t.kind === "boundary" || t.call.startsWith("<") || (!!t.flow && out(t.flow))) || bodiesOf(s).some(walk));
+    return walk(f.steps);
+  };
+  return out(x);
+};
+const shownIn = (steps: Step[]): string[] => steps.flatMap((s) => [...callsOf(s).filter((c) => c.startsWith("<")), ...bodiesOf(s).flatMap(shownIn)]);
 const bodiesOf = (s: Step): Step[][] => {
   switch (s.k) {
     case "if":
@@ -288,6 +305,7 @@ function expand(
   depth: number,
   ancestors: Set<string>,
   outer: Set<string> = new Set(), // locals of the enclosing function, for closures defined inside it
+  within = 0, // components around this one
 ): Expanded | null {
   const src = source(ctx, fn.path);
   const flow = fn.module ? flowOfModule(fn.path, src, fn.name, fn.start, fn.end) : flowOf(fn.path, src, fn.name, fn.start, fn.end);
@@ -311,11 +329,72 @@ function expand(
   if (fn.fid) inner.add(fn.fid);
   const locals = new Set([...outer, ...flow.locals]);
 
+  // a screen's parts share the room there is, or the first would take it all and the rest go unseen
+  const parts = new Map<string, Target>();
+  if (ctx.components) for (const c of shownIn(flow.steps)) {
+    const t = parts.has(c) ? null : resolveCall(ctx, fn.path, c.slice(1, -1), locals);
+    if (t?.kind === "fn" && t.fid) parts.set(c, { ...t, call: c });
+  }
+  const left = new Set(parts.keys());
+  // const save = () => …, in a component: what its taps run. A local's name says nothing elsewhere, so not followed there
+  const handler = (name: string): Target | null => {
+    const fid = ctx.components && flow.actions !== undefined && fn.fid ? `${fn.fid}.${name}` : null;
+    return fid && ctx.fnRow.get(fid) ? { call: name, kind: "fn", fid, path: fn.path } : null;
+  };
+  /** What <Cart /> shows, when it's this repo's own and does something; null leaves it out. */
+  const component = (c: string): Target | null => {
+    const share = Math.max(1, left.size);
+    left.delete(c);
+    const t = parts.get(c);
+    if (!t?.fid || ctx.drawn.has(t.fid)) return null;
+    if (inner.has(t.fid) || ctx.seen.has(t.fid)) return { ...t, state: "repeat" };
+    const row = ctx.db.prepare("SELECT name, path, start, end FROM functions WHERE id = ?").get(t.fid) as { name: string; path: string; start: number; end: number } | undefined;
+    if (!row) return null;
+    ctx.stats.followed = true;
+    // the only part of a screen is the screen, whatever room is left
+    if (within >= ctx.maxDepth || (ctx.budget <= 0 && share > 1)) {
+      ctx.stats.collapsed++;
+      return flowOf(row.path, source(ctx, row.path), row.name, row.start, row.end)?.actions ? { ...t, state: "collapsed" } : null;
+    }
+    // what it calls is as near to it as what the screen calls is to the screen: a screen is often only its parts
+    const was = { budget: ctx.budget, seen: new Set(ctx.seen), stats: { ...ctx.stats, unknown: new Set(ctx.stats.unknown), boundaries: new Set(ctx.stats.boundaries) } };
+    ctx.budget = Math.ceil(was.budget / share);
+    const child = expand(ctx, { fid: t.fid, ...row }, 0, inner, new Set(), within + 1);
+    ctx.budget += was.budget - Math.ceil(was.budget / share); // what it left, and what was kept for the others
+    if (!child) return null;
+    if (acts(child)) {
+      ctx.stats.shown++;
+      return { ...t, state: "expanded", flow: child };
+    }
+    ctx.budget = was.budget;
+    ctx.seen = was.seen;
+    ctx.stats = { ...was.stats, followed: true };
+    const keep = (x: Expanded) => {
+      if (x.fid) ctx.drawn.set(x.fid, { path: x.path, start: x.start, end: x.end });
+      const walk = (steps: Step[]) => {
+        for (const s of steps) {
+          for (const y of (s as Step & { targets?: Target[] }).targets ?? []) if (y.flow) keep(y.flow);
+          bodiesOf(s).forEach(walk);
+        }
+      };
+      walk(x.steps);
+    };
+    keep(child);
+    return null;
+  };
+
   const visit = (steps: Step[]) => {
     for (const s of steps) {
       const targets: Target[] = [];
       for (const c of callsOf(s)) {
-        const t = resolveCall(ctx, fn.path, c, locals, flow.types);
+        if (c.startsWith("<")) {
+          const t = component(c);
+          if (t) targets.push(t);
+          continue;
+        }
+        const own = s.k === "defines" ? handler(c) : null;
+        if (own) ctx.stats.followed = true;
+        const t = own ?? resolveCall(ctx, fn.path, c, locals, flow.types);
         if (!t) continue;
         if (t.kind === "unknown") ctx.stats.unknown.add(c);
         if (t.kind === "boundary") ctx.stats.boundaries.add(t.boundary!);
@@ -325,7 +404,10 @@ function expand(
             const row = ctx.db.prepare("SELECT name, path, start, end FROM functions WHERE id = ?").get(t.fid) as { name: string; path: string; start: number; end: number } | undefined;
             // A function defined inside this one (a component's handler) sees this one's locals.
             const closure = fn.fid && t.fid.startsWith(fn.fid + ".") ? locals : new Set<string>();
-            const child = row ? expand(ctx, { fid: t.fid, ...row }, depth + 1, inner, closure) : null;
+            const kept = left.size ? Math.floor(ctx.budget / 2) : 0; // for the parts still to come
+            ctx.budget -= kept;
+            const child = row ? expand(ctx, { fid: t.fid, ...row }, depth + 1, inner, closure, within) : null;
+            ctx.budget += kept;
             // a view inside a view that only draws (a background, confetti, an avatar): closed, so the screen's own
             // actions and sub-screens read first
             if (child && fn.fid && (out as any).view && child.view && !child.actions) {
@@ -344,6 +426,7 @@ function expand(
         targets.push(t);
       }
       if (targets.length) (s as Step & { targets?: Target[] }).targets = targets;
+      if ("calls" in s && s.calls.some((c) => c.startsWith("<"))) s.calls = s.calls.filter((c) => !c.startsWith("<") || targets.some((t) => t.call === c));
       Object.defineProperty(s, "path", { value: fn.path, enumerable: false }); // for the health overlay
       // inferred; a one-line `if (x) throw …` has a decision and a step on the same line, so each kind keeps to its own
       const lab = s.k === "if" || s.k === "switch" ? labels.get(s.line) : stepLabels.get(s.line);
@@ -372,12 +455,12 @@ export async function e2eFlow(repo: string, db: DB, start: FlowStart, maxDepth =
 }
 
 /** e2eFlow once the parsers are loaded (initParsers): for checks that run inside synchronous code. */
-export function e2eFlowSync(repo: string, db: DB, start: FlowStart, maxDepth = 3, budget = 40): E2E | null {
+export function e2eFlowSync(repo: string, db: DB, start: FlowStart, maxDepth = 3, budget = 40, components = true): E2E | null {
   const { links, facts, apps } = loadLinks(repo, db);
   const ctx: Ctx = {
-    repo, db, links, facts, apps, app: start.app, maxDepth, budget, seen: new Set(), files: new Map(),
+    repo, db, links, facts, apps, app: start.app, maxDepth, budget, seen: new Set(), components, drawn: new Map(), files: new Map(),
     fnRow: db.prepare("SELECT tests, gaps FROM functions WHERE id = ?"),
-    stats: { shown: 0, collapsed: 0, unknown: new Set(), boundaries: new Set() },
+    stats: { shown: 0, collapsed: 0, followed: false, unknown: new Set(), boundaries: new Set() },
   };
   let fn: { fid?: string; path: string; name: string; start: number; end: number; module?: boolean } | null = null;
   if (start.targetId) {
@@ -396,6 +479,8 @@ export function e2eFlowSync(repo: string, db: DB, start: FlowStart, maxDepth = 3
     collapsed: ctx.stats.collapsed,
     unknown: [...ctx.stats.unknown].sort(),
     boundaries: [...ctx.stats.boundaries].sort(),
+    drawn: [...ctx.drawn.values()],
+    followed: ctx.stats.followed,
     overlay: new Overlay(repo, db),
   };
 }
@@ -414,11 +499,12 @@ function hooksFor(overlay?: Overlay): Parameters<typeof renderWith>[0] {
   const self = {
     label(s: Step, call: string) {
       const t = targetsOf(s).find((x) => x.call === call);
-      if (!t) return `${call}()`;
-      if (t.kind === "boundary") return `${call}() ⇢ ${t.boundary}`;
-      if (t.kind === "package") return `${call}() → ${t.pkg}`;
-      if (t.kind === "unknown") return `?${call}()`;
-      return `${t.state === "expanded" ? "▾" : t.state === "repeat" ? "↺" : "▸"} ${call}()${t.pkg ? ` · ${t.pkg}` : ""}`;
+      const name = callName(call);
+      if (!t) return name;
+      if (t.kind === "boundary") return `${name} ⇢ ${t.boundary}`;
+      if (t.kind === "package") return `${name} → ${t.pkg}`;
+      if (t.kind === "unknown") return `?${name}`;
+      return `${t.state === "expanded" ? "▾" : t.state === "repeat" ? "↺" : "▸"} ${name}${t.pkg ? ` · ${t.pkg}` : ""}`;
     },
     open(s: Step) {
       return targetsOf(s).some((t) => t.state === "expanded");

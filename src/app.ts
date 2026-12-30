@@ -66,6 +66,7 @@ export interface AppReq {
   editedTests: string[]; // what the main branch's version of a test edited here says, until a person agrees to the edit
   edited: boolean; // its words differ from the base branch's
   hash: string; // of its flows' code
+  isNow: (hash: string) => boolean; // for the server: whether that hash is of the code as it is now
   gone: string[]; // flows that carried it out when it was agreed, and aren't there now
   criteria: AppCriterion[];
   alarms: { tool: string; name: string; state: string | null; watches: string }[];
@@ -259,6 +260,7 @@ function reqOf(r: ReqView, shots: Shot[], sentBack: string | null = null): AppRe
     flowsMissing: r.flowsMissing,
     edited: false,
     hash: r.hashNow,
+    isNow: r.isNow,
     gone: r.gone,
     unagreed: r.unagreed,
     editedTests: r.criteria.flatMap((c) => c.evidence.filter((e) => e.old).map((e) => `${c.id}: ${e.text}`)),
@@ -282,7 +284,7 @@ async function dataOf(repo: string, db: DB, opts: { app?: string }): Promise<App
   const shots = loadShots(repo);
   const { loadSent, standing } = await import("./accept.ts");
   const sent = loadSent(repo);
-  const reqs = cov.reqs.filter((r) => r.status !== "rejected").map((r) => reqOf(r, shots, standing(sent[r.id], r.hashNow)?.note));
+  const reqs = cov.reqs.filter((r) => r.status !== "rejected").map((r) => reqOf(r, shots, standing(sent[r.id], r.isNow)?.note));
   const inbox: InboxItem[] = [];
   const re = (await import("./watch.ts")).lastRecheck(repo);
   // broken first: what used to hold and doesn't
