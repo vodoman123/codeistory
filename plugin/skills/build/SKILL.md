@@ -74,7 +74,9 @@ reqs_verify_work), `reqs verdict --record <file>` (verdicts). `cis <command> --h
 2. If the app runs locally and screens or API criteria changed, run `cis shots`. Where you wrote steps (2.6), run
    `cis journeys` and open every picture: is it the step it says, with nothing broken or cut off? A step that stops, or came
    out differently the second time, is put right before going on.
-3. Call `index`, then `reqs_verify_work`, judge what it returns (see the `reqs` skill), and record verdicts.
+3. Call `index`, then `reqs_verify_work`, judge what it returns (see the `reqs` skill), and record verdicts. A `screen`
+   criterion isn't proved by its test alone: open its picture, and say whether its words hold there. When a later change
+   makes a picture come out differently, it's asked for again, also for a requirement you didn't build.
 4. Call `req` again. Any criterion `failing`: fix the code (not the test, unless the test was wrong) and loop.
    Any `unverified`: add the missing evidence and loop. Stop after three loops without progress and report
    what blocks it.

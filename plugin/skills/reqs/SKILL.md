@@ -61,7 +61,7 @@ ticket's own words. Record with `reqs_link_record`. Draft (below) only for flows
    native app, the screenshots its UI tests saved are the captures: `cis shots --from <folder or .xcresult>`.
 3. Call `reqs_verify_work`. For each item: for `code`, read the numbered code; for `screen`, open the image
    file and read it; for `api`, read the recorded response. Decide pass or fail only when the evidence shows
-   it; skip items it can't decide (say which, and what evidence would decide them).
+   it; a test that passes is no reason to pass a `screen` one, only the picture is; skip items it can't decide (say which, and what evidence would decide them).
 4. Call `reqs_verdict_record`. Code verdicts cite the lines they rest on, with a short quote.
 5. Report: criteria verified, failing (with the reason), and still unverified (what's missing: a test, a
    capture).

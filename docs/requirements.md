@@ -97,6 +97,9 @@ something passed, or the running app was captured and read, and nothing it depen
 - **A result goes out of date** when any file the test or the feature imports changes, however deep, or a package,
   settings or data file git tracks does. An edit to anything else changes nothing. Swift and Kotlin import modules,
   not files, so there any app file counts. A report older than the code is out of date from the start.
+- **How a screen looks needs a look.** Where pictures are taken (`codeistory.shots.json`), a `screen` criterion needs a test
+  that passes and a picture somebody checked against its words, or a checked picture alone. A look holds until the words or
+  the picture change, not each time the code does. Where no pictures are taken, a test is enough.
 - **When several tests share a name, one that fails is enough.**
 - **A flow that was there when people agreed, and is gone, breaks its requirement**, and the pull request says so.
 - **An edited test doesn't judge itself.** When a branch changes or removes a test and leaves the criterion's words

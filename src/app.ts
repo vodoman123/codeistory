@@ -201,6 +201,7 @@ function reqOf(r: ReqView, shots: Shot[], sentBack: string | null = null): AppRe
   const mine = shots.filter((s) => r.flowsFound.some((f) => f.app === s.app && f.label === s.label && f.path === s.path));
   const criteria = r.criteria.map((c) => criterionOf(r, c, mine));
   const proved = criteria.filter((c) => c.state === "done").length;
+  const unseen = r.criteria.filter((c) => c.state === "unverified" && c.evidence.some((e) => e.look));
   const firing = r.alarms.filter((a) => a.state === "firing");
   const failing = criteria.filter((c) => c.state === "broken");
   let state: State;
@@ -217,7 +218,7 @@ function reqOf(r: ReqView, shots: Shot[], sentBack: string | null = null): AppRe
   } else if (r.status === "inferred" || r.status === "proposed") {
     state = "needs";
     why = r.status === "inferred" ? "drafted from the code: confirm, change or reject it" : r.source ? `from ${r.source.split(" ")[1]}: confirm it's what you want` : "proposed: confirm it";
-  } else if (!r.flowsFound.length && proved === 0) {
+  } else if (!r.flowsFound.length && proved === 0 && !unseen.length) {
     state = "progress";
     why = r.flowsMissing.length ? `not built yet: ${r.flowsMissing.join(", ")}` : "not built yet";
   } else if (r.status === "changed" && sentBack) {
@@ -235,7 +236,7 @@ function reqOf(r: ReqView, shots: Shot[], sentBack: string | null = null): AppRe
     why = `all ${criteria.length} criteria proved`;
   } else {
     state = "progress";
-    why = r.drift ? "re-checking: its code changed since it was agreed" : `${proved} of ${criteria.length} proved`;
+    why = r.drift ? "re-checking: its code changed since it was agreed" : unseen.length && proved + unseen.length === criteria.length ? `built; ${unseen.map((c) => c.id).join(", ")} still ${unseen.length === 1 ? "needs its picture" : "need their pictures"} checked` : `${proved} of ${criteria.length} proved`;
   }
   const screenOf = (f: ReqView["flowsFound"][number]) => mine.find((s) => s.kind === "screen" && s.image && s.label === f.label && s.path === f.path)?.image ?? null;
   return {

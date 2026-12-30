@@ -48,7 +48,7 @@ import { current } from "./infer.ts";
 import { loadMonitors } from "./monitors.ts";
 import { globalHandlers, readinessOfFlow } from "./readiness.ts";
 import { stepShots } from "./journeys.ts";
-import { loadShots, SHOTS_DIR, type Shot } from "./shots.ts";
+import { loadConfig, loadShots, SHOTS_DIR, type Shot } from "./shots.ts";
 import { bundleResults } from "./xcresult.ts";
 import { git, revParse, showFile } from "./gitlog.ts";
 import { UserError, type DB } from "./store.ts";
@@ -520,13 +520,17 @@ function shotFingerprint(repo: string, s: Shot | undefined): string {
   try {
     if (s.image) img = createHash("sha1").update(readFileSync(join(repo, SHOTS_DIR, s.image))).digest("hex");
   } catch {}
-  return `${s.status}|${s.body ?? ""}|${s.image ?? ""}|${img}`;
+  // a journey's picture is named after its place in the journey, which a step added before it moves
+  return `${s.status}|${s.body ?? ""}|${s.image?.startsWith("../") ? s.title : (s.image ?? "")}|${img}`;
 }
-/** What a verdict was made for: the criterion's words, the flows' code, and the captures. A change to any retires it. */
+/**
+ * What a verdict was made for: the criterion's words, the flows' code, and the captures. A change to any retires it. One
+ * about pictures is about nothing else: code that changed and still gives the same picture doesn't ask for another look.
+ */
 function basisOf(r: Req, c: Criterion, infos: FlowInfo[], shots: Shot[], repo: string): string {
   return createHash("sha1")
     .update(`${r.id}/${c.id}\n${c.text}\n${c.verify}\n`)
-    .update(infos.map((i) => i.hash).join(","))
+    .update(c.verify === "screen" && shots.some((s) => s.image) ? "" : infos.map((i) => i.hash).join(","))
     .update(c.verify === "screen" || c.verify === "api" ? shots.map((s) => shotFingerprint(repo, s)).join(",") : "")
     .digest("hex")
     .slice(0, 16);
@@ -537,8 +541,8 @@ function basisOf(r: Req, c: Criterion, infos: FlowInfo[], shots: Shot[], repo: s
 export type CriterionState = "verified" | "failing" | "unverified";
 export interface CriterionView extends Criterion {
   state: CriterionState;
-  /** blocks: until this is settled the criterion isn't verified, whatever else passed. old: about the base branch's version of a test. setup: that test reads the same here, and what it shares was changed. said: what a failed test said. */
-  evidence: { kind: "test" | "model" | "metric" | "alert" | "capture"; text: string; at?: string; ok: boolean | null; blocks?: boolean; old?: boolean; setup?: boolean; said?: string }[];
+  /** blocks: until this is settled the criterion isn't verified, whatever else passed. old: about the base branch's version of a test. setup: that test reads the same here, and what it shares was changed. said: what a failed test said. look: its test passes, and only a look at its picture is missing. */
+  evidence: { kind: "test" | "model" | "metric" | "alert" | "capture"; text: string; at?: string; ok: boolean | null; blocks?: boolean; look?: boolean; old?: boolean; setup?: boolean; said?: string }[];
   modelOnly: boolean; // a model's reading says it holds, and nothing codeistory ran does
 }
 export interface ReqView extends Omit<Req, "criteria"> {
@@ -633,6 +637,19 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
     const p = at.slice(0, i), l = Number(at.slice(i + 1));
     return infos.some((x) => x.fns.some((f) => f.path === p && l >= f.start && l <= f.end));
   };
+  const apps = ((): Record<string, string> => {
+    try {
+      return loadConfig(repo)?.apps ?? {};
+    } catch {
+      return {}; // a config that can't be read says nothing
+    }
+  })();
+  // the app a requirement is of: by what carries it out, by its name, or, when that's no app here (a new project's name), any
+  const known = new Set(all.map((f) => f.app));
+  const pictured = (r: Req, on: string[]) => {
+    const taken = (a: string) => a in apps || shots.some((s) => s.app === a && s.kind === "screen" && s.image);
+    return stepped.has(r.id) || on.some(taken) || (on.length ? false : known.has(r.app ?? "") ? taken(r.app!) : Object.keys(apps).length > 0);
+  };
   const views_: ReqView[] = reqs.map((r) => {
     const { found, missing } = matchFlows(r, all);
     const infos = found.map(info).filter((x): x is FlowInfo => !!x);
@@ -701,7 +718,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
       // a UI test's screenshot shows the screen but doesn't judge it: a model's reading (or a person) says whether it holds
       const older = (s: Shot) => (changedAfter(repo, flowUses, Date.parse(s.at)) ? ", taken before the code changed" : "");
       if (c.verify === "screen" || c.verify === "api") for (const s of reqShots) ev.push(s.source === "tests" ? { kind: "capture", text: `${(s.gallery ?? []).length} UI-test screenshot${(s.gallery ?? []).length === 1 ? "" : "s"} of ${s.label.replace(/^screen /, "")} (to judge: /codeistory:reqs)`, ok: null } : { kind: "capture", text: `${s.url}: ${s.status ?? "not taken"}${s.note ? ` (${s.note})` : ""}${older(s)}`, ok: s.status === null || older(s) ? null : s.ok });
-      if (c.verify === "screen") for (const s of stepped.get(r.id) ?? []) ev.push({ kind: "capture", text: `A picture of ${s.title}${older(s)}`, ok: null });
+      if (c.verify === "screen") for (const s of stepped.get(r.id) ?? []) ev.push({ kind: "capture", text: `A picture of ${s.title}${older(s)}`, ok: older(s) ? null : true });
       if (c.verify === "metric") {
         metricsSetup();
         const want = r.metric ?? /`([\w.:-]+)`/.exec(c.text)?.[1] ?? null;
@@ -711,6 +728,9 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
       }
       // what decides: a failing test or verdict fails it; a passing one of the kind it asks for verifies it
       const decisive = ev.filter((e) => e.ok !== null && (c.verify === "test" ? e.kind === "test" : c.verify === "metric" ? e.kind === "metric" || e.kind === "alert" : e.kind === "model" || e.kind === "test"));
+      // a test reads the page's words, not how it looks: where pictures are taken, one has to be checked as well
+      if (c.verify === "screen" && pictured(r, found.map((f) => f.app)) && decisive.length && decisive.every((e) => e.kind === "test" && e.ok))
+        ev.push({ kind: "capture", text: `its test passes, and ${seen(c).some((s) => s.image) ? "nobody has checked its picture against these words yet" : "there's no picture of it yet"}`, ok: null, blocks: true, look: true });
       const holds = decisive.length > 0 && (c.verify !== "metric" || decisive.every((e) => e.ok));
       // a model's reading counts only beside something codeistory ran: a test, or the running app it read
       const modelOnly = holds && !ev.some((e) => e.kind !== "model" && e.ok);
