@@ -12,6 +12,24 @@ export interface Picture {
 }
 
 const MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+/** From where to where a wide picture shows anything: its sides, where every row goes on as it began, left out. Null for a phone's. */
+export function filled(p: Picture): [number, number] | null {
+  const { width: w, height: h, data } = p;
+  if (w < 600) return null;
+  const px = new Uint32Array(data.buffer.slice(data.byteOffset, data.byteOffset + w * h * 4));
+  let [from, to] = [w, 0];
+  for (let y = 0; y < h; y++) {
+    const [a, b] = [y * w, (y + 1) * w - 1];
+    let x = 0;
+    while (x < from && px[a + x] === px[a]) x++;
+    from = Math.min(from, x);
+    x = w - 1;
+    while (x >= to && px[a + x] === px[b]) x--;
+    to = Math.max(to, x + 1);
+  }
+  return from < to ? [from, to] : [0, w];
+}
+
 const MAX_PIXELS = 60_000_000; // a corrupt header can claim any size
 
 export function readPng(file: Buffer): Picture | null {

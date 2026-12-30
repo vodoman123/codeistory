@@ -17,7 +17,7 @@ import { loadScreenAnswers, recordScreen } from "./agreed.ts";
 import { appIn, twice } from "./beforeafter.ts";
 import { onlyDemo, outside, outsideLines } from "./demodata.ts";
 import { inBrowser, journeysOf, routesOf, type Journey, type StepAt, type StepTaken } from "./journeys.ts";
-import { difference, readPng } from "./png.ts";
+import { difference, filled, readPng } from "./png.ts";
 import { commitOf, CONFIG_FILE, loadConfig, loadPlaywright, loadShots, missingEnv, SHOTS_DIR, type ShotsConfig } from "./shots.ts";
 import { devServer } from "./stack.ts";
 import { loadNamed } from "./testshots.ts";
@@ -30,6 +30,7 @@ export const journeySubject = (name: string) => SUBJECT + name;
 export interface StepShown extends StepAt {
   image: string | null; // a file in .codeistory/journeys
   steady: boolean; // it came out the same both times
+  span?: [number, number]; // of a wide picture: from where to where it shows anything
   nothing?: true; // it looks just as the step before: did it do anything?
 }
 export interface JourneyRun {
@@ -120,7 +121,9 @@ export async function runJourneys(repo: string, db: DB, opts: { names?: string[]
         const steady = !s.stopped === !again.stopped && !s.file === !again.file && (!s.file || !differs(s.file, again.file!)) && s.words.join("\n") === again.words.join("\n");
         const last = takes[0][i - 1];
         const nothing = !!s.file && !s.stopped && last?.journey === s.journey && !!last.file && s.words.join("\n") === last.words.join("\n") && !differs(last.file, s.file);
-        steps.push({ ...(nothing ? { nothing: true as const } : {}), ...(s.asked ? { asked: s.asked } : {}), journey: s.journey, n: s.n, say: s.say, route: s.route, ...(s.stopped || again.stopped ? { stopped: s.stopped ?? `the second time, ${again.stopped}`, offers: s.offers ?? again.offers } : {}), ...(s.missed ? { missed: true as const } : {}), image, steady });
+        const pic = s.file ? readPng(readFileSync(s.file)) : null;
+        const span = pic && filled(pic);
+        steps.push({ ...(span ? { span } : {}), ...(nothing ? { nothing: true as const } : {}), ...(s.asked ? { asked: s.asked } : {}), journey: s.journey, n: s.n, say: s.say, route: s.route, ...(s.stopped || again.stopped ? { stopped: s.stopped ?? `the second time, ${again.stopped}`, offers: s.offers ?? again.offers } : {}), ...(s.missed ? { missed: true as const } : {}), image, steady });
       });
     }
     const have = fromTests(repo);

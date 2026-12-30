@@ -33,7 +33,7 @@ import { onlyDemo, outside } from "./demodata.ts";
 import { inBrowser, journeysOf, routesOf, stepName, walk, type Journey, type StepAt, type StepTaken } from "./journeys.ts";
 import { isTestPath } from "./parse.ts";
 import { cloneFolder, copyRepo, relink, run, tail } from "./noticed.ts";
-import { difference, readPng, sideBySide, writePng, type Box } from "./png.ts";
+import { difference, filled, readPng, sideBySide, writePng, type Box } from "./png.ts";
 import { clockEnv } from "./clock.ts";
 import { clockOf, loadPlaywright, missingEnv, shotName, CONFIG_FILE, STATE, loadConfig, SHOTS_DIR, takeShots, type Shot, type ShotsConfig } from "./shots.ts";
 import { connect, UserError } from "./store.ts";
@@ -47,6 +47,7 @@ export interface Compared {
   verdict: Verdict;
   share: number | null; // of the picture's pixels
   box: Box | null;
+  span?: [number, number]; // of a journey's wide pictures: from where to where they show anything
   web?: boolean; // opened in a browser, a point to a pixel: can be shown at its own size
   before: string | null; // absolute paths, so an agent can open them
   after: string | null;
@@ -641,6 +642,8 @@ export function report(repo: string, range: CardRange, [before, after]: Taken[][
       writeFileSync(c.picture, writePng(sideBySide(pb, pa, c.verdict === "changed" ? c.box : null)));
     }
     if ((c.verdict === "changed" || (c.verdict === "same" && !c.moves)) && a?.words && b?.words) [c.gone, c.came] = [linesOnly(b, a), linesOnly(a, b)];
+    const spans = c.step ? [pb, pa].flatMap((p) => (p && filled(p)) ?? []) : [];
+    if (spans.length) c.span = [Math.min(...spans.filter((_, i) => i % 2 === 0)), Math.max(...spans.filter((_, i) => i % 2 === 1))];
     if (c.before) c.printBefore = print(c.before);
     if (c.after) c.print = print(c.after);
     return c;

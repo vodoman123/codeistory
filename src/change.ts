@@ -84,7 +84,7 @@ export function toSettle(v: Pick<ChangeView, "broken" | "tried" | "decided" | "s
   const quoted = (some: (string | null | undefined)[]) => (some.length === 1 && some[0] ? `: “${some[0].length > 160 ? `${some[0].slice(0, 160).replace(/\s+\S*$/, "")}…` : some[0]}”` : "");
   const rules = (some: ChangeView["broken"]) => some.reduce((a, b) => a + Math.max(b.ids.length, 1), 0);
   const kinds: [Settle["who"], number, string, string, Settle["at"]][] = [
-    ["you", rules(v.broken.filter((b) => b.retested)), "An agreed rule's test was changed: does the new test still check it?", "# agreed rules' tests were changed: do the new tests still check them?", "retested"],
+    ["you", rules(v.broken.filter((b) => b.retested)), "An agreed rule passes only because the test for it was changed: is it still kept?", "# agreed rules pass only because the tests for them were changed: are they still kept?", "retested"],
     ["you", v.leftOpen.filter((x) => x.first).length, "A question to decide: whoever built it says it would hurt people who already use it", "# questions to decide: whoever built it says these would hurt people who already use it", "first"],
     ["you", v.stored.some((x) => x.existing) ? 1 : 0, "It changes data that's already stored: was it tried on a copy of the real data?", "", "stored"],
     ["builder", stops.length, `A journey people could finish before can't be finished now${quoted(stops.map((j) => j.name))}`, "# journeys people could finish before can't be finished now", "journeys"],

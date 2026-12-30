@@ -248,7 +248,7 @@ main{flex:1;min-height:0;display:flex}
 .mq .ch button.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:550}
 .mq.done{background:var(--bg-2)}
 .foot{position:sticky;bottom:0;background:var(--bg-2);border-top:1px solid var(--line);padding:14px 32px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-.strip{display:flex;gap:14px;overflow-x:auto;padding:12px 0 10px;scroll-snap-type:x proximity}.jstep{flex:0 0 260px;scroll-snap-align:start;min-width:0}.strip.phone .jstep{flex-basis:170px}.jstep.two{flex-basis:380px}.strip.phone .jstep.two{flex-basis:300px}.jstep .jt{font-size:13px;line-height:1.4;margin-bottom:8px;min-height:2.8em}.jstep .jt b{color:var(--text-3);font-weight:600;margin-right:4px}.jpic{display:block;width:100%;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:zoom-in;overflow:hidden;height:180px}.strip.phone .jpic{height:300px}.jpic img{display:block;width:100%}.jwords{margin-top:6px;font-size:12.5px;line-height:1.6}.jwords del{color:var(--red)}.jwords ins{color:var(--green);text-decoration:none}.jstep.stops>.jpic,.jstep.stops .jpair>div:last-child .jpic{border:2px solid var(--red)}.jstep.stops .jt{color:var(--red)}.jnone{display:flex;align-items:center;justify-content:center;height:180px;border:1px dashed var(--line);border-radius:8px;color:var(--text-3);font-size:12.5px;text-align:center;padding:12px}.strip.phone .jnone{height:300px}.jpair{display:grid;grid-template-columns:1fr 1fr;gap:8px}.jrow{border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:20px 22px 22px;margin:18px 0}.jrow h2{margin:0;font-size:18px}.jrow h2 .tag2{margin-left:8px;vertical-align:2px}.stopnote{margin:8px 0 0}.stopnote b{color:var(--red)}
+.strip{display:flex;gap:14px;overflow-x:auto;padding:12px 0 10px;scroll-snap-type:x proximity}.jstep{flex:0 0 260px;scroll-snap-align:start;min-width:0}.strip.phone .jstep{flex-basis:170px}.jstep.two{flex-basis:380px}.strip.phone .jstep.two{flex-basis:300px}.jstep .jt{font-size:13px;line-height:1.4;margin-bottom:8px;min-height:2.8em}.jstep .jt b{color:var(--text-3);font-weight:600;margin-right:4px}.jpic{display:block;width:100%;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:zoom-in;overflow:hidden;height:180px}.strip.phone .jpic{height:300px}.jpic img{display:block;width:100%}.jwords{margin-top:6px;font-size:12.5px;line-height:1.6}.jwords del{color:var(--red)}.jwords ins{color:var(--green);text-decoration:none}.jstep.stops>.jpic,.jstep.stops .jpair>div:last-child .jpic{border:2px solid var(--red)}.jstep.stops .jt{color:var(--red)}.jnone{display:flex;align-items:center;justify-content:center;height:180px;border:1px dashed var(--line);border-radius:8px;color:var(--text-3);font-size:12.5px;text-align:center;padding:12px}.strip.phone .jnone{height:300px}.strip.wide{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:20px 14px}.strip.wide:has(.two){grid-template-columns:repeat(auto-fill,minmax(min(480px,100%),1fr))}.strip.wide .jpic,.strip.wide .jnone{height:210px}.jpic{display:flex;align-items:flex-start}.jpic img{max-width:none;flex:none}@media(max-width:600px){.strip.wide .jpair{grid-template-columns:1fr}}.saved summary{cursor:pointer}.jpair{display:grid;grid-template-columns:1fr 1fr;gap:8px}.jrow{border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:20px 22px 22px;margin:18px 0}.jrow h2{margin:0;font-size:18px}.jrow h2 .tag2{margin-left:8px;vertical-align:2px}.stopnote{margin:8px 0 0}.stopnote b{color:var(--red)}
 .track{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
 .tcard{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--bg);display:flex;flex-direction:column;gap:6px;cursor:pointer}
 .tcard.next{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -337,7 +337,8 @@ main{flex:1;min-height:0;display:flex}
   function testedSays(r, ids) {
     var t = testedText(r), not = r.criteria.filter(function (c) { return c.state !== "done"; }).map(function (c) { return c.id; });
     if (!r.proved || r.proved === r.of || not.length !== r.of - r.proved || not.length > 4) return t;
-    return t + "; " + not.map(function (id) { return id + (ids.indexOf(id) >= 0 ? ": its test was changed here" : " doesn't yet"); }).join(", ");
+    var moved = not.filter(function (id) { return ids.indexOf(id) >= 0; }), yet = not.filter(function (id) { return ids.indexOf(id) < 0; });
+    return t + (moved.length ? "; " + moved.join(", ") + (moved.length === 1 ? ": its test was changed here" : ": their tests were changed here") : "") + (yet.length ? "; not proved yet: " + yet.join(", ") : "");
   }
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
   function state(s, why) { var e = el("span", "state st-" + s, s === "progress" && /^not built yet/.test(why || "") ? "Not built" : WORDS[s]); if (why) e.title = why; return e; }
@@ -788,9 +789,14 @@ main{flex:1;min-height:0;display:flex}
 
 
   // ---------------------------------------------------------------- journeys: what people do, a picture for each step
-  function jpic(src, alt, box) { var b = el("button", "jpic"), g = el("img"); g.src = src; g.alt = alt; g.loading = "lazy"; b.title = "See the whole screen"; b.onclick = function () { zoom(src, true); };
+  /** The widest of what some pictures show, so that they're all cut alike. */
+  function widest(some) { some = some.filter(Boolean); return some.length ? [Math.min.apply(null, some.map(function (p) { return p[0]; })), Math.max.apply(null, some.map(function (p) { return p[1]; }))] : null; }
+  function jpic(src, alt, box, span) { var b = el("button", "jpic"), g = el("img"); g.src = src; g.alt = alt; g.loading = "lazy"; b.title = "See the whole screen"; b.onclick = function () { zoom(src, true); };
     // down to what changed, when that's below what fits
-    if (box) g.onload = function () { var k = b.clientWidth / g.naturalWidth, down = (box.y + box.height) * k - b.clientHeight + 24; if (down > 0) g.style.marginTop = -Math.min(down, box.y * k, Math.max(0, g.naturalHeight * k - b.clientHeight)) + "px"; };
+    g.onload = function () { var W = g.naturalWidth, k = b.clientWidth / W;
+      // a wide screen without its empty sides, and never larger than it is
+      if (span) { var need = Math.min(W, Math.max(span[1] - span[0] + 24, b.clientWidth)), x = Math.max(0, Math.min(W - need, (span[0] + span[1] - need) / 2)); k = b.clientWidth / need; g.style.width = W / need * 100 + "%"; g.style.marginLeft = -x / need * 100 + "%"; }
+      if (!box) return; var down = (box.y + box.height) * k - b.clientHeight + 24; if (down > 0) g.style.marginTop = -Math.min(down, box.y * k, Math.max(0, g.naturalHeight * k - b.clientHeight)) + "px"; };
     return add(b, g); }
   function journeysPage() {
     var m = $("main"); m.innerHTML = ""; clearTimeout(poll);
@@ -811,10 +817,10 @@ main{flex:1;min-height:0;display:flex}
         var more = j.steps.filter(function (s) { return s.added; }).length;
         if (more || j.gone) c.appendChild(el("p", "muted", "You agreed to this journey before. " + (more ? many(more, "step") + (more === 1 ? " is" : " are") + " new or changed, and marked." : "") + (j.gone ? (more ? " " : "") + many(j.gone, "step") + " you agreed to " + (j.gone === 1 ? "isn't" : "aren't") + " there now." : "")));
         if (stop) c.appendChild(add(el("p", "stopnote"), el("b", null, "It stops at “" + stop.say + "”: "), document.createTextNode(stop.stopped + ".")));
-        var st = el("div", "strip" + (j.phone ? " phone" : ""));
+        var st = el("div", "strip" + (j.phone ? " phone" : " wide")), cutTo = widest(j.steps.map(function (s) { return s.span; }));
         j.steps.forEach(function (s) {
           var x = el("div", "jstep" + (s.stopped ? " stops" : "")), say = el("div", "jt"); add(say, el("b", null, String(s.n)), document.createTextNode(s.say)); if (s.added) say.appendChild(el("span", "tag2", "New")).style.marginLeft = "6px"; x.appendChild(say);
-          x.appendChild(s.image ? jpic("/journeys/" + encodeURIComponent(s.image) + "?v=" + v.run.id, s.say) : el("div", "jnone", s.missed ? "Not reached" : "No picture"));
+          x.appendChild(s.image ? jpic("/journeys/" + encodeURIComponent(s.image) + "?v=" + v.run.id, s.say, null, cutTo) : el("div", "jnone", s.missed ? "Not reached" : "No picture"));
           if (!s.steady && !s.stopped) x.appendChild(el("div", "cwhy", "Looks different each time"));
           if (s.nothing) x.appendChild(el("div", "cwhy", "Looks the same as the step before"));
           (s.asked || []).forEach(function (a) { x.appendChild(el("div", "cwhy", "Asked “" + a + "”, answered OK")); });
@@ -857,10 +863,10 @@ main{flex:1;min-height:0;display:flex}
       var odd = j.steps.filter(function (s) { return s.how !== "same"; });
       add(hd, el("b", null, j.name), el("span", "tag2", j.stops ? (j.stops.now ? "Can't be finished now" : "Can't be finished") : odd.every(function (s) { return s.how === "new"; }) ? many(odd.length, "new step") : many(odd.length, "step") + (odd.length === 1 ? " looks" : " look") + " different")); c.appendChild(hd);
       if (j.stops) { c.appendChild(add(el("p", "stopnote"), el("b", null, "It stops at “" + j.stops.say + "”"), document.createTextNode((j.stops.now ? ", and didn't before: " : ": ") + j.stops.why + "."))); if (j.stops.now) c.appendChild(el("div", "cwhy", "Either people can't get through any more, or the step has to be done another way now. The agent has to put one of them right.")); }
-      var st = el("div", "strip");
+      var cutTo = widest(odd.map(function (s) { return s.span; })), st = el("div", "strip" + (cutTo ? " wide" : ""));
       odd.forEach(function (s) {
         var two = s.how !== "new" && s.how !== "missed", x = el("div", "jstep" + (two ? " two" : "") + (s.how === "stops" ? " stops" : "")), say = el("div", "jt"); add(say, el("b", null, String(s.n)), document.createTextNode(s.say)); x.appendChild(say);
-        var ver = "?v=" + encodeURIComponent(s.print || s.say), pic = function (f, label) { return add(el("div"), el("div", "ba-l", label), f ? jpic("/before-after/" + encodeURIComponent(f) + ver, s.say + ", " + label.toLowerCase(), s.how === "changed" ? s.box : null) : el("div", "jnone", s.how === "missed" ? "Not reached now" : "No picture")); };
+        var ver = "?v=" + encodeURIComponent(s.print || s.say), pic = function (f, label) { return add(el("div"), el("div", "ba-l", label), f ? jpic("/before-after/" + encodeURIComponent(f) + ver, s.say + ", " + label.toLowerCase(), s.how === "changed" ? s.box : null, cutTo) : el("div", "jnone", s.how === "missed" ? "Not reached now" : "No picture")); };
         x.appendChild(two ? add(el("div", "jpair"), pic(s.before, "Before"), pic(s.after, s.how === "stops" ? "Stops here" : "After")) : s.how === "missed" ? pic(null, "After") : pic(s.after, "New"));
         if (s.gone.length + s.came.length && s.how !== "stops") { var ws = el("div", "jwords"); s.gone.slice(0, 2).forEach(function (l) { add(ws, el("del", null, cut(l)), document.createTextNode(" ")); }); s.came.slice(0, 2).forEach(function (l) { add(ws, el("ins", null, cut(l)), document.createTextNode(" ")); }); x.appendChild(ws); }
         if (s.whole) { var jl = el("a", "link", "Say under Journeys whether it's right"); jl.href = "#journeys"; x.appendChild(add(el("div", "cwhy"), jl)); }
@@ -1267,7 +1273,7 @@ main{flex:1;min-height:0;display:flex}
         var all = Array.prototype.slice.call(w.querySelectorAll("[data-at],[data-screen],[data-api],[data-tile]")), by1 = function (k) { return all.filter(function (x) { return x.dataset[k] === key; })[0]; }, t = by1("at") || by1("screen") || by1("api"), small = by1("tile");
         if (!t && small) { small.click(); return; } // opens it, and goes there
         if (!t) return; for (var d = t; d && d !== w; d = d.parentNode) if (d.tagName === "DETAILS") d.open = true; t.scrollIntoView(); };
-      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this branch changes")), el("p", "muted", (v.base.branch && v.base.branch !== "HEAD" && v.base.ref !== v.base.branch ? "On " + v.base.branch + ", compared with " : "Compared with ") + v.base.ref + (v.open || v.settle.length ? "" : " · nothing waiting for an answer")), v.open ? el("p", "muted", "Your answers are saved as files in reqs/agreed/ and in the requirements, under the name git has here: " + v.as + ". Someone has to commit those files with the change before anyone else sees them.") : null);
+      add(w, add(el("div", "title"), el("h1", null, v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "What changed on " + v.base.branch : "What this change does")), el("p", "muted", (v.base.branch && v.base.ref.split(" ")[0] === v.base.branch ? "Compared with " + v.base.ref : (v.base.branch && v.base.branch !== "HEAD" ? "“" + v.base.branch + "”, compared" : "Compared") + " with the app without it (" + v.base.ref + ")") + (v.open || v.settle.length ? "" : " · nothing waiting for an answer")), v.open ? add(el("details", "muted saved"), el("summary", null, "Your answers are saved on this computer, under the name " + v.as + ". Nobody else sees them yet"), el("p", null, "They reach others with the change itself. For whoever sends it on: they're files in reqs/agreed/ and in the requirements, so commit those with the code. The name is the one git has here.")) : null);
       var settle = el("div", "settle"), rest = [mineN ? mineN + " to agree to" : "", v.leftOpen.length > firstN ? many(v.leftOpen.length - firstN, "question") + " left open" : "", D.journeys && D.journeys.open ? many(D.journeys.open, "journey") + " to look at, under Journeys" : "", partToo ? partToo + " for an engineer" : "", v.openBefore + v.openOlder ? "older rules in " + many(v.openBefore + v.openOlder, "requirement") : ""].filter(Boolean);
       var forYou = v.settle.filter(function (x) { return x.who === "you"; }), building = v.settle.filter(function (x) { return x.who === "builder"; });
       var settleList = function (title, some) { if (title) settle.appendChild(add(el("div"), el("b", null, title))); if (!some.length) return; var sl = el("ol"); some.forEach(function (x) { var li = el("li"), b = el("button", "link", x.what); b.onclick = function () { goTo(x.at); }; sl.appendChild(add(li, b)); }); settle.appendChild(sl); };
@@ -1280,7 +1286,7 @@ main{flex:1;min-height:0;display:flex}
       if (rest.length) settle.appendChild(el("div", "cwhy", "Also waiting: " + rest.join(", ") + ". " + "Nobody marked those as having to come first, and this page doesn't stop a release while they wait."));
       w.appendChild(settle);
       if (v.tickets) {
-        var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named in this branch or its commits."));
+        var asked = el("p", "muted"); asked.id = "asked-in"; asked.appendChild(document.createTextNode(v.tickets.length ? "Asked for in " : "No ticket is named for this change."));
         v.tickets.forEach(function (t, i) {
           if (i) asked.appendChild(document.createTextNode(", "));
           var a = el(t.url && /^https?:/.test(t.url) ? "a" : "span", null, t.key + (t.title ? " " + t.title : "")); if (a.tagName === "A") { a.href = t.url; a.target = "_blank"; a.rel = "noopener"; } asked.appendChild(a);
@@ -1328,7 +1334,7 @@ main{flex:1;min-height:0;display:flex}
         if (techSays) jump("For an engineer", techSays, "tech");
         if (v.stored.length && !existing) short.lastChild.appendChild(el("div", "cwhy", "If it has to be taken back: nothing already stored was changed, so the code from before should still run on the same data (try that on a copy first). What was saved in the new tables stays there, unused."));
         if (v.decided.length) jump("What you decided", [toBuild.length ? toBuild.length + " not built yet" : "", builtNow.length ? builtNow.length + " built" : "", leftBe.length ? leftBe.length + " left as " + (leftBe.length === 1 ? "it is" : "they are") : ""].filter(Boolean).join(" · "), "decided");
-        if (old.length) jump("From before this branch", many(old.length, "requirement") + " nobody has agreed to", "old");
+        if (old.length) jump("From before this change", many(old.length, "requirement") + " nobody has agreed to", "old");
         w.appendChild(short);
       }
       // where the pictures stand, and a way to take them
@@ -1423,7 +1429,7 @@ main{flex:1;min-height:0;display:flex}
       if (v.broken.length) {
         var kind = function (b) { return b.retested ? 1 : b.fresh ? 2 : 0; };
         v.broken.slice().sort(function (x, y) { return kind(x) - kind(y); }).forEach(function (b, n, all) {
-          if (!n || kind(all[n - 1]) !== kind(b)) section(["Agreed, and doesn't hold now", "Agreed, and its test was changed", "Written here, and doesn't work yet"][kind(b)], b.retested ? "The test as it is now passes. If it still checks what you agreed to, agree to the requirement again, further down; if not, send it back." : null, "bad", ["broken", "retested", "fresh"][kind(b)]);
+          if (!n || kind(all[n - 1]) !== kind(b)) section(["Agreed, and doesn't hold now", "Agreed, and the test for it was changed", "Written here, and doesn't work yet"][kind(b)], b.retested ? "A test is an automatic check that a rule is kept. This rule passes only the changed one. If it's still kept, agree to the requirement again, further down; if not, send it back." : null, "bad", ["broken", "retested", "fresh"][kind(b)]);
           var a = el("a", null, b.req + " " + b.title); a.href = "#r/" + b.req; 
           var c = add(el("div", "chg"), add(el("div", "chg-h"), a), el("div", null, b.why)); b.because.forEach(function (t) { c.appendChild(el("div", "cwhy", t)); });
           b.tests.forEach(function (t) {
@@ -1465,7 +1471,7 @@ main{flex:1;min-height:0;display:flex}
       if (loose.length || (looseApi.length && !asks.length)) { section(S.opened ? "Nobody asked for this" : "Not part of a changed requirement"); putScreens(loose); if (!asks.length) looseApi.forEach(function (i) { w.appendChild(apiCard(i, v.base.ref)); }); }
       // drawn differently, and every rule that covers it was there before: never only inside a fold
       var oldIds = old.map(function (x) { return x.req.id; }), oldScreens = S.items.filter(function (i) { return oldIds.indexOf(i.asked[0]) >= 0 && !(by && by.screens[i.subject]); });
-      if (oldScreens.length) { section("Changed, under words from before this branch", "What asks for these screens isn't new here, and nobody has agreed to it."); putScreens(oldScreens); }
+      if (oldScreens.length) { section("Changed, under words from before this change", "What asks for these screens isn't new here, and nobody has agreed to it."); putScreens(oldScreens); }
       function idsOf(f) { return v.broken.filter(f).reduce(function (a, b) { return a.concat(b.ids); }, []); }
       function reqPart(x, items, head) {
         var changedTests = idsOf(function (b) { return b.retested && b.req === x.req.id; }), asksFirst = x.agreed || x.newAgreed ? [] : firsts.filter(function (o) { return o.req === x.req.id; });
@@ -1559,7 +1565,7 @@ main{flex:1;min-height:0;display:flex}
         add(w, alsoShown(S.items, b.id));
       });
       if (old.length) {
-        var was0 = el("details", "tech"), os = el("summary"); was0.dataset.at = "old"; add(os, el("b", null, "From before this branch"), el("span", "muted", " " + many(old.length, "requirement") + " nobody has agreed to. This branch doesn't change their words.")); was0.appendChild(os);
+        var was0 = el("details", "tech"), os = el("summary"); was0.dataset.at = "old"; add(os, el("b", null, "From before this change"), el("span", "muted", " " + many(old.length, "requirement") + " nobody has agreed to. This change leaves their words as they are.")); was0.appendChild(os);
         was0.open = oldOpen; was0.ontoggle = function () { oldOpen = was0.open; };
         var page0 = w; page0.appendChild(was0); w = was0;
         old.forEach(function (x) { reqPart(x, [], true); });
@@ -1587,7 +1593,7 @@ main{flex:1;min-height:0;display:flex}
       if (jSame.length) w.appendChild(el("div", "folded", many(jSame.length, "journey") + (jSame.length === 1 ? " looks" : " look") + " the same at every step: " + jSame.map(function (j) { return j.name; }).join(", ") + "."));
       if (S.same.length) w.appendChild(el("div", "folded", (S.items.length || S.unread.length ? "" : "All ") + S.same.length + " screen" + (S.same.length === 1 ? " looks" : "s look") + " the same" + (S.opened ? " when opened" : "") + ": " + S.same.join(", ") + "." + (S.leftOut ? " " + S.leftOut : "") + (S.opened ? (S.journeys.length ? " Anything else that shows after a click or a tap wasn't looked at." : " Anything that only shows after a click or a tap wasn't looked at.") : "")));
       if (A.state === "old") w.appendChild(el("p", "live", "Reading what the API answers"));
-      else if (v.apiLine) w.appendChild(el("div", "folded", v.apiLine));
+      else if (v.apiLine) w.appendChild(add(el("details", "folded"), el("summary", null, "For an engineer: what the API answers, where no difference was found"), el("p", null, v.apiLine)));
       if (S.only) w.appendChild(el("p", "muted", "Only " + S.only.join(", ") + " was looked at."));
       S.notes.forEach(function (n) { w.appendChild(el("p", "muted", n)); });
       if (!v.words.length && !S.items.length && !v.broken.length && !S.unread.length && !S.touched && !A.items.length) w.appendChild(el("div", "empty", "No words or app code changed here."));

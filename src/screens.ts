@@ -65,7 +65,7 @@ export interface Screens {
 export interface JourneyChange {
   name: string;
   stops: { say: string; why: string; now: boolean } | null; // where it can't go on; now: it could before
-  steps: { n: number; say: string; how: "same" | "changed" | "new" | "removed" | "stops" | "missed" | "unread"; what: string; before: string | null; after: string | null; print: string | null; subject: string; whole: boolean; under: string | null; gone: string[]; came: string[]; box: Compared["box"] }[]; // under: the screen (or earlier step) where the same difference is answered
+  steps: { n: number; say: string; how: "same" | "changed" | "new" | "removed" | "stops" | "missed" | "unread"; what: string; before: string | null; after: string | null; print: string | null; subject: string; whole: boolean; under: string | null; gone: string[]; came: string[]; box: Compared["box"]; span?: Compared["span"] }[]; // under: the screen (or earlier step) where the same difference is answered
 }
 
 export type Covers = { id: string; title: string; flows: { name: string; app?: string | null }[]; changed: boolean; here?: boolean; planned: string[] | null };
@@ -217,6 +217,7 @@ function journeysIn(res: BeforeAfter, under: Map<string, string>, called: Called
         gone: s.gone ?? [],
         came: s.came ?? [],
         box: s.box,
+        ...(s.span ? { span: s.span } : {}),
       })),
     };
   });
