@@ -47,6 +47,7 @@ import { e2eFlowSync, renderE2E, type E2E } from "./e2e.ts";
 import { current } from "./infer.ts";
 import { loadMonitors } from "./monitors.ts";
 import { globalHandlers, readinessOfFlow } from "./readiness.ts";
+import { notUsed, placeOf, placesNow, type Place } from "./proves.ts";
 import { stepShots } from "./journeys.ts";
 import { loadConfig, loadShots, SHOTS_DIR, type Shot } from "./shots.ts";
 import { bundleResults } from "./xcresult.ts";
@@ -141,7 +142,7 @@ export function parseReq(text: string, path: string): Req {
     const sub = /^\s+-\s+(verify|at|tests):\s*(.*)$/.exec(line);
     if (sub && cur) {
       if (sub[1] === "verify") cur.verify = (VERIFIES.includes(sub[2].trim() as Verify) ? sub[2].trim() : "test") as Verify;
-      else if (sub[1] === "tests") cur.tests.push(...sub[2].split(/[,\s]+/).filter(Boolean));
+      else if (sub[1] === "tests") cur.tests.push(...testsIn(sub[2]));
       else cur.at.push(...sub[2].split(/[,\s]+/).filter(Boolean));
       continue;
     }
@@ -401,9 +402,15 @@ export function testsNaming(repo: string, db: DB): TestRef[] {
   });
 }
 
+/** The tests a line lists. A name can be a sentence ("adds one, then two"), so only a new path:: starts another. */
+const testsIn = (line: string) => line.split(/[,\s]+(?=[^\s,:]*[./][^\s,:]*::)/).map((x) => x.trim().replace(/,$/, "")).filter(Boolean);
+export const partsOf = (ref: string): [string, string] => {
+  const i = ref.indexOf("::");
+  return i < 0 ? [ref, ""] : [ref.slice(0, i), ref.slice(i + 2)];
+};
 /** "backend/tests/api/test_items.py::test_delete_item" → where that test is defined. */
 export function testRef(repo: string, ref: string): TestRef | null {
-  const [file, name] = ref.split("::");
+  const [file, name] = partsOf(ref);
   if (!file || !name) return null;
   try {
     return testIn(readFileSync(join(repo, file), "utf8"), file, name);
@@ -413,13 +420,25 @@ export function testRef(repo: string, ref: string): TestRef | null {
 }
 export function testIn(text: string, file: string, name: string): TestRef | null {
   const lines = text.split("\n");
-  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // files saved before names were kept whole have a comma after each word; a quote inside a name is written \'
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[,\s]+/g, "[,\\s]+").replace(/['"`]/g, "\\\\?$&");
   // Swift and Kotlin name a test method by its class: ShopTests.testBuy → func testBuy() / fun `buys a pack`()
   const method = /\.(swift|kts?)$/.test(file) ? name.split(".").pop()! : name;
-  const i = lines.findIndex((l) => new RegExp(`^\\s*(async\\s+)?def\\s+${name.replace(/[^\w]/g, "")}\\b|\\b(it|test)\\(\\s*['"\`]${esc(name)}['"\`]|\\b(func|fun)\\s+\`?${esc(method)}\`?\\s*\\(`).test(l));
-  return i >= 0 ? { file, line: i + 1, name, keys: [] } : null;
+  const rx = new RegExp(`^\\s*(?:async\\s+)?def\\s+${name.split("::").pop()!.replace(/[^\w]/g, "")}\\b|\\b(?:it|test)(?:\\.\\w+)?\\(\\s*(['"\`])(${esc(name)})\\1|\\b(?:func|fun)\\s+\`?${esc(method)}\`?\\s*\\(`);
+  for (const [i, l] of lines.entries()) {
+    const m = rx.exec(l);
+    if (m) return { file, line: i + 1, name: m[2]?.replace(/\\(.)/g, "$1") ?? name, keys: [] };
+  }
+  return null;
 }
-const testExists = (repo: string, ref: string) => !!testRef(repo, ref);
+
+/** What's wrong with a test a rule names, when something is: there's no such test, or it doesn't use the rule's code. */
+function badTest(repo: string, db: DB, ref: string, at: string[]): string | null {
+  const t = testRef(repo, ref);
+  if (!t) return `no test ${ref} (path::test_name)`;
+  const never = notUsed(repo, db, t, at.map(placeOf).filter((x): x is Place => !!x));
+  return never && `${ref} doesn't use the code it cites (${never.join(", ")}): name a test that does, or none`;
+}
 
 export interface TestResult {
   name: string;
@@ -689,6 +708,7 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
       if (two) ev.push({ kind: "test", text: two, ok: null, blocks: true });
       const named = c.tests.map((ref) => testRef(repo, ref)).filter((x): x is TestRef => !!x);
       const mine = tests.filter((t) => t.keys.includes(key) || t.keys.includes(r.id));
+      let places: Place[] | null = null;
       for (const t of [...mine, ...named.filter((n) => !mine.some((t) => t.file === n.file && t.name === n.name))]) {
         const uses = reach([t.file]);
         for (const p of flowUses) uses.add(p);
@@ -705,11 +725,13 @@ export function coverage(repo: string, db: DB, opts: { app?: string; base?: Base
         const none = passed && !checked(t);
         const over = passed && !none ? onlyInLoop(repo, t.file, t.line) : null;
         const empty = none || !!over;
+        // linked by hand or by a model, not written for this rule: it may be about something else altogether
+        const never = !mine.includes(t) && res?.status !== "fail" ? notUsed(repo, db, t, (places ??= placesNow(repo, r.path, c.at))) : null;
         ev.push({
           kind: "test",
-          text: `${t.name}${res ? ` ${res.status === "pass" ? "passed" : res.status === "fail" ? "failed" : "skipped"}${res.why}${none ? ", but it has no check in it" : over ? `, but all it checks is inside a loop over ${over}: with nothing in there it checks nothing. Have it check there's something first` : ""}` : " (no result yet)"}`,
+          text: `${t.name}${res ? ` ${res.status === "pass" ? "passed" : res.status === "fail" ? "failed" : "skipped"}${res.why}${none ? ", but it has no check in it" : over ? `, but all it checks is inside a loop over ${over}: with nothing in there it checks nothing. Have it check there's something first` : ""}` : " (no result yet)"}${never ? `${res ? ", but" : ":"} it doesn't use the code this rule is about (${never.join(", ")}). Name a test that does, or correct where the rule points` : ""}`,
           at: `${t.file}:${t.line}`,
-          ok: res && !res.why && !empty ? (res.status === "pass" ? true : res.status === "fail" ? false : null) : null,
+          ok: res && !res.why && !empty && !never ? (res.status === "pass" ? true : res.status === "fail" ? false : null) : null,
           ...(empty ? { blocks: true } : {}),
         });
       }
@@ -977,7 +999,10 @@ export function recordDrafts(repo: string, db: DB, app: string, json: { reqs: { 
       if (!c.text?.trim()) errors.push(`${where} criterion ${j + 1}: text`);
       if (c.verify && !VERIFIES.includes(c.verify as Verify)) errors.push(`${where} criterion ${j + 1}: verify is one of ${VERIFIES.join(", ")}`);
       if (!c.at?.length) errors.push(`${where} criterion ${j + 1}: cite the lines that carry it out ("at")`);
-      for (const t of c.tests ?? []) if (!testExists(repo, t)) errors.push(`${where} criterion ${j + 1}: no test ${t} (path::test_name)`);
+      for (const t of c.tests ?? []) {
+        const bad = badTest(repo, db, t, c.at ?? []);
+        if (bad) errors.push(`${where} criterion ${j + 1}: ${bad}`);
+      }
       for (const at of c.at ?? []) {
         const m = AT.exec(at);
         const s = m ? Number(m[2]) : 0, e = m ? Number(m[3] ?? m[2]) : 0;
@@ -1229,7 +1254,12 @@ export function recordLinks(repo: string, db: DB, json: { links: { id: string; f
         const m = AT.exec(at);
         if (!m || !fns.some((f) => f.path === m[1] && Number(m[2]) >= f.start && Number(m[3] ?? m[2]) <= f.end)) errors.push(`${l.id}/${c.id}: ${at} isn't inside a function on its flows`);
       }
-      for (const t of c.tests ?? []) if (!testRef(repo, t)) errors.push(`${l.id}/${c.id}: no test ${t}`);
+      const x = r.criteria.find((y) => y.id === c.id);
+      const at = [...(x ? placesNow(repo, r.path, x.at).map((p) => `${p.path}:${p.start}-${p.end}`) : []), ...(c.at ?? [])];
+      for (const t of c.tests ?? []) {
+        const bad = badTest(repo, db, t, at);
+        if (bad) errors.push(`${l.id}/${c.id}: ${bad}`);
+      }
     }
     if (errors.length > before) continue;
     r.flows = [...new Set([...r.flows, ...(l.flows ?? [])])];
