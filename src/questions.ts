@@ -461,8 +461,8 @@ function answered(repo: string, covOf: () => Coverage): Work[] {
 }
 /** Requirements a person sent back, until the code changes. */
 function wordsBack(repo: string, covOf: () => Coverage): Work[] {
-  const now = (id: string) => covOf().reqs.find((r) => r.id === id)?.hashNow ?? "not here any more";
-  return Object.entries(loadSent(repo)).flatMap(([req, all]) => all.map((s) => ({ id: todoId("fix", req, s.note), kind: "fix", text: `${req}: ${s.note}`, req, done: s.hash !== now(req), why: "sent back" })));
+  const now = (id: string, hash: string) => covOf().reqs.find((r) => r.id === id)?.isNow(hash) ?? false;
+  return Object.entries(loadSent(repo)).flatMap(([req, all]) => all.map((s) => ({ id: todoId("fix", req, s.note), kind: "fix", text: `${req}: ${s.note}`, req, done: !now(req, s.hash), why: "sent back" })));
 }
 /** Screens a person sent back, until they come out differently (src/screens.ts). */
 function screenWork(repo: string, db: DB, covOf: () => Coverage): Work[] {

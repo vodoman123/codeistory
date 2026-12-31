@@ -123,7 +123,7 @@ export async function acceptView(repo: string, db: DB, id: string, data?: { reqs
   // agreed here: the rest of what's new is, or what was agreed isn't what the main branch says
   const here = !!req.agreedBy && (fresh.length < shown.size || fresh.some((k) => Object.keys(last).some((x) => x.toLowerCase() === k && last[x] !== was[x])));
   const since = !here || !fresh.length ? [] : [...changed, ...removed, ...about].filter((x) => fresh.includes(x.id.toLowerCase())).map((x) => ({ id: x.id, words: wordDiff(last[key(x.id)] ?? "", words[key(x.id)] ?? ""), reworded: last[key(x.id)] !== undefined }));
-  return { req, base, since, about, changed, removed, unchanged: unchanged.filter((c) => !waiting.some((x) => x.id === c.id)), waiting, newAgreed: shown.size > 0 && !!req.agreedBy && !req.unagreed.some((k) => shown.has(k.toLowerCase())), sentBack: sentBackOf(repo, db, id, req.hash) };
+  return { req, base, since, about, changed, removed, unchanged: unchanged.filter((c) => !waiting.some((x) => x.id === c.id)), waiting, newAgreed: shown.size > 0 && !!req.agreedBy && !req.unagreed.some((k) => shown.has(k.toLowerCase())), sentBack: sentBackOf(repo, db, id, req.isNow) };
 }
 
 interface Sent {
@@ -141,15 +141,14 @@ export function loadSent(repo: string): Record<string, Sent[]> {
   }
 }
 /** Sent back, and the code hasn't changed since: the agent hasn't acted on it yet. */
-export function sentBackOf(repo: string, db: DB, id: string, hash?: string): { at: string; note: string } | null {
+export function sentBackOf(repo: string, db: DB, id: string, isNow?: (hash: string) => boolean): { at: string; note: string } | null {
   const all = loadSent(repo)[id];
   if (!all) return null;
-  const now = hash ?? coverage(repo, db).reqs.find((r) => r.id === id)?.hashNow;
-  return standing(all, now);
+  return standing(all, isNow ?? coverage(repo, db).reqs.find((x) => x.id === id)?.isNow ?? (() => false));
 }
 /** Of what was sent back, what the code hasn't changed since. */
-export function standing(all: Sent[] | undefined, now: string | undefined): { at: string; note: string } | null {
-  const still = (all ?? []).filter((s) => s.hash === now);
+export function standing(all: Sent[] | undefined, now: (hash: string) => boolean): { at: string; note: string } | null {
+  const still = (all ?? []).filter((s) => now(s.hash));
   return still.length ? { at: still.at(-1)!.at, note: still.map((s) => s.note).join(" / ") } : null;
 }
 
@@ -162,10 +161,11 @@ export function sendBack(repo: string, db: DB, id: string, note: string) {
   r.notes = `${r.notes ? r.notes.trim() + "\n\n" : ""}Sent back on ${day}: ${text}`;
   if (r.status === "confirmed") r.status = "changed";
   saveReq(repo, r);
-  const hash = coverage(repo, db).reqs.find((x) => x.id === id)?.hashNow ?? "";
+  const view = coverage(repo, db).reqs.find((x) => x.id === id);
+  const hash = view?.hashNow ?? "";
   const all = loadSent(repo);
   // what was said before and nobody acted on yet still stands
-  all[id] = [...(all[id] ?? []).filter((s) => s.hash === hash && s.note !== text), { at: new Date().toISOString(), note: text, hash }];
+  all[id] = [...(all[id] ?? []).filter((s) => (view ? view.isNow(s.hash) : s.hash === hash) && s.note !== text), { at: new Date().toISOString(), note: text, hash }];
   mkdirSync(join(repo, ".codeistory"), { recursive: true });
   writeFileSync(join(repo, SENT_FILE), JSON.stringify(all, null, 1));
   return r;

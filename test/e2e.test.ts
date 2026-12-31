@@ -141,3 +141,107 @@ test("typed parameters (#7): an aliased database session leaves the code; a repo
   assert.match(text, /▾ repo\.save\(\)/, "a method on a repo class is followed");
   assert.match(text, /▾ UserRepo\.save\(\)\s+app\/repo\.py:2/);
 });
+
+/** A React app: a screen that only passes on to its parts, one that acts through handlers, and one that only draws. */
+async function reactFixture(extra: Record<string, string> = {}) {
+  const r = mkdtempSync(join(tmpdir(), "cis-parts-"));
+  execFileSync("git", ["-C", r, "init", "-q", "-b", "main"]);
+  const files: Record<string, string> = {
+    "package.json": JSON.stringify({ name: "quiz", dependencies: { "expo-router": "4", react: "19" } }),
+    "app/quiz.tsx": [
+      "import { Quiz } from '../src/Quiz';",
+      "import { Heading } from '../src/Heading';",
+      "import { Provider } from 'somewhere';",
+      "export default function QuizScreen() {",
+      "  return <Provider><Heading title='Quiz' /><Quiz size={3} /></Provider>;",
+      "}",
+    ].join("\n"),
+    "src/Heading.tsx": [
+      "export function Heading({ title, onPress }) {",
+      "  return <Pressable onPress={() => { buzz(); onPress(); }}><Text>{shout(title)}</Text></Pressable>;",
+      "}",
+      "function shout(s) { return s.toUpperCase(); }",
+      "function buzz() {}",
+    ].join("\n"),
+    "src/Quiz.tsx": [
+      "import { useState } from 'react';",
+      "import { score } from './score';",
+      "import { Heading } from './Heading';",
+      "export function Quiz({ size }) {",
+      "  const [n, setN] = useState(0);",
+      "  const onAnswer = (right) => {",
+      "    setN(score(n, right));",
+      "  };",
+      "  if (n > size) return <Heading title='Done' />;",
+      "  return <Answers onPick={onAnswer} />;",
+      "}",
+      "function Answers({ onPick }) {",
+      "  return <Pressable onPress={() => onPick(true)} />;",
+      "}",
+    ].join("\n"),
+    "src/score.ts": ["export function score(n, right) {", "  if (!right) return n;", "  return n + 1;", "}"].join("\n"),
+    ...extra,
+  };
+  for (const [f, text] of Object.entries(files)) write(r, f, text + "\n");
+  execFileSync("git", ["-C", r, "add", "-A"]);
+  execFileSync("git", ["-C", r, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]);
+  await build(r);
+  const db = connect(r);
+  const flows = (await import("../src/reqs.ts")).flowsOfRepo(db);
+  return { r, db, entry: flows.find((f) => f.path === "app/quiz.tsx")!.entry };
+}
+
+test("React: a component is followed from where it's shown, down to what its handlers call", async () => {
+  const { r, db, entry } = await reactFixture();
+  const f = (await e2eFlow(r, db, entry, 3, 120))!;
+  const text = renderE2E(f);
+  assert.match(text, /▾ Quiz\(\) {2}src\/Quiz\.tsx:4/);
+  assert.match(text, /defines ▾ onAnswer\(\)/);
+  assert.match(text, /▾ score\(\) {2}src\/score\.ts:1/, "what a tap ends up doing is on the screen's flow");
+  assert.doesNotMatch(text, /[▾▸↺?] ?<?(Heading|Provider|Answers)/, "what only draws or passes a tap on isn't, nor what isn't this repo's");
+  assert.deepEqual(f.unknown, []);
+  assert.deepEqual(f.drawn.map((x) => `${x.path}:${x.start}`).sort(), ["src/Heading.tsx:1", "src/Heading.tsx:4", "src/Heading.tsx:5", "src/Quiz.tsx:12"], "kept, for a rule to cite");
+  const plain = (await import("../src/e2e.ts")).e2eFlowSync(r, db, entry, 3, 120, false)!;
+  assert.equal(plain.followed, false);
+  assert.doesNotMatch(renderE2E(plain), /Quiz\(\) {2}src/);
+});
+
+test("React: the parts of a screen share the room, so a big first one doesn't hide the rest; one that shows itself ends", async () => {
+  const big = ["export function Big() {", "  useEffect(() => { go(); }, []);", ...Array.from({ length: 60 }, (_, i) => `  if (a${i}) b${i}();`), "  return <Big />;", "}"].join("\n");
+  const { r, db, entry } = await reactFixture({
+    "src/Big.tsx": big,
+    "app/quiz.tsx": "import { Big } from '../src/Big';\nimport { Quiz } from '../src/Quiz';\nexport default function QuizScreen() {\n  return <View><Big /><Quiz size={3} /></View>;\n}",
+  });
+  const text = renderE2E((await e2eFlow(r, db, entry))!);
+  assert.match(text, /▾ Big\(\)/);
+  assert.match(text, /▸ <Quiz>|▾ Quiz\(\)/, "at least named, to be opened");
+  assert.match(text, /↺ <Big>/);
+  const deep = renderE2E((await e2eFlow(r, db, entry, 3, 200))!);
+  assert.match(deep, /▾ Quiz\(\)/);
+});
+
+test("React: a rule can cite a component's handler and one that only draws; an agreement from before still holds", async () => {
+  const { r, db, entry } = await reactFixture();
+  const reqs = await import("../src/reqs.ts");
+  const flow = reqs.flowsOfRepo(db).find((f) => f.path === "app/quiz.tsx")!;
+  const draft = (at: string[]) => reqs.recordDrafts(r, db, entry.app, { reqs: [{ title: "Answer a quiz", outcome: "Someone answers.", flows: [flow.name], criteria: [{ text: "A right answer counts one.", verify: "code", at }] }] });
+  assert.match(draft(["package.json:1"]).errors.join(), /isn't inside a function on its flows/);
+  assert.deepEqual(draft(["src/score.ts:2-3", "src/Quiz.tsx:6-8", "src/Heading.tsx:2"]).errors, []);
+  // agreed to before flows went into components: the hash of the screen alone
+  const req = reqs.loadReqs(r)[0];
+  const info = reqs.flowInfo(r, db, flow.entry, new Map())!;
+  assert.notEqual(info.before(), info.hash);
+  const { createHash } = await import("node:crypto");
+  const kept = (h: string) => createHash("sha1").update(h).digest("hex").slice(0, 16);
+  req.status = "confirmed";
+  req.confirmed = { date: "2026-01-01", hash: kept(info.before()) };
+  reqs.saveReq(r, req);
+  assert.equal(reqs.coverage(r, db).reqs[0].drift, false, "a better map isn't a change to the app");
+  req.confirmed = { date: "2026-01-01", hash: kept(info.hash) };
+  reqs.saveReq(r, req);
+  assert.equal(reqs.coverage(r, db).reqs[0].drift, false);
+  write(r, "src/score.ts", "export function score(n, right) {\n  if (!right) return n;\n  return n + 2;\n}\n");
+  await build(r);
+  const after = connect(r);
+  assert.equal(reqs.coverage(r, after).reqs[0].drift, true, "what the screen's part does is part of what was agreed");
+});

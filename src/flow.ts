@@ -37,7 +37,7 @@ export interface Flow {
   types: Record<string, string>;
   /** A SwiftUI or Compose view: its steps are its actions first, then what it shows. */
   view?: boolean;
-  /** How many actions it has (taps, appearing…): a view with none only draws. */
+  /** How many actions it has (taps, appearing…): a view with none only draws. For a React component, counted too. */
   actions?: number;
 }
 
@@ -132,6 +132,29 @@ function nativeLocals(fnNode: Node, lang: string): { locals: string[]; types: Re
     }
   }
   return { locals: [...out], types };
+}
+
+/**
+ * What a React component does by itself: a handler written here (not one it was handed and passes on), or an effect.
+ * None for a function that shows nothing.
+ */
+function reactActions(fnNode: Node): number | undefined {
+  const body = bodyOf(fnNode);
+  if (!body || !body.descendantsOfType(["jsx_opening_element", "jsx_self_closing_element"]).length) return undefined;
+  const params = field(fnNode, "parameters") ?? field(fnNode, "parameter");
+  const given = new Set(params ? params.descendantsOfType(["identifier", "shorthand_property_identifier_pattern"]).map((x) => x?.text) : []);
+  let n = 0;
+  for (const a of body.descendantsOfType("jsx_attribute")) {
+    const [name, value] = kids(a);
+    if (!name || !/^on[A-Z]/.test(name.text) || value?.type !== "jsx_expression") continue;
+    const v = kids(value)[0];
+    if (!v) continue;
+    // onPress={onPress}, or onPress={() => { buzz(); onPress(); }}: its user says what happens, this only passes it on
+    const passes = (x: string) => given.has(x.split(/[.?]/)[0]);
+    if (isFnNode(v) ? !v.descendantsOfType("call_expression").some((c) => passes(field(c, "function")?.text ?? "")) : !passes(v.text)) n++;
+  }
+  for (const c of body.descendantsOfType("call_expression")) if (/^(React\.)?use(Layout|Focus|Insertion)?Effect$/.test(field(c, "function")?.text ?? "")) n++;
+  return n;
 }
 
 const one = (s: string, max = 48) => {
@@ -297,6 +320,11 @@ function callsIn(n: Node | null, lang: string): string[] {
         if (name.includes("(") || name.includes("{")) name = `….${(field(fn, "property") ?? field(fn, "attribute") ?? (fn.type === "navigation_expression" ? lastName(fn) : null))?.text ?? name}`;
         if (name.length <= 60) out.push(name);
       }
+    }
+    if (t === "jsx_self_closing_element" || t === "jsx_opening_element") {
+      // <Cart /> runs Cart: kept apart from a call by its brackets. <div> and <Theme.Provider> aren't ours to follow
+      const name = field(x, "name");
+      if (name?.type === "identifier" && /^[A-Z]/.test(name.text)) out.push(`<${name.text}>`);
     }
     if (t === "await_expression" && lang !== "python") {
       // `await x()` is still the call x(); nothing extra to record
@@ -646,7 +674,7 @@ function flowOfUncached(path: string, source: string, name: string, start: numbe
     }
     return isNative(lang)
       ? { name, path, start, end, steps, ...nativeLocals(fnNode, lang) }
-      : { name, path, start, end, steps, locals: localsOf(fnNode), types: typesOf(fnNode) };
+      : { name, path, start, end, steps, locals: localsOf(fnNode), types: typesOf(fnNode), actions: reactActions(fnNode) };
   }
 }
 
@@ -688,7 +716,9 @@ export interface RenderHooks {
 }
 
 let hooks: RenderHooks | null = null;
-const callText = (s: Step, c: string) => (hooks ? hooks.label(s, c) : `${c}()`);
+/** A call as it's written: save(), or <Cart> for a component that's shown. */
+export const callName = (c: string) => (c.startsWith("<") ? c : `${c}()`);
+const callText = (s: Step, c: string) => (hooks ? hooks.label(s, c) : callName(c));
 const marks = (s: Step) => (hooks ? hooks.suffix(s) : "");
 const armMark = (s: Step, which: number | "then" | "else") => (hooks?.arm ? hooks.arm(s, which) : "");
 const condLabel = (s: Step) => (hooks?.cond ? hooks.cond(s) : "");
