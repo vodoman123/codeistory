@@ -41,8 +41,9 @@ ticket's own words. Record with `reqs_link_record`. Draft (below) only for flows
 4. Each criterion: `verify` (`test` for most; `code` for a rule visible in the code; `screen` for what a page
    shows; `api` for what an endpoint answers; `metric` for a production signal), `at` (the lines that carry it
    out, `path:start-end`, inside a function on its flows), and `tests` (existing tests that check it,
-   `path::test_name`; look in the repo's tests for each criterion). A screen's `uiTests` and `screenshots` are
-   evidence too: cite an XCUITest or Compose test as `path::Class.method` (a Kotlin name in backticks as written),
+   `path::test_name`; look in the repo's tests for each criterion, and read the test: its body has to check what
+   the criterion says, not just share its subject; one that doesn't use the cited code is refused). A screen's
+   `uiTests` and `screenshots` are evidence too: cite an XCUITest or Compose test as `path::Class.method` (a Kotlin name in backticks as written),
    and use `verify: screen` for what its screenshots show (open the files to word the criterion).
 5. Call `reqs_draft_record` with the app and the requirements. If it's rejected, fix the citations or test names
    and record again; never drop a criterion just to get the rest accepted.

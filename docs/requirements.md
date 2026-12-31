@@ -100,6 +100,11 @@ something passed, or the running app was captured and read, and nothing it depen
 - **How a screen looks needs a look.** Where pictures are taken (`codeistory.shots.json`), a `screen` criterion needs a test
   that passes and a picture somebody checked against its words, or a checked picture alone. A look holds until the words or
   the picture change, not each time the code does. Where no pictures are taken, a test is enough.
+- **A linked test has to use the rule's code.** When a test listed under `tests:` doesn't use any of the code under
+  `at:`, nor anything that code calls, its pass doesn't count, and a draft that names one is refused. It's read from the
+  code, without running anything, and nothing is said when it can't be sure: a test that drives a browser, calls an
+  address or starts a program could reach anything. A test that carries the criterion's ID isn't judged this way. Using
+  the code doesn't mean the test checks what the rule says: that still takes reading it.
 - **When several tests share a name, one that fails is enough.**
 - **A flow that was there when people agreed, and is gone, breaks its requirement**, and the pull request says so.
 - **An edited test doesn't judge itself.** When a branch changes or removes a test and leaves the criterion's words

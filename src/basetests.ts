@@ -15,7 +15,7 @@ import { lastReviewed } from "./reviewed.ts";
 import { copyRepo } from "./noticed.ts";
 import { isTestPath } from "./parse.ts";
 import { reachOf } from "./depends.ts";
-import { changedSince, inputsOf, lastResults, namedIn, reqAt, reqsEdited, resultsOf, testIn, testsNaming, type Inputs, type Req, type TestRef } from "./reqs.ts";
+import { changedSince, inputsOf, lastResults, namedIn, reqAt, reqsEdited, resultsOf, partsOf, testIn, testsNaming, type Inputs, type Req, type TestRef } from "./reqs.ts";
 import type { DB } from "./store.ts";
 import { bodyOf, essence } from "./testbody.ts";
 
@@ -86,7 +86,7 @@ export function changedTests(repo: string, db: DB, base: BaseRef, reqs: Req[], a
       if (!was || squash(was.text) !== squash(c.text)) continue; // new words need a new test
       const key = `${r.id}/${c.id}`;
       const mine = (t: TestRef) => t.keys.includes(key) || t.keys.includes(r.id);
-      const linked = (refs: string[], text: (f: string) => string | undefined) => refs.map((x) => x.split("::")).map(([f, n]) => (n && text(f) !== undefined ? testIn(text(f)!, f, n) : null)).filter((x): x is TestRef => !!x);
+      const linked = (refs: string[], text: (f: string) => string | undefined) => refs.map((x) => partsOf(x)).map(([f, n]) => (n && text(f) !== undefined ? testIn(text(f)!, f, n) : null)).filter((x): x is TestRef => !!x);
       const before = [...thenNamed.filter(mine), ...linked(was.tests, (f) => then.get(f))].filter((t, i, a) => a.findIndex((x) => x.file === t.file && x.name === t.name) === i);
       if (!before.length) continue;
       const here = [...nowNamed.filter(mine), ...linked(c.tests, read)].map((t) => ({ t, body: bodyAt(read(t.file), t) }));
@@ -210,7 +210,7 @@ export function testsOfOldWords(repo: string, db: DB, base: BaseRef, reqs: Req[]
       const was = old?.criteria.find((x) => x.id === c.id);
       const sha = !was ? null : squash(was.text) !== squash(c.text) ? base.sha : before.get(key);
       if (!sha) continue;
-      const linked = c.tests.map((x) => x.split("::")).map(([f, n]) => (f && n ? testIn(read(f), f, n) : null)).filter((x): x is TestRef => !!x);
+      const linked = c.tests.map((x) => partsOf(x)).map(([f, n]) => (f && n ? testIn(read(f), f, n) : null)).filter((x): x is TestRef => !!x);
       const mine = [...named.filter((t) => t.keys.includes(key) || t.keys.includes(r.id)), ...linked];
       const untouched = (t: TestRef) => {
         const v = at(sha, t.file);

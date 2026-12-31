@@ -16,6 +16,7 @@ import { isTestPath } from "./parse.ts";
 import { codeHash, flowInfo, matchFlows, REQS_DIR, type FlowRef, type Req } from "./reqs.ts";
 import type * as views from "./views.ts";
 import type { DB } from "./store.ts";
+import { A_TEST } from "./proves.ts";
 import { bodyOf } from "./testbody.ts";
 
 export interface Line {
@@ -51,7 +52,6 @@ const SETUP = /(^|\/)(package\.json|tsconfig[\w.-]*\.json|[\w.-]+\.config\.\w+|c
 export const SETUP_WHY = "How the project is set up, run or tried.";
 const LOCK = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|poetry\.lock|uv\.lock|Podfile\.lock|Package\.resolved|gradle\.lockfile)$/;
 const OURS = new RegExp(`^(${REQS_DIR}/|\\.codeistory/)`); // the words are on the page as words
-const A_TEST = /^\s*(?:it|test)(?:\.\w+)?\s*\(|^\s*(?:async )?def test_|\bfunc test\w*\s*\(|^\s*(?:@Test\b.*)?fun [`\w]/; // a line that starts a test
 const MOST = 1500; // changed lines of one file
 
 /** Every changed file but the requirements, committed or not, with its changed parts. */
